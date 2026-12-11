@@ -1,39 +1,71 @@
 // Release builds on Windows run without a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod artifacts;
 mod cars;
 mod clouds;
+mod commands;
+mod creatures;
 mod daylight;
+mod director;
 mod dogs;
 mod flashlight;
+mod game;
 mod health;
 mod hud;
+mod knowledge;
 mod level;
 mod lightsticks;
+mod mic;
 mod optic;
+mod params;
 mod player;
 mod radar;
 mod render_scale;
+mod rivals;
 mod ropes;
+mod script;
 mod sound;
 mod targets;
 mod textures;
+mod tuning;
+mod voice;
+mod watch;
 mod watchers;
 mod weapon;
 
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::prelude::*;
 
-fn main() {
+/// Runs the game; the exit code is 0, or for a scripted run (`--script <file>`, `script`) 1 when a check
+/// failed and 2 when the command line or the script file is wrong.
+fn main() -> AppExit {
+    ai::limit_threads();
+    if let Err(e) = script::start(std::env::args().skip(1)) {
+        eprintln!("ggtestbim: {e}");
+        return AppExit::from_code(2);
+    }
+    // Game sounds at half volume (the watch's voice is the Windows speech synthesizer, at full); a scripted
+    // run is silent.
+    let volume = if script::on() { 0.0 } else { 0.5 };
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "ggtestbim".into(),
-                ..default()
-            }),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "ggtestbim".into(),
+                        ..script::window()
+                    }),
+                    ..default()
+                })
+                .set(bevy::audio::AudioPlugin {
+                    global_volume: bevy::audio::GlobalVolume::new(bevy::audio::Volume::Linear(
+                        volume,
+                    )),
+                    ..default()
+                }),
+        )
         .insert_resource(ClearColor(Color::srgb(0.62, 0.77, 0.93)))
         .insert_resource(GlobalAmbientLight {
             brightness: 300.0,
@@ -60,12 +92,21 @@ fn main() {
             lightsticks::LightSticksPlugin,
             ropes::RopesPlugin,
             artifacts::ArtifactsPlugin,
+            ai::AiPlugin,
+            director::DirectorPlugin,
+            watch::WatchPlugin,
+            voice::VoicePlugin,
+            mic::MicPlugin,
+            tuning::TuningPlugin,
+            rivals::RivalsPlugin,
+            game::GamePlugin,
+            script::ScriptPlugin,
         ))
         // Shadows only near the player (2 cascades to 50 m, 1024 map): cheap enough for an integrated GPU.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })
         .add_systems(Startup, setup)
         .add_systems(Update, toggle_shadows)
-        .run();
+        .run()
 }
 
 fn setup(mut commands: Commands) {

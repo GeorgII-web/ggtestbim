@@ -19,7 +19,11 @@ impl Plugin for CloudsPlugin {
 
 const COUNT: usize = 45;
 /// Horizontal distance from the player within which clouds live.
-const RANGE: f32 = 320.0;
+#[allow(non_snake_case)]
+#[inline]
+fn RANGE() -> f32 {
+    crate::params::get(crate::params::CLOUDS_RANGE)
+}
 const WIND: Vec3 = Vec3::new(3.0, 0.0, 1.2);
 
 #[derive(Component)]
@@ -49,9 +53,9 @@ fn setup_clouds(
     for _ in 0..COUNT {
         let rng = &mut level.rng;
         let at = Vec3::new(
-            rng.range(-RANGE, RANGE),
+            rng.range(-RANGE(), RANGE()),
             rng.range(90.0, 140.0),
-            rng.range(-RANGE, RANGE),
+            rng.range(-RANGE(), RANGE()),
         );
         let root = commands
             .spawn((
@@ -99,10 +103,11 @@ fn drift(
     for (e, mut tf) in &mut clouds {
         tf.translation += WIND * time.delta_secs();
         let rel = Vec3::new(tf.translation.x, 0.0, tf.translation.z) - center;
-        if rel.length() > RANGE + 40.0 {
-            let back = -rel.normalize() * RANGE * 0.95;
+        if rel.length() > RANGE() + 40.0 {
+            let back = -rel.normalize() * RANGE() * 0.95;
             let rng = &mut level.rng;
-            let side = Vec3::new(-back.z, 0.0, back.x).normalize() * rng.range(-RANGE, RANGE) * 0.5;
+            let side =
+                Vec3::new(-back.z, 0.0, back.x).normalize() * rng.range(-RANGE(), RANGE()) * 0.5;
             tf.translation = Vec3::new(
                 center.x + back.x + side.x,
                 rng.range(90.0, 140.0),

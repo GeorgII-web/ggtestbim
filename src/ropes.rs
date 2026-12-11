@@ -20,10 +20,17 @@ impl Plugin for RopesPlugin {
     }
 }
 
-const RANGE: f32 = 60.0;
+#[allow(non_snake_case)]
+#[inline]
+fn RANGE() -> f32 {
+    crate::params::get(crate::params::ROPES_RANGE)
+}
 /// Shortest rope worth throwing.
-const MIN_LENGTH: f32 = 3.0;
-
+#[allow(non_snake_case)]
+#[inline]
+fn MIN_LENGTH() -> f32 {
+    crate::params::get(crate::params::ROPES_MIN_LENGTH)
+}
 #[derive(Component)]
 struct Rope;
 
@@ -72,14 +79,14 @@ fn use_rope(
     if player.rope.take().is_some() {
         return;
     }
-    let hands = player.feet() + Vec3::Y * HANG;
+    let hands = player.feet() + Vec3::Y * HANG();
     // Throw: tied where the view meets a surface, if the line from the hands to there is clear.
     let eye = camera.translation;
     let dir = camera.forward().as_vec3();
-    let tied = level.raycast(eye, dir, RANGE).and_then(|(d, n)| {
+    let tied = level.raycast(eye, dir, RANGE()).and_then(|(d, n)| {
         let b = eye + dir * d;
         let along = (b - hands).normalize_or_zero();
-        (hands.distance(b) >= MIN_LENGTH && !level.blocked(hands, b - along * 0.15))
+        (hands.distance(b) >= MIN_LENGTH() && !level.blocked(hands, b - along * 0.15))
             .then_some((b, n))
     });
     let Some((b, nb)) = tied else {

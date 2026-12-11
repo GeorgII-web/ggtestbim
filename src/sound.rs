@@ -1,4 +1,4 @@
-//! Sound, all synthesized at startup (no audio files): footsteps, pistol shot, dry fire, reload, bullet
+//! Sound, all synthesized at startup (no audio files): running footsteps (walking and crouching are silent), pistol shot, dry fire, reload, bullet
 //! hits, a figure's death cry and car engines. Other modules queue one-shot sounds in `SoundQueue` (with a
 //! world position for spatial ones); this module plays them, steps the player's feet by distance walked,
 //! and gives the cars near the player a looping engine whose pitch follows the car's speed.
@@ -35,10 +35,22 @@ impl Plugin for SoundPlugin {
 }
 
 const RATE: u32 = 44_100;
-const SPATIAL_SCALE: f32 = 0.12;
+#[allow(non_snake_case)]
+#[inline]
+fn SPATIAL_SCALE() -> f32 {
+    crate::params::get(crate::params::SOUND_SPATIAL_SCALE)
+}
 /// Stride length by gait: a step sound every this many meters walked.
-const STRIDE_WALK: f32 = 0.8;
-const STRIDE_RUN: f32 = 1.9;
+#[allow(non_snake_case)]
+#[inline]
+fn STRIDE_WALK() -> f32 {
+    crate::params::get(crate::params::SOUND_STRIDE_WALK)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn STRIDE_RUN() -> f32 {
+    crate::params::get(crate::params::SOUND_STRIDE_RUN)
+}
 /// Cars within `ENGINE_ON` get an engine sound, beyond `ENGINE_OFF` it stops.
 const ENGINE_ON: f32 = 40.0;
 const ENGINE_OFF: f32 = 50.0;
@@ -128,12 +140,31 @@ impl Noises {
 }
 
 /// How far the player's sounds carry: steps crouched, walking, running, a landing, a shot.
-pub const HEAR_CROUCH: f32 = 3.0;
-pub const HEAR_WALK: f32 = 8.0;
-pub const HEAR_RUN: f32 = 22.0;
-pub const HEAR_LAND: f32 = 14.0;
-pub const HEAR_SHOT: f32 = 90.0;
-
+#[allow(non_snake_case)]
+#[inline]
+pub fn HEAR_CROUCH() -> f32 {
+    crate::params::get(crate::params::SOUND_HEAR_CROUCH)
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn HEAR_WALK() -> f32 {
+    crate::params::get(crate::params::SOUND_HEAR_WALK)
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn HEAR_RUN() -> f32 {
+    crate::params::get(crate::params::SOUND_HEAR_RUN)
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn HEAR_LAND() -> f32 {
+    crate::params::get(crate::params::SOUND_HEAR_LAND)
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn HEAR_SHOT() -> f32 {
+    crate::params::get(crate::params::SOUND_HEAR_SHOT)
+}
 #[derive(Resource)]
 struct Sounds {
     steps: Vec<Handle<Synth>>,
@@ -224,7 +255,7 @@ fn play_queue(
             .with_volume(Volume::Linear(volume))
             .with_speed(speed)
             .with_spatial(at.is_some())
-            .with_spatial_scale(SpatialScale::new(SPATIAL_SCALE));
+            .with_spatial_scale(SpatialScale::new(SPATIAL_SCALE()));
         commands.spawn((
             AudioPlayer(handle),
             settings,
@@ -233,8 +264,8 @@ fn play_queue(
     }
 }
 
-/// A step sound every stride of ground travel (longer strides when running, quiet when crouched), and a
-/// heavier one on landing.
+/// A soft step sound every running stride (walking and crouching are silent to the player) and on landing;
+/// every step is a `Noises` event for the dogs and strangers either way.
 fn footsteps(
     time: Res<Time>,
     player: Single<&Player>,
@@ -245,21 +276,24 @@ fn footsteps(
 ) {
     let motion = player.motion();
     if *last == Some(Motion::Air) && motion != Motion::Air {
-        queue.play(Sfx::Step, None, 0.3);
-        noises.make(player.feet(), HEAR_LAND);
+        queue.play(Sfx::Step, None, 0.15);
+        noises.make(player.feet(), HEAR_LAND());
         *walked = 0.0;
     }
     *last = Some(motion);
+    // Walking and crouching are silent for the player (the dogs still hear them); running steps are soft.
     let (stride, volume, heard) = match motion {
-        Motion::Walk if player.crouched() => (STRIDE_WALK, 0.04, HEAR_CROUCH),
-        Motion::Walk => (STRIDE_WALK, 0.1, HEAR_WALK),
-        Motion::Run => (STRIDE_RUN, 0.18, HEAR_RUN),
+        Motion::Walk if player.crouched() => (STRIDE_WALK(), 0.0, HEAR_CROUCH()),
+        Motion::Walk => (STRIDE_WALK(), 0.0, HEAR_WALK()),
+        Motion::Run => (STRIDE_RUN(), 0.08, HEAR_RUN()),
         Motion::Still | Motion::Air => return,
     };
     *walked += player.ground_speed() * time.delta_secs();
     if *walked >= stride {
         *walked -= stride;
-        queue.play(Sfx::Step, None, volume);
+        if volume > 0.0 {
+            queue.play(Sfx::Step, None, volume);
+        }
         noises.make(player.feet(), heard);
     }
 }
@@ -285,7 +319,7 @@ fn engines(
                             mode: PlaybackMode::Loop,
                             volume: Volume::Linear(0.35),
                             spatial: true,
-                            spatial_scale: Some(SpatialScale::new(SPATIAL_SCALE)),
+                            spatial_scale: Some(SpatialScale::new(SPATIAL_SCALE())),
                             ..default()
                         },
                         Transform::default(),

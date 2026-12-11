@@ -35,6 +35,11 @@ impl RenderScale {
     pub fn height(&self) -> u32 {
         self.size.y
     }
+
+    /// The image the 3D camera draws into (the view without the UI).
+    pub(crate) fn image(&self) -> Handle<Image> {
+        self.image.clone()
+    }
 }
 
 /// Image size for render height `height` (0: the window's): the window's aspect, never larger than it.

@@ -1,5 +1,6 @@
 //! Radar at the bottom left, above the health bar: a round screen turning with the view (up is where the
-//! player looks), the player in the middle, dogs as red dots and strangers as pale dots within `RANGE`.
+//! player looks), the player in the middle, hostile creatures as red dots (tame ones amber, pets green) and strangers as pale dots within `RANGE`; a
+//! stranger that noticed the player is pink.
 
 use bevy::prelude::*;
 
@@ -95,24 +96,36 @@ fn radar(
         Vec2::new(f.x, f.z).normalize_or_zero(),
         Vec2::new(-f.z, f.x).normalize_or_zero(),
     );
-    let mut shown: Vec<(Vec2, Kind)> = blips
+    let mut shown: Vec<(Vec2, Kind, bool)> = blips
         .iter()
         .filter_map(|(b, tf)| {
             let d = tf.translation() - eye;
             let flat = Vec2::new(d.x, d.z);
-            (flat.length() < RANGE).then(|| (Vec2::new(flat.dot(right), -flat.dot(fwd)), b.0))
+            (flat.length() < RANGE).then(|| (Vec2::new(flat.dot(right), -flat.dot(fwd)), b.0, b.1))
         })
         .collect();
     shown.truncate(DOTS);
     let scale = (SIZE / 2.0 - DOT) / RANGE;
     for (dot, mut node, mut color, mut vis) in &mut dots {
         match shown.get(dot.0) {
-            Some((p, kind)) => {
+            Some((p, kind, alert)) => {
+                // A pet close by (they walk a few meters off) stays clear of the player mark in the middle.
+                let min = 2.0 * DOT / scale;
+                let p = &if *kind == Kind::Pet && p.length() < min {
+                    p.normalize_or(Vec2::NEG_Y) * min
+                } else {
+                    *p
+                };
                 node.left = Val::Px(SIZE / 2.0 + p.x * scale - DOT / 2.0 - 1.0);
                 node.top = Val::Px(SIZE / 2.0 + p.y * scale - DOT / 2.0 - 1.0);
                 color.0 = match kind {
+                    Kind::Dog if *alert => Color::srgb(1.0, 0.75, 0.2),
                     Kind::Dog => Color::srgb(1.0, 0.25, 0.2),
+                    Kind::Pet => Color::srgb(0.25, 1.0, 0.35),
+                    Kind::Stranger if *alert => Color::srgb(1.0, 0.4, 0.8),
                     Kind::Stranger => Color::srgb(0.9, 0.9, 0.8),
+                    Kind::Rival if *alert => Color::srgb(0.3, 0.85, 1.0),
+                    Kind::Rival => Color::srgb(0.8, 0.3, 1.0),
                 };
                 *vis = Visibility::Inherited;
             }

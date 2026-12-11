@@ -12,47 +12,123 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 use crate::cars::CarBoxes;
-use crate::level::{Aabb, Level, PropBoxes};
+use crate::level::{Aabb, Level, PITCH, PropBoxes};
 use crate::optic::Optic;
+use crate::tuning::{Knob, Tuning};
 
-const RADIUS: f32 = 0.35;
-const STAND: f32 = 1.8;
+#[allow(non_snake_case)]
+#[inline]
+fn RADIUS() -> f32 {
+    crate::params::get(crate::params::PLAYER_RADIUS)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn STAND() -> f32 {
+    crate::params::get(crate::params::PLAYER_STAND)
+}
 /// Crouched body height; a window opening is 1.3 m high.
-const CROUCH: f32 = 0.9;
+#[allow(non_snake_case)]
+#[inline]
+fn CROUCH() -> f32 {
+    crate::params::get(crate::params::PLAYER_CROUCH)
+}
 /// Eye below the top of the body.
-const EYE_DROP: f32 = 0.15;
-const RUN: f32 = 12.0;
-const WALK: f32 = 3.0;
-const CRAWL: f32 = 2.0;
+#[allow(non_snake_case)]
+#[inline]
+fn EYE_DROP() -> f32 {
+    crate::params::get(crate::params::PLAYER_EYE_DROP)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn RUN() -> f32 {
+    crate::params::get(crate::params::PLAYER_RUN)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn WALK() -> f32 {
+    crate::params::get(crate::params::PLAYER_WALK)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn CRAWL() -> f32 {
+    crate::params::get(crate::params::PLAYER_CRAWL)
+}
 /// On the ground a held direction sets the speed at once (a new direction cancels the old motion, so quick
 /// left/right taps react instantly); with no key held the body glides to a stop at this braking (full run:
 /// about 0.25 s and 1.5 m).
-const BRAKE: f32 = 48.0;
+#[allow(non_snake_case)]
+#[inline]
+fn BRAKE() -> f32 {
+    crate::params::get(crate::params::PLAYER_BRAKE)
+}
 /// Little air control: a jump keeps the speed it took off with.
-const AIR_ACCEL: f32 = 4.0;
+#[allow(non_snake_case)]
+#[inline]
+fn AIR_ACCEL() -> f32 {
+    crate::params::get(crate::params::PLAYER_AIR_ACCEL)
+}
 /// Short, heavy jump: apex 0.94 m, 0.5 s in the air. Enough for a crouched body to reach a 1.0 m
 /// window sill with the air step-up (feet above sill - STEP).
-const JUMP: f32 = 7.5;
+#[allow(non_snake_case)]
+#[inline]
+fn JUMP() -> f32 {
+    crate::params::get(crate::params::PLAYER_JUMP)
+}
 /// Crouched (Ctrl held) the jump is higher: apex 1.12 m, so with the air step-up the feet reach a 1.5 m
 /// terrace ledge (1.5 - STEP = 0.95 m), and the crouched body still fits a window (sill 1.0 + 1.12 + 0.9 < 2.3).
-const CROUCH_JUMP: f32 = 8.2;
-const GRAVITY: f32 = 30.0;
+#[allow(non_snake_case)]
+#[inline]
+fn CROUCH_JUMP() -> f32 {
+    crate::params::get(crate::params::PLAYER_CROUCH_JUMP)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn GRAVITY() -> f32 {
+    crate::params::get(crate::params::PLAYER_GRAVITY)
+}
 /// A jump still works this long after leaving the ground (coyote time), and a press this long before
 /// landing is kept until the landing (jump buffer); jumping while running at full speed stays reliable.
-const JUMP_GRACE: f32 = 0.12;
-const MAX_FALL: f32 = 50.0;
+#[allow(non_snake_case)]
+#[inline]
+fn JUMP_GRACE() -> f32 {
+    crate::params::get(crate::params::PLAYER_JUMP_GRACE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn MAX_FALL() -> f32 {
+    crate::params::get(crate::params::PLAYER_MAX_FALL)
+}
 /// Highest ledge stepped onto without jumping (a stair step is 0.25).
-const STEP: f32 = 0.55;
-const SENSITIVITY: f32 = 0.0006;
+#[allow(non_snake_case)]
+#[inline]
+fn STEP() -> f32 {
+    crate::params::get(crate::params::PLAYER_STEP)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn SENSITIVITY() -> f32 {
+    crate::params::get(crate::params::PLAYER_SENSITIVITY)
+}
 /// Vertical field of view without the optic (it narrows it by its zoom).
 pub(crate) const FOV: f32 = 75.0 * std::f32::consts::PI / 180.0;
 /// Longest move per collision substep, below the thinnest slab (0.2) to avoid tunneling.
-const MAX_SUBSTEP: f32 = 0.15;
+#[allow(non_snake_case)]
+#[inline]
+fn MAX_SUBSTEP() -> f32 {
+    crate::params::get(crate::params::PLAYER_MAX_SUBSTEP)
+}
 const SPAWN: Vec3 = Vec3::new(0.0, 0.5, 0.0);
 /// Hands above the feet while hanging on a rope; speed along a rope.
-pub(crate) const HANG: f32 = 1.9;
-const ROPE_SPEED: f32 = 5.0;
-
+#[allow(non_snake_case)]
+#[inline]
+pub(crate) fn HANG() -> f32 {
+    crate::params::get(crate::params::PLAYER_HANG)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn ROPE_SPEED() -> f32 {
+    crate::params::get(crate::params::PLAYER_ROPE_SPEED)
+}
 /// Hanging on the rope from `a` to `b` at `t` (0 at `a`, 1 at `b`); `nb` is the normal of the surface the
 /// rope is tied to at `b` (the end at `a` hangs in the air where it was thrown from).
 #[derive(Clone, Copy)]
@@ -105,6 +181,8 @@ pub struct Player {
     pub(crate) dead: bool,
     /// Seconds since the last (re)spawn or new world (dogs keep away for a while).
     pub(crate) since_spawn: f32,
+    /// God mode (from `Tuning`): no damage.
+    pub(crate) god: bool,
     /// On a rope.
     pub(crate) rope: Option<Ride>,
 }
@@ -120,11 +198,21 @@ pub(crate) enum Motion {
 
 pub(crate) const MAX_HEALTH: f32 = 100.0;
 /// Landing faster than this hurts, `FALL_DAMAGE` per m/s above it (a 1-story drop is ~14.5 m/s).
-const SAFE_FALL: f32 = 13.0;
-const FALL_DAMAGE: f32 = 7.0;
-
+#[allow(non_snake_case)]
+#[inline]
+fn SAFE_FALL() -> f32 {
+    crate::params::get(crate::params::PLAYER_SAFE_FALL)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn FALL_DAMAGE() -> f32 {
+    crate::params::get(crate::params::PLAYER_FALL_DAMAGE)
+}
 impl Player {
     pub(crate) fn hurt(&mut self, amount: f32) {
+        if self.god {
+            return;
+        }
         self.health = (self.health - amount).max(0.0);
         self.since_hurt = 0.0;
     }
@@ -145,13 +233,27 @@ impl Player {
         self.pos
     }
 
+    /// Puts the feet at `pos`, standing still and off any rope (a scripted run's `tp`).
+    pub(crate) fn place(&mut self, pos: Vec3) {
+        self.pos = pos;
+        self.vel = Vec3::ZERO;
+        self.rope = None;
+    }
+
+    /// Turns the view (a scripted run's `look`): `heading` in degrees as the compass shows it (0 north = -z,
+    /// 90 east = +x), `pitch` in degrees, up positive.
+    pub(crate) fn face(&mut self, heading: f32, pitch: f32) {
+        self.yaw = -heading.to_radians();
+        self.pitch = pitch.to_radians().clamp(-1.54, 1.54);
+    }
+
     /// Horizontal speed in m/s.
     pub(crate) fn ground_speed(&self) -> f32 {
         Vec2::new(self.vel.x, self.vel.z).length()
     }
 
     pub(crate) fn crouched(&self) -> bool {
-        self.height < STAND
+        self.height < STAND()
     }
 
     pub(crate) fn motion(&self) -> Motion {
@@ -160,7 +262,7 @@ impl Player {
             Motion::Air
         } else if speed < 0.5 {
             Motion::Still
-        } else if speed <= WALK + 0.5 {
+        } else if speed <= WALK() + 0.5 {
             Motion::Walk
         } else {
             Motion::Run
@@ -186,15 +288,15 @@ fn spawn_player(mut commands: Commands) {
             },
             ..default()
         },
-        Transform::from_translation(SPAWN + Vec3::Y * (STAND - EYE_DROP)),
+        Transform::from_translation(SPAWN + Vec3::Y * (STAND() - EYE_DROP())),
         Player {
             pos: SPAWN,
             vel: Vec3::ZERO,
             yaw: 0.0,
             pitch: 0.0,
             grounded: false,
-            height: STAND,
-            eye: STAND - EYE_DROP,
+            height: STAND(),
+            eye: STAND() - EYE_DROP(),
             dip: 0.0,
             air_time: 0.0,
             jump_pressed: f32::MAX,
@@ -202,6 +304,7 @@ fn spawn_player(mut commands: Commands) {
             since_hurt: f32::MAX,
             dead: false,
             since_spawn: 0.0,
+            god: false,
             rope: None,
         },
     ));
@@ -217,6 +320,10 @@ fn set_grab(cursor: &mut CursorOptions, on: bool) {
 }
 
 fn grab(mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>) {
+    // A scripted run never takes the mouse: somebody may be working on the same desktop.
+    if crate::script::on() {
+        return;
+    }
     set_grab(&mut cursor, true);
 }
 
@@ -225,7 +332,7 @@ fn cursor_toggle(
     keys: Res<ButtonInput<KeyCode>>,
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    if mouse.just_pressed(MouseButton::Left) {
+    if mouse.just_pressed(MouseButton::Left) && !crate::script::on() {
         set_grab(&mut cursor, true);
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -243,20 +350,45 @@ fn look(
         return;
     }
     // Through the optic the view turns slower by its zoom, so aiming stays steady.
-    let s = SENSITIVITY / optic.zoom;
+    let s = SENSITIVITY() / optic.zoom;
     player.yaw -= motion.delta.x * s;
     player.pitch = (player.pitch - motion.delta.y * s).clamp(-1.54, 1.54);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     level: Res<Level>,
     cars: Res<CarBoxes>,
     props: Res<PropBoxes>,
+    tuning: Res<Tuning>,
     player: Single<(&mut Player, &mut Transform)>,
+    mut epoch: Local<u32>,
 ) {
     let (mut p, mut tf) = player.into_inner();
+    // The city was rebuilt around the player (a building setting changed): onto the nearest street, on the
+    // ground there, so no new wall holds the player.
+    if level.epoch != *epoch {
+        *epoch = level.epoch;
+        let (sx, sz) = (
+            (p.pos.x / PITCH).round() * PITCH,
+            (p.pos.z / PITCH).round() * PITCH,
+        );
+        let (x, z) = if (p.pos.x - sx).abs() < (p.pos.z - sz).abs() {
+            (sx, p.pos.z)
+        } else {
+            (p.pos.x, sz)
+        };
+        let top = Vec3::new(x, 40.0, z);
+        let y = level
+            .raycast(top, Vec3::NEG_Y, 80.0)
+            .map_or(SPAWN.y, |(t, _)| top.y - t + 0.05);
+        p.pos = Vec3::new(x, y, z);
+        p.vel = Vec3::ZERO;
+        p.rope = None;
+    }
+    p.god = tuning.on(Knob::God);
     let dt = time.delta_secs().min(1.0 / 30.0);
     // Dead: the body stays where it fell until the respawn.
     if p.dead {
@@ -280,8 +412,8 @@ fn walk(
     let reach = {
         let span = p.vel.abs() * dt + Vec3::splat(2.0);
         Aabb {
-            min: p.pos - Vec3::new(RADIUS, 0.0, RADIUS) - span,
-            max: p.pos + Vec3::new(RADIUS, STAND, RADIUS) + span,
+            min: p.pos - Vec3::new(RADIUS(), 0.0, RADIUS()) - span,
+            max: p.pos + Vec3::new(RADIUS(), STAND(), RADIUS()) + span,
         }
     };
     let mut sources = level.near(p.pos);
@@ -303,12 +435,12 @@ fn walk(
     let crouch_key = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     // Crouching starts only on the ground (Ctrl in the air does nothing); a crouch begun on the ground holds
     // through a jump, for climbing into windows.
-    if crouch_key && (p.grounded || p.height < STAND) {
-        p.height = CROUCH;
-    } else if p.height < STAND && !hits(&near, p.pos, STAND) {
-        p.height = STAND;
+    if crouch_key && (p.grounded || p.height < STAND()) {
+        p.height = CROUCH();
+    } else if p.height < STAND() && !hits(&near, p.pos, STAND()) {
+        p.height = STAND();
     }
-    let crouched = p.height < STAND;
+    let crouched = p.height < STAND();
 
     let forward = Vec3::new(-p.yaw.sin(), 0.0, -p.yaw.cos());
     let right = Vec3::new(p.yaw.cos(), 0.0, -p.yaw.sin());
@@ -325,20 +457,21 @@ fn walk(
     if keys.pressed(KeyCode::KeyA) {
         wish -= right;
     }
-    let speed = if crouched {
-        CRAWL
-    } else if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
-        WALK
-    } else {
-        RUN
-    };
+    let speed = tuning.get(Knob::RunSpeed)
+        * if crouched {
+            CRAWL()
+        } else if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+            WALK()
+        } else {
+            RUN()
+        };
     let wish = wish.normalize_or_zero() * speed;
     let horizontal = Vec2::new(p.vel.x, p.vel.z);
     let target = Vec2::new(wish.x, wish.z);
     let horizontal = match (p.grounded, wish != Vec3::ZERO) {
         (true, true) => target,
-        (true, false) => horizontal + (target - horizontal).clamp_length_max(BRAKE * dt),
-        (false, _) => horizontal + (target - horizontal).clamp_length_max(AIR_ACCEL * dt),
+        (true, false) => horizontal + (target - horizontal).clamp_length_max(BRAKE() * dt),
+        (false, _) => horizontal + (target - horizontal).clamp_length_max(AIR_ACCEL() * dt),
     };
     p.vel.x = horizontal.x;
     p.vel.z = horizontal.y;
@@ -350,17 +483,18 @@ fn walk(
         p.jump_pressed + dt
     };
     let held = keys.pressed(KeyCode::Space) && p.grounded;
-    if (p.jump_pressed <= JUMP_GRACE || held) && p.air_time <= JUMP_GRACE && p.vel.y <= 0.0 {
-        p.vel.y = if crouched { CROUCH_JUMP } else { JUMP };
+    if (p.jump_pressed <= JUMP_GRACE() || held) && p.air_time <= JUMP_GRACE() && p.vel.y <= 0.0 {
+        // Jump height times `Knob::Jump` under gravity times `Knob::Gravity`: speed ~ sqrt(height * gravity).
+        p.vel.y = (tuning.get(Knob::Jump) * tuning.get(Knob::Gravity)).sqrt()
+            * if crouched { CROUCH_JUMP() } else { JUMP() };
         p.grounded = false;
-        p.air_time = JUMP_GRACE + 1.0;
+        p.air_time = JUMP_GRACE() + 1.0;
         p.jump_pressed = f32::MAX;
     }
-    p.vel.y = (p.vel.y - GRAVITY * dt).max(-MAX_FALL);
-
+    p.vel.y = (p.vel.y - GRAVITY() * tuning.get(Knob::Gravity) * dt).max(-MAX_FALL());
     let fall_speed = -p.vel.y;
     let was_grounded = p.grounded;
-    let n = ((p.vel * dt).abs().max_element() / MAX_SUBSTEP)
+    let n = ((p.vel * dt).abs().max_element() / MAX_SUBSTEP())
         .ceil()
         .max(1.0) as usize;
     for _ in 0..n {
@@ -368,13 +502,13 @@ fn walk(
     }
     if p.grounded && !was_grounded && fall_speed > 4.0 {
         p.dip = (fall_speed * 0.02).min(0.3);
-        if fall_speed > SAFE_FALL {
-            p.hurt((fall_speed - SAFE_FALL) * FALL_DAMAGE);
+        if fall_speed > SAFE_FALL() {
+            p.hurt((fall_speed - SAFE_FALL()) * FALL_DAMAGE());
         }
     }
 
     // Eye height (crouching) and the landing dip ease toward their targets.
-    let target_eye = p.height - EYE_DROP;
+    let target_eye = p.height - EYE_DROP();
     p.eye += (target_eye - p.eye) * (1.0 - (-12.0 * dt).exp());
     p.dip *= (-6.0 * dt).exp();
 
@@ -395,7 +529,7 @@ fn ride_rope(
 ) {
     p.vel = Vec3::ZERO;
     p.grounded = false;
-    p.height = STAND;
+    p.height = STAND();
     if keys.just_pressed(KeyCode::Space) {
         return;
     }
@@ -410,9 +544,9 @@ fn ride_rope(
     if keys.pressed(KeyCode::KeyS) {
         go -= toward_b;
     }
-    let t = (ride.t + go * ROPE_SPEED * dt / len).clamp(0.0, 1.0);
-    let feet = ride.a.lerp(ride.b, t) - Vec3::Y * HANG;
-    let free = !hits(near, feet, STAND);
+    let t = (ride.t + go * ROPE_SPEED() * dt / len).clamp(0.0, 1.0);
+    let feet = ride.a.lerp(ride.b, t) - Vec3::Y * HANG();
+    let free = !hits(near, feet, STAND());
     if free {
         ride.t = t;
         p.pos = feet;
@@ -435,7 +569,7 @@ fn ride_rope(
 /// behind it (a parapet or ledge up to 2.5 m above), or on a floor in front of it; the body must fit.
 fn climb_spot(level: &Level, b: Vec3, n: Vec3) -> Option<Vec3> {
     let near = level.near(b);
-    let fits = |f: Vec3| (!hits(&near, f, STAND)).then_some(f);
+    let fits = |f: Vec3| (!hits(&near, f, STAND())).then_some(f);
     let floor_under = |p: Vec3, drop: f32| {
         level
             .raycast(p, Vec3::NEG_Y, drop)
@@ -516,14 +650,14 @@ fn step_up(near: &[&[Aabb]], next: Vec3, y: f32, height: f32) -> Option<f32> {
         .filter(|b| overlap(&body, b))
         .map(|b| b.max.y)
         .fold(f32::MIN, f32::max);
-    (top <= y + STEP && !hits(near, Vec3::new(next.x, top, next.z), height)).then_some(top)
+    (top <= y + STEP() && !hits(near, Vec3::new(next.x, top, next.z), height)).then_some(top)
 }
 
 /// Highest floor within a step below the feet.
 fn ground_below(near: &[&[Aabb]], feet: Vec3) -> Option<f32> {
     let probe = Aabb {
-        min: feet - Vec3::new(RADIUS, STEP, RADIUS),
-        max: feet + Vec3::new(RADIUS, 0.0, RADIUS),
+        min: feet - Vec3::new(RADIUS(), STEP(), RADIUS()),
+        max: feet + Vec3::new(RADIUS(), 0.0, RADIUS()),
     };
     let top = boxes(near)
         .filter(|b| overlap(&probe, b))
@@ -534,8 +668,8 @@ fn ground_below(near: &[&[Aabb]], feet: Vec3) -> Option<f32> {
 
 fn body(feet: Vec3, height: f32) -> Aabb {
     Aabb {
-        min: feet - Vec3::new(RADIUS, 0.0, RADIUS),
-        max: feet + Vec3::new(RADIUS, height, RADIUS),
+        min: feet - Vec3::new(RADIUS(), 0.0, RADIUS()),
+        max: feet + Vec3::new(RADIUS(), height, RADIUS()),
     }
 }
 
@@ -567,7 +701,7 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
             grounded: true,
-            height: STAND,
+            height: STAND(),
             eye: 0.0,
             dip: 0.0,
             air_time: 0.0,
@@ -576,6 +710,7 @@ mod tests {
             since_hurt: f32::MAX,
             dead: false,
             since_spawn: 0.0,
+            god: false,
             rope: None,
         }
     }
@@ -589,11 +724,11 @@ mod tests {
             if to.length() < 0.05 {
                 return;
             }
-            let v = to.normalize() * WALK.min(to.length() / dt);
+            let v = to.normalize() * WALK().min(to.length() / dt);
             p.vel.x = v.x;
             p.vel.z = v.y;
-            p.vel.y = (p.vel.y - GRAVITY * dt).max(-MAX_FALL);
-            let n = ((p.vel * dt).abs().max_element() / MAX_SUBSTEP)
+            p.vel.y = (p.vel.y - GRAVITY() * dt).max(-MAX_FALL());
+            let n = ((p.vel * dt).abs().max_element() / MAX_SUBSTEP())
                 .ceil()
                 .max(1.0) as usize;
             for _ in 0..n {
@@ -683,8 +818,8 @@ mod tests {
         ];
         let near = [&boxes[..]];
         let mut p = player_at(Vec3::new(-0.6, 0.0, 0.0));
-        p.height = CROUCH;
-        p.vel.y = CROUCH_JUMP;
+        p.height = CROUCH();
+        p.vel.y = CROUCH_JUMP();
         p.grounded = false;
         walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 3.0);
         assert!(p.pos.x > 1.5, "stuck at {:?}", p.pos);
@@ -700,8 +835,8 @@ mod tests {
         ];
         let near = [&boxes[..]];
         let mut p = player_at(Vec3::new(-0.4, 0.0, 0.0));
-        p.height = CROUCH;
-        p.vel.y = CROUCH_JUMP;
+        p.height = CROUCH();
+        p.vel.y = CROUCH_JUMP();
         p.grounded = false;
         walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 3.0);
         assert!(p.pos.x > 1.5 && p.pos.y > 1.4, "stuck at {:?}", p.pos);

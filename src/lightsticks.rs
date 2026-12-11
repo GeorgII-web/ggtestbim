@@ -20,14 +20,43 @@ impl Plugin for LightSticksPlugin {
 
 const SPEED: f32 = 13.0;
 const UP: f32 = 3.0;
-const GRAVITY: f32 = 18.0;
-const LIFE: f32 = 300.0;
-const FADE: f32 = 10.0;
-const MAX: usize = 10;
-const LUMENS: f32 = 120_000.0;
-const RANGE: f32 = 18.0;
-const LENGTH: f32 = 0.16;
-
+#[allow(non_snake_case)]
+#[inline]
+fn GRAVITY() -> f32 {
+    crate::params::get(crate::params::LIGHTSTICKS_GRAVITY)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn LIFE() -> f32 {
+    crate::params::get(crate::params::LIGHTSTICKS_LIFE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn FADE() -> f32 {
+    crate::params::get(crate::params::LIGHTSTICKS_FADE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn MAX() -> usize {
+    crate::params::get(crate::params::LIGHTSTICKS_MAX)
+        .round()
+        .max(0.0) as usize
+}
+#[allow(non_snake_case)]
+#[inline]
+fn LUMENS() -> f32 {
+    crate::params::get(crate::params::LIGHTSTICKS_LUMENS)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn RANGE() -> f32 {
+    crate::params::get(crate::params::LIGHTSTICKS_RANGE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn LENGTH() -> f32 {
+    crate::params::get(crate::params::LIGHTSTICKS_LENGTH)
+}
 #[derive(Resource)]
 struct StickAssets {
     mesh: Handle<Mesh>,
@@ -47,10 +76,10 @@ fn setup_sticks(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     commands.insert_resource(StickAssets {
-        mesh: meshes.add(Cuboid::new(0.025, 0.025, LENGTH)),
+        mesh: meshes.add(Cuboid::new(0.025, 0.025, LENGTH())),
         glow: materials.add(StandardMaterial {
             base_color: Color::srgb(0.5, 1.0, 0.5),
-            emissive: LinearRgba::rgb(4.0, 30.0, 6.0),
+            emissive: LinearRgba::rgb(40.0, 300.0, 60.0),
             unlit: true,
             ..default()
         }),
@@ -71,7 +100,7 @@ fn throw(
     }
     // Over the limit: the oldest goes.
     let mut all: Vec<(f32, Entity)> = sticks.iter().map(|(e, s)| (s.age, e)).collect();
-    if all.len() >= MAX {
+    if all.len() >= MAX() {
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
         commands.entity(all[0].1).despawn();
     }
@@ -91,8 +120,8 @@ fn throw(
         children![(
             PointLight {
                 color: Color::srgb(0.45, 1.0, 0.5),
-                intensity: LUMENS,
-                range: RANGE,
+                intensity: LUMENS(),
+                range: RANGE(),
                 shadow_maps_enabled: false,
                 ..default()
             },
@@ -108,24 +137,27 @@ fn fly(
     level: Res<Level>,
     mut sticks: Query<(Entity, &mut Stick, &mut Transform, &Children)>,
     mut lights: Query<&mut PointLight>,
+    tuning: Res<crate::tuning::Tuning>,
 ) {
     let dt = time.delta_secs();
+    // The player can make sticks last longer or shorter.
+    let life = LIFE() * tuning.get(crate::tuning::Knob::Sticks);
     for (e, mut s, mut tf, children) in &mut sticks {
         s.age += dt;
-        if s.age > LIFE || !level.loaded(tf.translation) {
+        if s.age > life || !level.loaded(tf.translation) {
             commands.entity(e).despawn();
             continue;
         }
-        let fade = ((LIFE - s.age) / FADE).min(1.0);
+        let fade = ((life - s.age) / FADE()).min(1.0);
         for c in children.iter() {
             if let Ok(mut l) = lights.get_mut(c) {
-                l.intensity = LUMENS * fade;
+                l.intensity = LUMENS() * fade;
             }
         }
         if s.resting {
             continue;
         }
-        s.vel.y -= GRAVITY * dt;
+        s.vel.y -= GRAVITY() * dt;
         let step = s.vel * dt;
         let len = step.length();
         if len < 1e-5 {

@@ -1,6 +1,7 @@
 //! Flashlight on F: a spot light from the camera, for the night. It makes the player easier to spot:
-//! `Exposure` is how far strangers and dogs can see the player (daylight 50 m, night 22 m, flashlight on at
-//! least 70 m; crouching shortens it to 70 %).
+//! `Exposure` is how far strangers notice the player in their line of sight (daylight 25 m, night 12 m,
+//! on a rope at least 60 m, flashlight on at least 70 m; crouching halves it); dogs see `DOG_SIGHT` times
+//! farther.
 
 use bevy::prelude::*;
 
@@ -12,19 +13,39 @@ pub struct FlashlightPlugin;
 
 impl Plugin for FlashlightPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Exposure(DAY_RANGE))
+        app.insert_resource(Exposure(DAY_RANGE()))
             .insert_resource(Flashlight(false))
             .add_systems(PostStartup, setup_flashlight)
             .add_systems(Update, (toggle, expose));
     }
 }
 
-const DAY_RANGE: f32 = 50.0;
-const NIGHT_RANGE: f32 = 22.0;
-const LIGHT_RANGE: f32 = 70.0;
-const LUMENS: f32 = 4_000_000.0;
-
-/// How far (m) strangers and dogs can see the player right now.
+#[allow(non_snake_case)]
+#[inline]
+fn DAY_RANGE() -> f32 {
+    crate::params::get(crate::params::FLASHLIGHT_DAY_RANGE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn NIGHT_RANGE() -> f32 {
+    crate::params::get(crate::params::FLASHLIGHT_NIGHT_RANGE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn LIGHT_RANGE() -> f32 {
+    crate::params::get(crate::params::FLASHLIGHT_LIGHT_RANGE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn ROPE_RANGE() -> f32 {
+    crate::params::get(crate::params::FLASHLIGHT_ROPE_RANGE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn LUMENS() -> f32 {
+    crate::params::get(crate::params::FLASHLIGHT_LUMENS)
+}
+/// How far (m) strangers notice the player right now.
 #[derive(Resource)]
 pub struct Exposure(pub f32);
 
@@ -63,7 +84,7 @@ fn toggle(
 ) {
     if keys.just_pressed(KeyCode::KeyF) {
         on.0 = !on.0;
-        lamp.intensity = if on.0 { LUMENS } else { 0.0 };
+        lamp.intensity = if on.0 { LUMENS() } else { 0.0 };
         sound.play(Sfx::Switch, None, 0.5);
     }
 }
@@ -76,12 +97,15 @@ fn expose(
 ) {
     let h = sun_height(day.hour);
     let light = ((h + 0.1) / 0.35).clamp(0.0, 1.0);
-    let mut range = NIGHT_RANGE + (DAY_RANGE - NIGHT_RANGE) * light;
-    if on.0 {
-        range = range.max(LIGHT_RANGE);
-    }
+    let mut range = NIGHT_RANGE() + (DAY_RANGE() - NIGHT_RANGE()) * light;
     if player.crouched() {
-        range *= 0.7;
+        range *= 0.5;
+    }
+    if player.rope.is_some() {
+        range = range.max(ROPE_RANGE());
+    }
+    if on.0 {
+        range = range.max(LIGHT_RANGE());
     }
     exposure.0 = range;
 }

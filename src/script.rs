@@ -1,0 +1,1458 @@
+//! Scripted game runs: `ggtestbim.exe --script <file>` plays a script in the real game with nobody at the
+//! keyboard, the way every feature is proved end to end. The run does not disturb a person working on the
+//! same desktop: the window is hidden (it still updates and renders, `window`), the mouse is never grabbed,
+//! sound is off (global volume 0, no voice), and the AI is off (no proxy call, no download, no speech
+//! recognition). The world seed is fixed (`SEED`; `--seed <n>` picks another, also without a script), the day
+//! starts at noon, and the saved games live in a folder of the run's own, emptied at its start. Creatures,
+//! strangers and other players behave as always.
+//!
+//! One line is one step. A line starting with `#` is a comment (copied to the log). A line the game does
+//! not understand is a FAIL, so a typo cannot pass.
+//!
+//! | Line | Does |
+//! |---|---|
+//! | `say <text>` | the text as typed into the watch's text line and sent (rules, agent decision, `carry_out`); the watch's answer goes to the log |
+//! | `agent <json>` | the JSON object as the AI agent's answer to the last `say` (`agent_reply`, `carry_out`) |
+//! | `prompt <text>` | writes the agent prompt for this wish to the log (no AI call) |
+//! | `wait <seconds>` | lets the game run |
+//! | `expect <text>` | the watch's message, or its answer to the last `say` / `agent`, contains the text (any case) |
+//! | `expect-doc <json pointer> <json value>` | the full game document (with its `name`) has this value there; numbers may differ by a thousandth; a bare word is a string |
+//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`) against a number; op is one of `=` `<` `>` `<=` `>=` |
+//! | `expect-title <text>` | the watch's title line is exactly this |
+//! | `expect-pos <x> <y> <z> [<m>]` | the player's feet are within this many meters of the place (2 without a number) |
+//! | `dump` / `dump full` | the game document (what differs from the design, or everything), the counts and the player into the log |
+//! | `tp <x> <y> <z>` | puts the player's feet there |
+//! | `look <heading> <pitch>` | turns the view: degrees as the compass shows them (0 north, 90 east), pitch up positive |
+//! | `key <KeyCode> [<seconds>]` | presses a key (`KEYS`: `KeyN`, `Digit2`, `Space` ...) for one frame, or holds it that long |
+//! | `click` | a left click: one shot |
+//! | `shot <name>` | saves what the player sees (the 3D view with the UI) as `<name>.png` next to the log |
+//! | `quit` | ends the run (the end of the file does too) |
+//!
+//! Every `expect` waits up to `PATIENCE` s to come true before it fails. `say`, `agent`, `tp`, `look`, `key`
+//! and `click` take one frame each, so the next line sees what they did.
+//!
+//! The log is `<script>.log` next to the script (the script's name without its ending): every line with its
+//! game time, the watch's answer after each `say` / `agent`, PASS or FAIL per check with what was there
+//! instead, and at the end `RESULT: ok` or `RESULT: failed (n)`. The process ends by itself with code 0 or 1;
+//! a script that cannot be read ends it with code 2 and a message on stderr. A run longer than `LIMIT` fails
+//! (`watchdog` ends it even when no frame runs any more).
+//!
+//! `scripts/play-script.sh <file>...` builds the exe, runs each script on Windows and brings the log and
+//! the screenshots back to `var/smoke-out/<script>/`.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use bevy::ecs::query::QueryFilter;
+use bevy::ecs::system::SystemState;
+use bevy::input::InputSystems;
+use bevy::prelude::*;
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::window::{WindowPosition, WindowResolution};
+use bevy::winit::{UpdateMode, WinitSettings};
+use serde_json::Value;
+
+use crate::ai::Ai;
+use crate::artifacts::{Artifact, Found};
+use crate::cars::Car;
+use crate::commands::agent_prompt;
+use crate::game::{self, GameState, Games, Parts};
+use crate::level::Level;
+use crate::player::Player;
+use crate::render_scale::RenderScale;
+use crate::targets::{Blip, Killed, Kind};
+use crate::watch::{self, MAX_INPUT, Watch};
+use crate::weapon::Mark;
+
+pub struct ScriptPlugin;
+
+impl Plugin for ScriptPlugin {
+    fn build(&self, app: &mut App) {
+        let Some(script) = RUN.get().and_then(|r| r.script.as_ref()) else {
+            return;
+        };
+        // The hidden window has no focus: the same steady pace with and without it.
+        let pace = UpdateMode::reactive_low_power(Duration::from_secs_f64(1.0 / 60.0));
+        app.insert_resource(WinitSettings {
+            focused_mode: pace,
+            unfocused_mode: pace,
+        })
+        .insert_resource(Runner::new(script))
+        .add_systems(PreUpdate, play.after(InputSystems));
+        let log = Log(script.files.log.clone());
+        let _ = std::thread::Builder::new()
+            .name("script watchdog".into())
+            .spawn(move || watchdog(&log));
+    }
+}
+
+/// The world seed of a scripted run.
+const SEED: u64 = 0x5C21_97ED;
+/// The hidden window's size in pixels, whatever the screen's scale.
+const SIZE: (u32, u32) = (1280, 720);
+/// Seconds an `expect` waits to come true, the watch may take to answer, and a screenshot may take.
+const PATIENCE: f32 = 5.0;
+const ANSWER_WAIT: f32 = 2.0;
+const SHOT_WAIT: f32 = 10.0;
+/// The longest run; the time the game has to close after its result before the watchdog ends it.
+const LIMIT: Duration = Duration::from_secs(180);
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// A picture whose brightest colour value is below this is black.
+const BLACK: u8 = 16;
+/// How far the player may stand from the place of an `expect-pos` without a number.
+const NEAR: f32 = 2.0;
+
+/// What the game was started with, set once by `start`.
+struct Run {
+    script: Option<Script>,
+    seed: Option<u64>,
+}
+
+static RUN: OnceLock<Run> = OnceLock::new();
+/// The run's exit code and when it was decided, for the watchdog.
+static OVER: OnceLock<(u8, Instant)> = OnceLock::new();
+
+/// A script ready to play: its files and its lines.
+struct Script {
+    files: Files,
+    lines: Vec<Line>,
+}
+
+/// The files of a run, all next to the script: the log, the folder of saved games, the screenshots' folder.
+#[derive(Clone, Debug, PartialEq)]
+struct Files {
+    log: PathBuf,
+    games: PathBuf,
+    dir: PathBuf,
+}
+
+/// A line of the script: its number in the file, its text, and the step it asks for (or why it is none).
+#[derive(Clone, Debug)]
+struct Line {
+    number: usize,
+    text: String,
+    step: Result<Step, String>,
+}
+
+/// What a line of the script does (the module's table).
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Comment,
+    Say(String),
+    Agent(String),
+    Prompt(String),
+    Wait(f32),
+    Expect(String),
+    ExpectDoc(String, Value),
+    ExpectCount(String, Op, usize),
+    ExpectTitle(String),
+    ExpectPos(Vec3, f32),
+    /// Everything (true) or what differs from the design.
+    Dump(bool),
+    Tp(Vec3),
+    /// Compass heading and pitch in degrees.
+    Look(f32, f32),
+    /// The key and how long it is held (0: one frame).
+    Key(KeyCode, f32),
+    Click,
+    Shot(String),
+    Quit,
+}
+
+/// How an `expect-count` compares.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Eq,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+}
+
+impl Op {
+    fn of(word: &str) -> Option<Op> {
+        Some(match word {
+            "=" | "==" => Op::Eq,
+            "<" => Op::Lt,
+            ">" => Op::Gt,
+            "<=" => Op::Le,
+            ">=" => Op::Ge,
+            _ => return None,
+        })
+    }
+
+    fn holds(self, have: usize, want: usize) -> bool {
+        match self {
+            Op::Eq => have == want,
+            Op::Lt => have < want,
+            Op::Gt => have > want,
+            Op::Le => have <= want,
+            Op::Ge => have >= want,
+        }
+    }
+}
+
+/// A count of things in the world; it gets the text after a colon in the name it was asked by ("kind:spider").
+type Counter = fn(&mut World, &str) -> usize;
+
+/// The counts an `expect-count` can ask for. A new one is one line here.
+const COUNTERS: [(&str, Counter); 10] = [
+    ("creatures", |w, _| blips(w, Kind::Dog)),
+    ("pets", |w, _| blips(w, Kind::Pet)),
+    ("strangers", |w, _| blips(w, Kind::Stranger)),
+    ("rivals", |w, _| blips(w, Kind::Rival)),
+    ("cars", |w, _| all::<With<Car>>(w)),
+    ("chunks", |w, _| w.resource::<Level>().chunk_count()),
+    ("boxes", |w, _| w.resource::<Level>().box_count()),
+    ("marks", |w, _| all::<With<Mark>>(w)),
+    ("artifacts", |w, _| all::<With<Artifact>>(w)),
+    ("carried", |w, _| w.resource::<Found>().0 as usize),
+];
+
+/// The living things the radar shows as this kind.
+fn blips(world: &mut World, kind: Kind) -> usize {
+    world
+        .query_filtered::<&Blip, Without<Killed>>()
+        .iter(world)
+        .filter(|b| b.0 == kind)
+        .count()
+}
+
+/// How many entities pass a filter.
+fn all<F: QueryFilter>(world: &mut World) -> usize {
+    world.query_filtered::<(), F>().iter(world).count()
+}
+
+/// The counter a name asks for, and the text after its colon.
+fn counter(name: &str) -> Option<(Counter, &str)> {
+    let (base, rest) = name.split_once(':').unwrap_or((name, ""));
+    COUNTERS.iter().find(|c| c.0 == base).map(|c| (c.1, rest))
+}
+
+/// The keys a script can press, by their `KeyCode` names.
+macro_rules! keys {
+    ($($name:ident)*) => {
+        &[$((stringify!($name), KeyCode::$name)),*]
+    };
+}
+
+const KEYS: &[(&str, KeyCode)] = keys!(
+    KeyA KeyB KeyC KeyD KeyE KeyF KeyG KeyH KeyI KeyJ KeyK KeyL KeyM KeyN KeyO KeyP KeyQ KeyR KeyS KeyT KeyU
+    KeyV KeyW KeyX KeyY KeyZ Digit0 Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 F1 F2 F3
+    F4 F5 F6 F7 F8 F9 F10 F11 F12 Space Enter Escape Tab Backspace Backquote ShiftLeft ShiftRight
+    ControlLeft ControlRight AltLeft ArrowUp ArrowDown ArrowLeft ArrowRight
+);
+
+/// A scripted run is on.
+pub(crate) fn on() -> bool {
+    RUN.get().is_some_and(|r| r.script.is_some())
+}
+
+/// The fixed world seed: the one `--seed` names, else a scripted run's `SEED`; None: a world from the clock.
+pub(crate) fn seed() -> Option<u64> {
+    let run = RUN.get()?;
+    run.seed.or(run.script.is_some().then_some(SEED))
+}
+
+/// The folder of a scripted run's saved games.
+pub(crate) fn games_dir() -> Option<PathBuf> {
+    Some(RUN.get()?.script.as_ref()?.files.games.clone())
+}
+
+/// The game's window: as always, or for a scripted run hidden, without focus, off the taskbar and of a fixed
+/// size in pixels, so the run takes nothing from the person at the desktop and its screenshots compare.
+pub(crate) fn window() -> Window {
+    if !on() {
+        return Window::default();
+    }
+    Window {
+        resolution: WindowResolution::new(SIZE.0, SIZE.1).with_scale_factor_override(1.0),
+        position: WindowPosition::At(IVec2::ZERO),
+        visible: false,
+        focused: false,
+        skip_taskbar: true,
+        resizable: false,
+        ..default()
+    }
+}
+
+/// What the command line asks for.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    script: Option<PathBuf>,
+    seed: Option<u64>,
+}
+
+/// The command line: `--script <file>` and `--seed <n>`; anything else is an error.
+fn arguments(mut list: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut args = Args::default();
+    while let Some(arg) = list.next() {
+        match arg.as_str() {
+            "--script" => {
+                let file = list.next().ok_or("--script needs a file")?;
+                args.script = Some(PathBuf::from(file));
+            }
+            "--seed" => {
+                let n = list.next().ok_or("--seed needs a number")?;
+                let seed = n
+                    .parse()
+                    .map_err(|_| format!("--seed needs a whole number, not {n}"))?;
+                args.seed = Some(seed);
+            }
+            other => {
+                return Err(format!(
+                    "unknown argument {other} (there are --script <file> and --seed <n>)"
+                ));
+            }
+        }
+    }
+    Ok(args)
+}
+
+/// Reads the command line and gets a scripted run ready: its lines read, its log begun, its folder of saved
+/// games emptied. Call once at the start of `main`, before the app is built; an error is for stderr and the
+/// exit code 2.
+pub(crate) fn start(list: impl Iterator<Item = String>) -> Result<(), String> {
+    let args = arguments(list)?;
+    let script = match &args.script {
+        Some(path) => Some(open(path, args.seed.unwrap_or(SEED))?),
+        None => None,
+    };
+    let _ = RUN.set(Run {
+        script,
+        seed: args.seed,
+    });
+    Ok(())
+}
+
+/// Reads a script and begins its log.
+fn open(path: &Path, seed: u64) -> Result<Script, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("cannot read the script {}: {e}", path.display()))?;
+    let files = files(path)?;
+    fs::write(
+        &files.log,
+        format!(
+            "ggtestbim scripted run of {}: seed {seed}, hidden window of {} x {}, no sound, AI off\n",
+            path.display(),
+            SIZE.0,
+            SIZE.1
+        ),
+    )
+    .map_err(|e| format!("cannot write the log {}: {e}", files.log.display()))?;
+    empty_games(&files.games);
+    Ok(Script {
+        files,
+        lines: lines(&text),
+    })
+}
+
+/// The files of the run of a script: `<script>.log` and `<script>.games` next to it, by its name without the
+/// ending.
+fn files(script: &Path) -> Result<Files, String> {
+    let dir = script.parent().map(Path::to_path_buf).unwrap_or_default();
+    let name = script
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| format!("{} is no script file", script.display()))?;
+    let log = dir.join(format!("{name}.log"));
+    if log == script {
+        return Err(format!(
+            "the script {} would be overwritten by its own log",
+            script.display()
+        ));
+    }
+    Ok(Files {
+        log,
+        games: dir.join(format!("{name}.games")),
+        dir,
+    })
+}
+
+/// Empties a run's folder of saved games: the games and `last.txt` of an earlier run go, anything else stays.
+fn empty_games(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for file in entries.flatten() {
+        let path = file.path();
+        let ours = path.extension().is_some_and(|e| e == "json")
+            || path.file_name().is_some_and(|n| n == "last.txt");
+        if ours && path.is_file() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// The lines of a script that do something or are comments (empty lines are left out).
+fn lines(text: &str) -> Vec<Line> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .map(|(i, l)| Line {
+            number: i + 1,
+            text: l.trim().to_string(),
+            step: step(l),
+        })
+        .collect()
+}
+
+/// The numbers in a line's rest, when there are `least` to `most` of them and nothing else.
+fn numbers(rest: &str, least: usize, most: usize, usage: &str) -> Result<Vec<f32>, String> {
+    let list: Option<Vec<f32>> = rest
+        .split_whitespace()
+        .map(|w| w.parse::<f32>().ok().filter(|n| n.is_finite()))
+        .collect();
+    list.filter(|l| (least..=most).contains(&l.len()))
+        .ok_or_else(|| format!("it goes: {usage}"))
+}
+
+/// The step a line asks for, or why it is none.
+fn step(line: &str) -> Result<Step, String> {
+    let line = line.trim();
+    if line.starts_with('#') {
+        return Ok(Step::Comment);
+    }
+    let (word, rest) = line
+        .split_once(char::is_whitespace)
+        .map_or((line, ""), |(w, r)| (w, r.trim()));
+    let text = |usage: &str| {
+        if rest.is_empty() {
+            Err(format!("it goes: {usage}"))
+        } else {
+            Ok(rest.to_string())
+        }
+    };
+    let bare = |step: Step| {
+        if rest.is_empty() {
+            Ok(step)
+        } else {
+            Err(format!("{word} takes nothing after it"))
+        }
+    };
+    match word {
+        "say" => {
+            let said = text("say <text>")?;
+            if said.chars().count() > MAX_INPUT {
+                return Err(format!(
+                    "the watch's text line takes {MAX_INPUT} characters at most"
+                ));
+            }
+            Ok(Step::Say(said))
+        }
+        "agent" => match serde_json::from_str::<Value>(rest) {
+            Ok(Value::Object(_)) => Ok(Step::Agent(rest.to_string())),
+            Ok(_) => Err("it goes: agent <one JSON object>".into()),
+            Err(e) => Err(format!("this is no JSON object: {e}")),
+        },
+        "prompt" => text("prompt <text>").map(Step::Prompt),
+        "wait" => {
+            let n = numbers(rest, 1, 1, "wait <seconds>")?[0];
+            if (0.0..=LIMIT.as_secs_f32()).contains(&n) {
+                Ok(Step::Wait(n))
+            } else {
+                Err(format!("a wait is 0 to {} seconds", LIMIT.as_secs()))
+            }
+        }
+        "expect" => text("expect <text>").map(Step::Expect),
+        "expect-doc" => {
+            let usage = "it goes: expect-doc <json pointer> <json value>";
+            let (pointer, value) = rest.split_once(char::is_whitespace).ok_or(usage)?;
+            if !pointer.starts_with('/') {
+                return Err(format!(
+                    "a JSON pointer starts with a slash: /settings/gravity, not {pointer}"
+                ));
+            }
+            let value = value.trim();
+            // A bare word is a string: `red` for `"red"`.
+            let value =
+                serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.to_string()));
+            Ok(Step::ExpectDoc(pointer.to_string(), value))
+        }
+        "expect-count" => {
+            let usage = "it goes: expect-count <what> <op> <n>, op one of = < > <= >=";
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let [what, op, n] = words[..] else {
+                return Err(usage.into());
+            };
+            if counter(what).is_none() {
+                let known: Vec<&str> = COUNTERS.iter().map(|c| c.0).collect();
+                return Err(format!(
+                    "there is no count of {what}; there are {}",
+                    known.join(", ")
+                ));
+            }
+            let op = Op::of(op).ok_or(usage)?;
+            let n = n.parse().map_err(|_| usage)?;
+            Ok(Step::ExpectCount(what.to_string(), op, n))
+        }
+        "expect-title" => text("expect-title <text>").map(Step::ExpectTitle),
+        "expect-pos" => {
+            let n = numbers(rest, 3, 4, "expect-pos <x> <y> <z> [<meters>]")?;
+            Ok(Step::ExpectPos(
+                Vec3::new(n[0], n[1], n[2]),
+                n.get(3).copied().unwrap_or(NEAR),
+            ))
+        }
+        "dump" => match rest {
+            "" => Ok(Step::Dump(false)),
+            "full" => Ok(Step::Dump(true)),
+            _ => Err("it goes: dump, or dump full".into()),
+        },
+        "tp" => {
+            let n = numbers(rest, 3, 3, "tp <x> <y> <z>")?;
+            Ok(Step::Tp(Vec3::new(n[0], n[1], n[2])))
+        }
+        "look" => {
+            let n = numbers(rest, 2, 2, "look <heading degrees> <pitch degrees>")?;
+            Ok(Step::Look(n[0], n[1]))
+        }
+        "key" => {
+            let usage = "it goes: key <KeyCode> [<seconds held>]";
+            let (name, held) = rest
+                .split_once(char::is_whitespace)
+                .map_or((rest, ""), |(n, h)| (n, h.trim()));
+            let key = KEYS
+                .iter()
+                .find(|k| k.0 == name)
+                .ok_or_else(|| format!("there is no key {name} (KeyN, Digit2, Space, F2 ...)"))?
+                .1;
+            let held = if held.is_empty() {
+                0.0
+            } else {
+                numbers(held, 1, 1, usage)?[0]
+            };
+            if (0.0..=60.0).contains(&held) {
+                Ok(Step::Key(key, held))
+            } else {
+                Err("a key is held 0 to 60 seconds".into())
+            }
+        }
+        "click" => bare(Step::Click),
+        "shot" => {
+            let name = text("shot <name>")?;
+            let plain = name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if plain {
+                Ok(Step::Shot(name))
+            } else {
+                Err("a screenshot's name has only letters, digits, - and _".into())
+            }
+        }
+        "quit" => bare(Step::Quit),
+        _ => Err(format!("unknown line \"{word}\"")),
+    }
+}
+
+/// Whether a text holds another, whatever the case.
+fn holds(text: &str, part: &str) -> bool {
+    text.to_lowercase().contains(&part.to_lowercase())
+}
+
+/// Whether a value of the game document is the expected one: numbers within a thousandth (of the number,
+/// above 1), everything else the same, lists and objects part by part.
+fn same(have: &Value, want: &Value) -> bool {
+    match (have, want) {
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-3 * b.abs().max(1.0),
+            _ => a == b,
+        },
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => have == want,
+    }
+}
+
+/// The brightest colour value of a picture's bytes and their mean (0 to 1).
+fn light(bytes: &[u8]) -> (u8, f32) {
+    let brightest = bytes.iter().copied().max().unwrap_or(0);
+    let sum: u64 = bytes.iter().map(|b| u64::from(*b)).sum();
+    (brightest, sum as f32 / (bytes.len().max(1) as f32 * 255.0))
+}
+
+/// A place as text.
+fn place(p: Vec3) -> String {
+    format!("({:.1}, {:.1}, {:.1})", p.x, p.y, p.z)
+}
+
+/// A line of the log: under the game time, or indented under the line it belongs to.
+fn log_line(time: Option<f32>, text: &str) -> String {
+    match time {
+        Some(t) => format!("[{t:7.2}] {text}"),
+        None => format!("            {text}"),
+    }
+}
+
+/// The run's log file; every line is written at once, so a run that dies leaves what it did.
+#[derive(Clone)]
+struct Log(PathBuf);
+
+impl Log {
+    fn write(&self, line: &str) {
+        if let Ok(mut file) = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&self.0)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+/// Ends a run from outside the game loop: when its result stands but the game does not close, and when no
+/// frame got the script to its end in time (a frozen game cannot fail itself).
+fn watchdog(log: &Log) {
+    let begun = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        match OVER.get() {
+            Some((code, at)) if at.elapsed() > CLOSE_WAIT => std::process::exit(i32::from(*code)),
+            None if begun.elapsed() > LIMIT + CLOSE_WAIT => {
+                log.write(&format!(
+                    "FAIL: the game stopped playing the script; ended after {} s",
+                    begun.elapsed().as_secs()
+                ));
+                log.write("RESULT: failed (1)");
+                std::process::exit(1);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What became of a screenshot: saved (width, height, mean brightness), or all black and not kept.
+enum Picture {
+    Saved(u32, u32, f32),
+    Black,
+}
+
+/// Where the screenshot's observer leaves its result for the runner.
+type Slot = Arc<Mutex<Option<Result<Picture, String>>>>;
+
+/// What a held input is.
+#[derive(Clone, Copy)]
+enum Input {
+    Key(KeyCode),
+    Click,
+}
+
+/// What the runner waits for before the next line.
+enum State {
+    /// Nothing: the next line.
+    Next,
+    /// Game seconds to pass.
+    Wait(f32),
+    /// The watch's answer to a `say` or `agent` sent at this time.
+    Sent(f32),
+    /// An input to let go after this many seconds.
+    Held(Input, f32),
+    /// The line's check to come true, tried since this time.
+    Expect(f32),
+    /// A screenshot being taken: its name, since when, its entity, and whether it is the 3D view alone.
+    Shot(String, f32, Entity, bool),
+    /// The run is over.
+    Over,
+}
+
+/// Plays the script: the lines, the place in them, what it waits for, and the tally.
+#[derive(Resource)]
+struct Runner {
+    lines: Vec<Line>,
+    at: usize,
+    state: State,
+    passed: usize,
+    failed: usize,
+    log: Log,
+    /// Where screenshots go.
+    dir: PathBuf,
+    begun: Instant,
+    frames: u64,
+    /// The last `say` and the watch's answer to the last `say` or `agent`.
+    wish: String,
+    reply: String,
+    slot: Slot,
+    /// The game's state for reading, made at the first use.
+    game: Option<SystemState<GameState<'static>>>,
+}
+
+/// One frame of the script, after the frame's input and before the game's systems.
+fn play(world: &mut World) {
+    world.resource_scope(|world, mut runner: Mut<Runner>| runner.frame(world));
+}
+
+impl Runner {
+    fn new(script: &Script) -> Self {
+        Runner {
+            lines: script.lines.clone(),
+            at: 0,
+            state: State::Next,
+            passed: 0,
+            failed: 0,
+            log: Log(script.files.log.clone()),
+            dir: script.files.dir.clone(),
+            begun: Instant::now(),
+            frames: 0,
+            wish: String::new(),
+            reply: String::new(),
+            slot: Slot::default(),
+            game: None,
+        }
+    }
+
+    /// Writes under the line being played.
+    fn note(&self, text: &str) {
+        self.log.write(&log_line(None, text));
+    }
+
+    fn pass(&mut self, text: &str) {
+        self.passed += 1;
+        self.note(&format!("PASS{text}"));
+    }
+
+    fn fail(&mut self, why: &str) {
+        self.failed += 1;
+        self.note(&format!("FAIL: {why}"));
+    }
+
+    /// Plays lines until one has to wait for the game.
+    fn frame(&mut self, world: &mut World) {
+        if matches!(self.state, State::Over) {
+            return;
+        }
+        self.frames += 1;
+        let time = world.resource::<Time>();
+        let (now, dt) = (time.elapsed_secs(), time.delta_secs());
+        if self.begun.elapsed() > LIMIT {
+            self.fail(&format!("the run took longer than {} s", LIMIT.as_secs()));
+            self.finish(world);
+            return;
+        }
+        while self.advance(world, now, dt) {}
+    }
+
+    /// One step of the state; true: go on in this frame.
+    fn advance(&mut self, world: &mut World, now: f32, dt: f32) -> bool {
+        match std::mem::replace(&mut self.state, State::Next) {
+            State::Over => {
+                self.state = State::Over;
+                false
+            }
+            State::Next => self.begin(world, now),
+            State::Wait(left) if left > dt => {
+                self.state = State::Wait(left - dt);
+                false
+            }
+            State::Wait(_) => true,
+            State::Sent(since) => match world.resource_mut::<Watch>().take_reply() {
+                Some(reply) => {
+                    self.note(&format!("watch: {reply}"));
+                    self.reply = reply;
+                    true
+                }
+                None if now - since > ANSWER_WAIT => {
+                    self.fail("the watch did not answer");
+                    true
+                }
+                None => {
+                    self.state = State::Sent(since);
+                    false
+                }
+            },
+            State::Held(input, left) if left > dt => {
+                self.state = State::Held(input, left - dt);
+                false
+            }
+            State::Held(input, _) => {
+                match input {
+                    Input::Key(key) => world.resource_mut::<ButtonInput<KeyCode>>().release(key),
+                    Input::Click => world
+                        .resource_mut::<ButtonInput<MouseButton>>()
+                        .release(MouseButton::Left),
+                }
+                true
+            }
+            State::Expect(since) => match self.check(world) {
+                Ok(()) => {
+                    self.pass("");
+                    true
+                }
+                Err(there) if now - since >= PATIENCE => {
+                    self.fail(&there);
+                    true
+                }
+                Err(_) => {
+                    self.state = State::Expect(since);
+                    false
+                }
+            },
+            State::Shot(name, since, entity, plain) => {
+                self.shot(world, now, name, since, entity, plain)
+            }
+        }
+    }
+
+    /// Starts the next line; true: it is done already.
+    fn begin(&mut self, world: &mut World, now: f32) -> bool {
+        let Some(line) = self.lines.get(self.at).cloned() else {
+            self.finish(world);
+            return false;
+        };
+        self.at += 1;
+        let step = match line.step {
+            Ok(Step::Comment) => {
+                self.log.write(&line.text);
+                return true;
+            }
+            Ok(step) => step,
+            Err(why) => {
+                self.log.write(&log_line(Some(now), &line.text));
+                self.fail(&format!("line {}: {why}", line.number));
+                return true;
+            }
+        };
+        self.log.write(&log_line(Some(now), &line.text));
+        match step {
+            Step::Comment => true,
+            Step::Say(text) => {
+                world.resource_mut::<Watch>().send(&text);
+                self.wish = text;
+                self.state = State::Sent(now);
+                false
+            }
+            Step::Agent(answer) => {
+                world.resource_scope(|world, mut ai: Mut<Ai>| {
+                    world
+                        .resource_mut::<Watch>()
+                        .agent_says(&mut ai, &self.wish, &answer);
+                });
+                self.state = State::Sent(now);
+                false
+            }
+            Step::Prompt(text) => {
+                let prompt = self.read(world, |parts, games| agent_prompt(parts, games, &text));
+                for line in prompt.lines() {
+                    self.note(&format!("| {line}"));
+                }
+                true
+            }
+            Step::Wait(seconds) => {
+                self.state = State::Wait(seconds);
+                false
+            }
+            Step::Expect(_)
+            | Step::ExpectDoc(..)
+            | Step::ExpectCount(..)
+            | Step::ExpectTitle(_)
+            | Step::ExpectPos(..) => {
+                self.state = State::Expect(now);
+                true
+            }
+            Step::Dump(full) => {
+                self.dump(world, full);
+                true
+            }
+            Step::Tp(pos) => {
+                if let Ok(mut player) = world.query::<&mut Player>().single_mut(world) {
+                    player.place(pos);
+                }
+                false
+            }
+            Step::Look(heading, pitch) => {
+                if let Ok(mut player) = world.query::<&mut Player>().single_mut(world) {
+                    player.face(heading, pitch);
+                }
+                false
+            }
+            Step::Key(key, held) => {
+                world.resource_mut::<ButtonInput<KeyCode>>().press(key);
+                self.state = State::Held(Input::Key(key), held);
+                false
+            }
+            Step::Click => {
+                world
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Left);
+                self.state = State::Held(Input::Click, 0.0);
+                false
+            }
+            Step::Shot(name) => {
+                let entity = self.capture(world, &name, false);
+                self.state = State::Shot(name, now, entity, false);
+                false
+            }
+            Step::Quit => {
+                self.finish(world);
+                false
+            }
+        }
+    }
+
+    /// Reads the game's parts and saved games; nothing is flagged as changed.
+    fn read<T>(&mut self, world: &mut World, look: impl FnOnce(&Parts, &Games) -> T) -> T {
+        let state = self.game.get_or_insert_with(|| SystemState::new(world));
+        let mut game = state
+            .get_mut(world)
+            .expect("the game's resources are there");
+        let (parts, games) = game.read();
+        look(&parts, games)
+    }
+
+    /// The game document with the game's name: everything, or what differs from the design.
+    fn document(&mut self, world: &mut World, full: bool) -> Value {
+        self.read(world, |parts, games| {
+            let mut doc = game::document(parts, full);
+            if let (Some(name), Some(map)) = (&games.name, doc.as_object_mut()) {
+                map.insert("name".into(), name.clone().into());
+            }
+            doc
+        })
+    }
+
+    /// The check of the line being played: Ok, or what is there instead.
+    fn check(&mut self, world: &mut World) -> Result<(), String> {
+        let step = self
+            .at
+            .checked_sub(1)
+            .and_then(|i| self.lines.get(i))
+            .and_then(|l| l.step.clone().ok());
+        match step {
+            Some(Step::Expect(text)) => {
+                let shown = world.resource::<Watch>().message().to_string();
+                if holds(&shown, &text) || holds(&self.reply, &text) {
+                    Ok(())
+                } else if shown == self.reply {
+                    Err(format!("the watch says \"{shown}\""))
+                } else {
+                    Err(format!(
+                        "the watch says \"{shown}\" and answered \"{}\"",
+                        self.reply
+                    ))
+                }
+            }
+            Some(Step::ExpectDoc(pointer, want)) => {
+                match self.document(world, true).pointer(&pointer) {
+                    Some(have) if same(have, &want) => Ok(()),
+                    Some(have) => Err(format!("{pointer} is {have}")),
+                    None => Err(format!("the document has nothing at {pointer}")),
+                }
+            }
+            Some(Step::ExpectCount(what, op, want)) => {
+                let have = counter(&what).map_or(0, |(count, rest)| count(world, rest));
+                if op.holds(have, want) {
+                    Ok(())
+                } else {
+                    Err(format!("{what} is {have}"))
+                }
+            }
+            Some(Step::ExpectTitle(want)) => {
+                let have = watch::title(world);
+                if have == want {
+                    Ok(())
+                } else {
+                    Err(format!("the title is \"{have}\""))
+                }
+            }
+            Some(Step::ExpectPos(want, within)) => {
+                let feet = world
+                    .query::<&Player>()
+                    .single(world)
+                    .map_or(Vec3::NAN, |p| p.feet());
+                let off = feet.distance(want);
+                if off <= within {
+                    Ok(())
+                } else {
+                    Err(format!("the player is at {}, {off:.1} m away", place(feet)))
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The game document, the counts and the player into the log.
+    fn dump(&mut self, world: &mut World, full: bool) {
+        let doc = self.document(world, full);
+        let game = self.read(world, |_, games| games.describe());
+        self.note(&game);
+        self.note(&format!("document: {doc}"));
+        let counts: Vec<String> = COUNTERS
+            .iter()
+            .map(|(name, count)| format!("{name} {}", count(world, "")))
+            .collect();
+        self.note(&format!("counts: {}", counts.join(", ")));
+        if let Ok((player, view)) = world.query::<(&Player, &Transform)>().single(world) {
+            let f = view.forward();
+            // Whole degrees; adding 0 turns a minus zero into zero.
+            self.note(&format!(
+                "player: feet at {}, heading {}, pitch {}, health {:.0}",
+                place(player.feet()),
+                f.x.atan2(-f.z).to_degrees().round().rem_euclid(360.0) + 0.0,
+                f.y.clamp(-1.0, 1.0).asin().to_degrees().round() + 0.0,
+                player.health
+            ));
+        }
+    }
+
+    /// Asks for a screenshot: of the window (the 3D view with the UI), or `plain`, of the 3D view's own
+    /// image. Its observer saves the picture and leaves the result in the slot.
+    fn capture(&mut self, world: &mut World, name: &str, plain: bool) -> Entity {
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = None;
+        }
+        let path = self.dir.join(format!("{name}.png"));
+        let slot = self.slot.clone();
+        let shot = if plain {
+            Screenshot::image(world.resource::<RenderScale>().image())
+        } else {
+            Screenshot::primary_window()
+        };
+        world
+            .spawn(shot)
+            .observe(move |captured: On<ScreenshotCaptured>| {
+                let result = captured
+                    .image
+                    .clone()
+                    .try_into_dynamic()
+                    .map_err(|e| e.to_string())
+                    .and_then(|picture| {
+                        let rgb = picture.to_rgb8();
+                        let (brightest, mean) = light(rgb.as_raw());
+                        // A black window picture is not kept: the 3D view is tried next.
+                        if brightest < BLACK && !plain {
+                            return Ok(Picture::Black);
+                        }
+                        rgb.save(&path).map_err(|e| e.to_string())?;
+                        Ok(if brightest < BLACK {
+                            Picture::Black
+                        } else {
+                            Picture::Saved(rgb.width(), rgb.height(), mean)
+                        })
+                    });
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(result);
+                }
+            })
+            .id()
+    }
+
+    /// Waits for the screenshot; true: it is saved or has failed. A window that gives no picture or a black
+    /// one (it is hidden) is replaced by the 3D view without the UI, and the log says so.
+    fn shot(
+        &mut self,
+        world: &mut World,
+        now: f32,
+        name: String,
+        since: f32,
+        entity: Entity,
+        plain: bool,
+    ) -> bool {
+        let got = self.slot.lock().ok().and_then(|mut slot| slot.take());
+        let late = now - since > SHOT_WAIT;
+        let trouble = match got {
+            Some(Ok(Picture::Saved(w, h, mean))) => {
+                let what = if plain {
+                    ", the 3D view without the UI"
+                } else {
+                    ""
+                };
+                self.pass(&format!(
+                    ": saved {name}.png ({w} x {h}, brightness {mean:.2}{what})"
+                ));
+                return true;
+            }
+            Some(Ok(Picture::Black)) => "a black picture".to_string(),
+            Some(Err(e)) => format!("no picture ({e})"),
+            None if late => {
+                let _ = world.try_despawn(entity);
+                format!("no picture within {SHOT_WAIT:.0} s")
+            }
+            None => {
+                self.state = State::Shot(name, since, entity, plain);
+                return false;
+            }
+        };
+        if plain {
+            self.fail(&format!("the 3D view gave {trouble}"));
+            return true;
+        }
+        self.note(&format!(
+            "the hidden window gave {trouble}: taking the 3D view without the UI instead"
+        ));
+        let entity = self.capture(world, &name, true);
+        self.state = State::Shot(name, now, entity, true);
+        false
+    }
+
+    /// Writes the result and ends the game with it as the exit code.
+    fn finish(&mut self, world: &mut World) {
+        let seconds = self.begun.elapsed().as_secs_f32();
+        self.log.write(&format!(
+            "{} passed, {} failed; {} frames in {seconds:.1} s ({:.0} a second)",
+            self.passed,
+            self.failed,
+            self.frames,
+            self.frames as f32 / seconds.max(0.001)
+        ));
+        self.log.write(&if self.failed == 0 {
+            "RESULT: ok".to_string()
+        } else {
+            format!("RESULT: failed ({})", self.failed)
+        });
+        let code = u8::from(self.failed > 0);
+        let _ = OVER.set((code, Instant::now()));
+        world.write_message(AppExit::from_code(code));
+        self.state = State::Over;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Every line of the table is read; comments are kept as comments.
+    #[test]
+    fn lines_are_read() {
+        assert_eq!(step("# a comment"), Ok(Step::Comment));
+        assert_eq!(
+            step("say set gravity to 0.5"),
+            Ok(Step::Say("set gravity to 0.5".into()))
+        );
+        assert_eq!(
+            step("  say   make the trees #ff0000  "),
+            Ok(Step::Say("make the trees #ff0000".into()))
+        );
+        assert_eq!(
+            step(r#"agent {"set": {"gravity": 2}, "say": "Heavy now."}"#),
+            Ok(Step::Agent(
+                r#"{"set": {"gravity": 2}, "say": "Heavy now."}"#.into()
+            ))
+        );
+        assert_eq!(
+            step("prompt make the dogs pink"),
+            Ok(Step::Prompt("make the dogs pink".into()))
+        );
+        assert_eq!(step("wait 2.5"), Ok(Step::Wait(2.5)));
+        assert_eq!(
+            step("expect Heavy now"),
+            Ok(Step::Expect("Heavy now".into()))
+        );
+        assert_eq!(
+            step("expect-doc /settings/gravity 0.5"),
+            Ok(Step::ExpectDoc("/settings/gravity".into(), json!(0.5)))
+        );
+        assert_eq!(
+            step("expect-doc /settings/god_mode true"),
+            Ok(Step::ExpectDoc("/settings/god_mode".into(), json!(true)))
+        );
+        assert_eq!(
+            step(r#"expect-doc /trees/color "red""#),
+            Ok(Step::ExpectDoc("/trees/color".into(), json!("red")))
+        );
+        assert_eq!(
+            step("expect-doc /name lava world"),
+            Ok(Step::ExpectDoc("/name".into(), json!("lava world")))
+        );
+        assert_eq!(
+            step("expect-count creatures >= 3"),
+            Ok(Step::ExpectCount("creatures".into(), Op::Ge, 3))
+        );
+        assert_eq!(
+            step("expect-count boxes = 0"),
+            Ok(Step::ExpectCount("boxes".into(), Op::Eq, 0))
+        );
+        assert_eq!(
+            step("expect-title WATCH - lava world *"),
+            Ok(Step::ExpectTitle("WATCH - lava world *".into()))
+        );
+        assert_eq!(
+            step("expect-pos 30 0.5 -12"),
+            Ok(Step::ExpectPos(Vec3::new(30.0, 0.5, -12.0), NEAR))
+        );
+        assert_eq!(
+            step("expect-pos 30 0.5 -12 0.25"),
+            Ok(Step::ExpectPos(Vec3::new(30.0, 0.5, -12.0), 0.25))
+        );
+        assert_eq!(step("dump"), Ok(Step::Dump(false)));
+        assert_eq!(step("dump full"), Ok(Step::Dump(true)));
+        assert_eq!(
+            step("tp 30 0.5 -12"),
+            Ok(Step::Tp(Vec3::new(30.0, 0.5, -12.0)))
+        );
+        assert_eq!(step("look 90 -15"), Ok(Step::Look(90.0, -15.0)));
+        assert_eq!(step("key KeyN"), Ok(Step::Key(KeyCode::KeyN, 0.0)));
+        assert_eq!(step("key Digit2"), Ok(Step::Key(KeyCode::Digit2, 0.0)));
+        assert_eq!(step("key KeyW 1.5"), Ok(Step::Key(KeyCode::KeyW, 1.5)));
+        assert_eq!(step("click"), Ok(Step::Click));
+        assert_eq!(step("shot city-1"), Ok(Step::Shot("city-1".into())));
+        assert_eq!(step("quit"), Ok(Step::Quit));
+    }
+
+    /// A typo, a missing part or a wrong value is an error with a reason, never a step.
+    #[test]
+    fn typos_do_not_pass() {
+        for bad in [
+            "expcet Heavy now",
+            "say",
+            "agent",
+            "agent gravity 2",
+            "agent [1, 2]",
+            r#"agent {"set": {"gravity": 2}"#,
+            "prompt",
+            "wait",
+            "wait soon",
+            "wait -1",
+            "wait 9999",
+            "wait 1 2",
+            "expect",
+            "expect-doc",
+            "expect-doc /settings/gravity",
+            "expect-doc settings/gravity 1",
+            "expect-count",
+            "expect-count creatures 3",
+            "expect-count unicorns = 3",
+            "expect-count creatures != 3",
+            "expect-count creatures = many",
+            "expect-count creatures = -1",
+            "expect-title",
+            "expect-pos 1 2",
+            "expect-pos 1 2 x",
+            "dump everything",
+            "tp 1 2",
+            "tp 1 2 3 4",
+            "tp a b c",
+            "tp 1 2 inf",
+            "look 90",
+            "key",
+            "key N",
+            "key KeyN long",
+            "key KeyN 600",
+            "click twice",
+            "shot",
+            "shot ../../evil",
+            "shot two words",
+            "quit now",
+            "Say hello",
+        ] {
+            assert!(step(bad).is_err(), "{bad} passed as {:?}", step(bad));
+        }
+        assert_eq!(
+            step("expcet Heavy now"),
+            Err("unknown line \"expcet\"".into())
+        );
+        let long = format!("say {}", "a".repeat(MAX_INPUT + 1));
+        assert!(step(&long).unwrap_err().contains("120 characters"));
+        assert!(step(&format!("say {}", "a".repeat(MAX_INPUT))).is_ok());
+        assert!(
+            step("expect-count unicorns = 3")
+                .unwrap_err()
+                .contains("creatures, pets, strangers")
+        );
+    }
+
+    /// A script's lines keep their numbers; empty lines are left out, a wrong line stays as a failure.
+    #[test]
+    fn scripts_are_read() {
+        let script = lines("# start\n\nsay new game\n  \nexpect New game\nexpcet x\nquit\n");
+        let got: Vec<(usize, &str, bool)> = script
+            .iter()
+            .map(|l| (l.number, l.text.as_str(), l.step.is_ok()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, "# start", true),
+                (3, "say new game", true),
+                (5, "expect New game", true),
+                (6, "expcet x", false),
+                (7, "quit", true),
+            ]
+        );
+        assert!(lines("").is_empty());
+    }
+
+    /// Counts compare by their operator, and every counter is found by its name, also with a colon part.
+    #[test]
+    fn counts_compare() {
+        assert!(Op::Eq.holds(3, 3) && !Op::Eq.holds(3, 4));
+        assert!(Op::Lt.holds(2, 3) && !Op::Lt.holds(3, 3));
+        assert!(Op::Gt.holds(4, 3) && !Op::Gt.holds(3, 3));
+        assert!(Op::Le.holds(3, 3) && Op::Le.holds(2, 3) && !Op::Le.holds(4, 3));
+        assert!(Op::Ge.holds(3, 3) && Op::Ge.holds(4, 3) && !Op::Ge.holds(2, 3));
+        assert_eq!(Op::of("=="), Some(Op::Eq));
+        assert_eq!(Op::of("=>"), None);
+        for name in [
+            "creatures",
+            "pets",
+            "strangers",
+            "rivals",
+            "cars",
+            "chunks",
+            "boxes",
+            "marks",
+            "artifacts",
+            "carried",
+        ] {
+            assert!(counter(name).is_some(), "{name}");
+        }
+        assert_eq!(counter("creatures:spider").map(|c| c.1), Some("spider"));
+        assert_eq!(counter("creatures").map(|c| c.1), Some(""));
+        assert!(counter("creature").is_none());
+        let mut names: Vec<&str> = COUNTERS.iter().map(|c| c.0).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), COUNTERS.len());
+    }
+
+    /// Document values compare with a small tolerance for numbers and exactly for everything else; texts
+    /// are found whatever the case.
+    #[test]
+    fn values_compare() {
+        assert!(same(&json!(0.5), &json!(0.5)));
+        assert!(same(&json!(0.6667), &json!(0.667)));
+        assert!(same(&json!(2), &json!(2.0)));
+        assert!(same(&json!(1200), &json!(1200.5)));
+        assert!(!same(&json!(0.5), &json!(0.51)));
+        assert!(!same(&json!(1), &json!(true)));
+        assert!(same(&json!("red"), &json!("red")));
+        assert!(!same(&json!("red"), &json!("Red")));
+        assert!(same(&json!(true), &json!(true)));
+        assert!(same(&json!(null), &json!(null)));
+        assert!(same(
+            &json!({"color": "red", "still": true, "n": [1, 2.0004]}),
+            &json!({"still": true, "color": "red", "n": [1, 2]})
+        ));
+        assert!(!same(&json!({"a": 1}), &json!({"a": 1, "b": 2})));
+        assert!(!same(&json!([1, 2]), &json!([1])));
+        assert!(holds(
+            "Done. Gravity is at 0.5 times normal.",
+            "gravity IS at"
+        ));
+        assert!(!holds("Done.", "gravity"));
+        assert!(holds("anything", ""));
+    }
+
+    /// The command line: a script, a seed, both or nothing; anything else is refused.
+    #[test]
+    fn arguments_are_read() {
+        let args = |list: &[&str]| arguments(list.iter().map(|a| a.to_string()));
+        assert_eq!(args(&[]), Ok(Args::default()));
+        assert_eq!(
+            args(&["--script", "smoke/step0.txt"]),
+            Ok(Args {
+                script: Some("smoke/step0.txt".into()),
+                seed: None
+            })
+        );
+        assert_eq!(
+            args(&["--seed", "42", "--script", "a.txt"]),
+            Ok(Args {
+                script: Some("a.txt".into()),
+                seed: Some(42)
+            })
+        );
+        assert_eq!(
+            args(&["--seed", "7"]),
+            Ok(Args {
+                script: None,
+                seed: Some(7)
+            })
+        );
+        assert!(args(&["--script"]).is_err());
+        assert!(args(&["--seed"]).is_err());
+        assert!(args(&["--seed", "lots"]).is_err());
+        assert!(args(&["--seed", "-3"]).is_err());
+        assert!(args(&["step0.txt"]).unwrap_err().contains("--script"));
+    }
+
+    /// A run's files sit next to its script, by the script's name without its ending; a script is never its
+    /// own log.
+    #[test]
+    fn files_sit_next_to_the_script() {
+        let f = files(Path::new("smoke/step0.txt")).unwrap();
+        assert_eq!(f.log, Path::new("smoke/step0.log"));
+        assert_eq!(f.games, Path::new("smoke/step0.games"));
+        assert_eq!(f.dir, Path::new("smoke"));
+        let f = files(Path::new("step0.txt")).unwrap();
+        assert_eq!(f.log, Path::new("step0.log"));
+        assert_eq!(f.dir.join("city.png"), Path::new("city.png"));
+        assert_eq!(
+            files(Path::new("a/plain")).unwrap().log,
+            Path::new("a/plain.log")
+        );
+        assert!(files(Path::new("a/step0.log")).is_err());
+        assert!(files(Path::new("")).is_err());
+    }
+
+    /// The games folder of a run is emptied of saved games and the last game's note, nothing else; a script
+    /// that is not there is an error, one that is begins its log.
+    #[test]
+    fn a_run_starts_clean() {
+        let dir = std::env::temp_dir().join(format!("ggtestbim-script-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let games = dir.join("run.games");
+        fs::create_dir_all(&games).unwrap();
+        for name in ["lava-world.json", "last.txt", "notes.md"] {
+            fs::write(games.join(name), "x").unwrap();
+        }
+        let script = dir.join("run.txt");
+        assert!(
+            open(&script, 1)
+                .err()
+                .is_some_and(|e| e.contains("cannot read the script"))
+        );
+        fs::write(&script, "# check\nsay new game\nquit\n").unwrap();
+        let opened = open(&script, 1).unwrap();
+        assert_eq!(opened.lines.len(), 3);
+        assert_eq!(opened.files.games, games);
+        assert!(!games.join("lava-world.json").exists());
+        assert!(!games.join("last.txt").exists());
+        assert!(games.join("notes.md").exists());
+        let log = fs::read_to_string(dir.join("run.log")).unwrap();
+        assert!(log.starts_with("ggtestbim scripted run of ") && log.contains("seed 1,"));
+        // The log grows line by line.
+        let log_file = Log(dir.join("run.log"));
+        log_file.write(&log_line(Some(1.5), "say new game"));
+        log_file.write(&log_line(None, "PASS"));
+        let log = fs::read_to_string(dir.join("run.log")).unwrap();
+        assert!(
+            log.ends_with("[   1.50] say new game\n            PASS\n"),
+            "{log}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A picture's light: black is told from a dark scene, and the mean is a share of white.
+    #[test]
+    fn black_pictures_are_told() {
+        assert_eq!(light(&[]), (0, 0.0));
+        assert_eq!(light(&[0, 0, 0, 0, 0, 0]).0, 0);
+        assert!(light(&[3, 5, 2, 0, 9, 1]).0 < BLACK);
+        let dark_scene = [5, 8, 18, 5, 8, 18, 230, 240, 240];
+        assert!(light(&dark_scene).0 >= BLACK);
+        assert_eq!(light(&[255, 255, 255]), (255, 1.0));
+        assert!((light(&[0, 255]).1 - 0.5).abs() < 1e-6);
+        assert_eq!(place(Vec3::new(1.0, 0.54, -12.26)), "(1.0, 0.5, -12.3)");
+    }
+
+    /// Every key name is its `KeyCode`, once.
+    #[test]
+    fn keys_have_their_names() {
+        assert!(KEYS.contains(&("KeyN", KeyCode::KeyN)));
+        assert!(KEYS.contains(&("Digit2", KeyCode::Digit2)));
+        assert!(KEYS.contains(&("F10", KeyCode::F10)));
+        assert!(KEYS.contains(&("Space", KeyCode::Space)));
+        let mut names: Vec<&str> = KEYS.iter().map(|k| k.0).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), KEYS.len());
+    }
+}

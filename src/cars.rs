@@ -19,18 +19,49 @@ impl Plugin for CarsPlugin {
 }
 
 /// Share of new chunks that get a car: cars are rare.
-const CHANCE: f32 = 0.3;
+#[allow(non_snake_case)]
+#[inline]
+fn CHANCE() -> f32 {
+    crate::params::get(crate::params::CARS_CHANCE)
+}
 /// Lane center distance from the street center line; a car is 1.8 m wide, so it stays clear of the
 /// terrace stairs that reach 1.6 m into the street from the block edge.
-const LANE: f32 = 1.2;
-const LENGTH: f32 = 4.2;
-const WIDTH: f32 = 1.8;
-const HEIGHT: f32 = 1.6;
-const ACCEL: f32 = 5.0;
-const BRAKE: f32 = 18.0;
+#[allow(non_snake_case)]
+#[inline]
+fn LANE() -> f32 {
+    crate::params::get(crate::params::CARS_LANE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn LENGTH() -> f32 {
+    crate::params::get(crate::params::CARS_LENGTH)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn WIDTH() -> f32 {
+    crate::params::get(crate::params::CARS_WIDTH)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn HEIGHT() -> f32 {
+    crate::params::get(crate::params::CARS_HEIGHT)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn ACCEL() -> f32 {
+    crate::params::get(crate::params::CARS_ACCEL)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn BRAKE() -> f32 {
+    crate::params::get(crate::params::CARS_BRAKE)
+}
 /// Distance ahead in which the player makes a car stop.
-const LOOK_AHEAD: f32 = 10.0;
-
+#[allow(non_snake_case)]
+#[inline]
+fn LOOK_AHEAD() -> f32 {
+    crate::params::get(crate::params::CARS_LOOK_AHEAD)
+}
 #[derive(Component)]
 pub(crate) struct Car {
     along_x: bool,
@@ -91,7 +122,7 @@ fn spawn_cars(mut commands: Commands, assets: Res<CarAssets>, mut level: ResMut<
     let chunks = std::mem::take(&mut level.new_chunks);
     for c in chunks {
         let origin = c.as_vec2() * CHUNK_SIZE;
-        if !level.rng.chance(CHANCE) {
+        if !level.rng.chance(CHANCE()) {
             continue;
         }
         {
@@ -101,9 +132,9 @@ fn spawn_cars(mut commands: Commands, assets: Res<CarAssets>, mut level: ResMut<
             let line = rng.below(CHUNK as u32) as f32 * PITCH;
             let along = rng.range(0.0, CHUNK_SIZE);
             let pos = if along_x {
-                Vec3::new(origin.x + along, 0.0, origin.y + line + dir * LANE)
+                Vec3::new(origin.x + along, 0.0, origin.y + line + dir * LANE())
             } else {
-                Vec3::new(origin.x + line - dir * LANE, 0.0, origin.y + along)
+                Vec3::new(origin.x + line - dir * LANE(), 0.0, origin.y + along)
             };
             let cruise = rng.range(6.0, 16.0);
             let paint = assets.paints[rng.below(assets.paints.len() as u32) as usize].clone();
@@ -149,12 +180,12 @@ fn spawn_car(
         .with_children(|c| {
             c.spawn(part(
                 Vec3::new(0.0, 0.7, 0.0),
-                Vec3::new(LENGTH, 0.7, WIDTH),
+                Vec3::new(LENGTH(), 0.7, WIDTH()),
                 &paint,
             ));
             c.spawn(part(
                 Vec3::new(-0.3, 1.3, 0.0),
-                Vec3::new(2.2, 0.6, WIDTH - 0.2),
+                Vec3::new(2.2, 0.6, WIDTH() - 0.2),
                 &a.glass,
             ));
             for (x, z) in [(1.3, 0.8), (1.3, -0.8), (-1.3, 0.8), (-1.3, -0.8)] {
@@ -185,20 +216,20 @@ pub(crate) fn drive(
         let (axis, side) = if car.along_x { (0, 2) } else { (2, 0) };
         let rel = player.translation - tf.translation;
         let ahead = rel[axis] * car.dir;
-        let blocked = (0.0..LOOK_AHEAD + LENGTH / 2.0).contains(&ahead)
-            && rel[side].abs() < WIDTH
+        let blocked = (0.0..LOOK_AHEAD() + LENGTH() / 2.0).contains(&ahead)
+            && rel[side].abs() < WIDTH()
             && rel.y < 3.5;
         let target = if blocked { 0.0 } else { car.cruise };
-        let rate = if target < car.speed { BRAKE } else { ACCEL };
+        let rate = if target < car.speed { BRAKE() } else { ACCEL() };
         car.speed += (target - car.speed).clamp(-rate * dt, rate * dt);
         let step = car.speed * car.dir * dt;
         tf.translation[axis] += step;
 
-        let mut half = Vec3::new(WIDTH / 2.0, 0.0, WIDTH / 2.0);
-        half[axis] = LENGTH / 2.0;
+        let mut half = Vec3::new(WIDTH() / 2.0, 0.0, WIDTH() / 2.0);
+        half[axis] = LENGTH() / 2.0;
         boxes.0.push(Aabb {
             min: tf.translation - Vec3::new(half.x, 0.0, half.z),
-            max: tf.translation + Vec3::new(half.x, HEIGHT, half.z),
+            max: tf.translation + Vec3::new(half.x, HEIGHT(), half.z),
         });
     }
 }

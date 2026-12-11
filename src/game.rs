@@ -1,0 +1,1611 @@
+//! The game as one JSON document: everything the player changed, by section. `settings` holds every
+//! `tuning::Knob` by its id, `params` every fine parameter of `params::DEFS` by its id, `trees` the crown colour
+//! and whether the trees hold still, `creatures_look` the creatures' species, fur and eye colour.
+//! `document` writes it (every value, or only what differs from the design), `apply` patches the game with one
+//! and tells in a `Report` what changed and what it skipped, `reset` goes back to the design. A patch changes
+//! only the keys it has; an unknown key or a bad value is skipped and named, never a panic; numbers are kept in
+//! their ranges; colours are a name of `commands::COLORS`, "#rrggbb" or "natural".
+//! A part of the game is a `Section` (its JSON, patch, reset and text for the AI agent). A new part: its state
+//! in `GameState` and `Parts`, its `Section`, and its line in `SECTIONS`. Numbers are listed as `Field` rows
+//! (id, range, design value, meaning, getter, setter); the `fields_*` functions make the JSON, the patch, the
+//! reset and the agent text from the rows, so a new number is one row.
+//! `Games` keeps the saved games: one `<slug>.json` per game in `%LOCALAPPDATA%\ggtestbim\games` (else `games`
+//! next to the working directory; `GGTESTBIM_GAMES` names another folder; a scripted run has its own,
+//! `script::games_dir`), holding only what differs from the design, plus the spoken name. `last.txt` remembers
+//! the game saved or loaded last: it comes back at the next start, and "new game" forgets it. Names are found
+//! forgivingly (`closest`: case, punctuation, "the", small slips). `run` carries out a `GameOp` (save, load,
+//! delete, list, new) and words the watch's answer.
+//! `GameState` bundles everything a command may change for the systems that carry commands out.
+
+use std::borrow::Cow;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use serde_json::{Map, Value};
+
+use crate::artifacts::Found;
+use crate::commands::{GameOp, agent_color, agent_number, capital, color_names, color_text};
+use crate::creatures::Species;
+use crate::daylight::DayTime;
+use crate::level::TreeLook;
+use crate::params;
+use crate::tuning::{Knob, Tuning, Unit};
+
+pub struct GamePlugin;
+
+impl Plugin for GamePlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(Games::open())
+            .add_systems(Startup, load_last);
+    }
+}
+
+/// The version of the document's format.
+const VERSION: u32 = 1;
+
+/// Keys of the document that are no sections.
+const META: [&str; 2] = ["version", "name"];
+
+/// A folder for the game's own files: `%LOCALAPPDATA%\ggtestbim\<name>`, else `<name>` next to the working
+/// directory.
+pub(crate) fn data_dir(name: &str) -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map_or_else(
+        || PathBuf::from(name),
+        |d| PathBuf::from(d).join("ggtestbim").join(name),
+    )
+}
+
+/// The state the game document describes, borrowed to read and to change it.
+pub(crate) struct Parts<'a> {
+    pub(crate) tuning: &'a mut Tuning,
+    pub(crate) look: &'a mut TreeLook,
+}
+
+/// Everything a command may change, as one system parameter. A new resource that commands change: a field
+/// here (and in `Parts`, `split` and `read` when the game document describes it).
+#[derive(SystemParam)]
+pub(crate) struct GameState<'w> {
+    pub(crate) tuning: ResMut<'w, Tuning>,
+    pub(crate) look: ResMut<'w, TreeLook>,
+    pub(crate) day: ResMut<'w, DayTime>,
+    pub(crate) found: ResMut<'w, Found>,
+    pub(crate) games: ResMut<'w, Games>,
+}
+
+impl GameState<'_> {
+    /// The parts the document describes and the saved games. Taking them flags the resources as changed, so
+    /// take them for a command, not every frame.
+    pub(crate) fn split(&mut self) -> (Parts<'_>, &mut Games) {
+        (
+            Parts {
+                tuning: &mut self.tuning,
+                look: &mut self.look,
+            },
+            &mut self.games,
+        )
+    }
+
+    /// The same parts and the saved games to look at only: nothing is flagged as changed, so a check may
+    /// take them every frame (a scripted run's `expect-doc`).
+    pub(crate) fn read(&mut self) -> (Parts<'_>, &Games) {
+        (
+            Parts {
+                tuning: self.tuning.bypass_change_detection(),
+                look: self.look.bypass_change_detection(),
+            },
+            &self.games,
+        )
+    }
+
+    /// Patches the game with a document and marks unsaved changes.
+    pub(crate) fn patch(&mut self, doc: &Value) -> Report {
+        let (mut parts, games) = self.split();
+        let report = apply(doc, &mut parts);
+        touch(&parts, games);
+        report
+    }
+
+    /// Carries out a game operation; the watch's answer.
+    pub(crate) fn run(&mut self, op: &GameOp) -> String {
+        let (mut parts, games) = self.split();
+        run(op, &mut parts, games)
+    }
+
+    /// Everything back to the design (the game keeps its name).
+    pub(crate) fn reset(&mut self) {
+        let (mut parts, _) = self.split();
+        reset(&mut parts);
+    }
+
+    /// Marks the game as changed when it differs from what was saved or loaded last.
+    pub(crate) fn touch(&mut self) {
+        let (parts, games) = self.split();
+        touch(&parts, games);
+    }
+}
+
+/// What a patch did.
+#[derive(Default, Debug, PartialEq)]
+pub(crate) struct Report {
+    /// What changed, in plain words ("gravity is 0.5 times normal").
+    pub(crate) changed: Vec<String>,
+    /// What was skipped, and why ("unknown setting bogus").
+    pub(crate) skipped: Vec<String>,
+    /// Values asked for that were so already.
+    pub(crate) same: usize,
+}
+
+impl Report {
+    /// The watch's answer to a patch: what changed, what was skipped, or why nothing happened.
+    pub(crate) fn confirm(&self) -> String {
+        let skipped = self.skipped.join("; ");
+        if !self.changed.is_empty() {
+            let tail = if skipped.is_empty() {
+                String::new()
+            } else {
+                format!(" I skipped: {skipped}.")
+            };
+            format!("Done. {}.{tail}", capital(&listed(&self.changed, 6)))
+        } else if !skipped.is_empty() {
+            format!("I could not change that: {skipped}.")
+        } else if self.same > 0 {
+            "Nothing to change: it is already so.".into()
+        } else {
+            "Nothing to change.".into()
+        }
+    }
+}
+
+/// The first `n` of a list in words, and how many more there are.
+fn listed(list: &[String], n: usize) -> String {
+    let shown = list[..list.len().min(n)].join(", ");
+    if list.len() > n {
+        format!("{shown} and {} more", list.len() - n)
+    } else {
+        shown
+    }
+}
+
+/// One part of the game document.
+pub(crate) trait Section {
+    /// Its key in the document.
+    fn key(&self) -> &'static str;
+    /// Its JSON: every value (`full`), else only what differs from the design (null when nothing does).
+    fn to_json(&self, p: &Parts, full: bool) -> Value;
+    /// Changes what the patch names; what changed and what was skipped goes into the report.
+    fn patch(&self, p: &mut Parts, v: &Value, report: &mut Report);
+    /// Back to the design.
+    fn reset(&self, p: &mut Parts);
+    /// Its text for the AI agent's prompt: every field with its current value, meaning and range (the wish
+    /// `line` picks the fields when there are too many).
+    fn schema(&self, p: &Parts, line: &str) -> String;
+}
+
+/// The sections, in the document's order. A new part of the game: its `Section` and one line here.
+const SECTIONS: [&dyn Section; 4] = [&Settings, &Params, &Trees, &CreaturesLook];
+
+/// Whether a key is a section of the game document.
+pub(crate) fn is_section(key: &str) -> bool {
+    SECTIONS.iter().any(|s| s.key() == key)
+}
+
+/// The game document: its version and the sections; every value (`full`, for the AI agent and checks), else
+/// only what differs from the design (for saving).
+pub(crate) fn document(p: &Parts, full: bool) -> Value {
+    let mut doc = Map::new();
+    doc.insert("version".into(), VERSION.into());
+    for s in SECTIONS {
+        let v = s.to_json(p, full);
+        if !v.is_null() {
+            doc.insert(s.key().into(), v);
+        }
+    }
+    Value::Object(doc)
+}
+
+/// Patches the game with a document: only the keys it has change; unknown keys and bad values are skipped
+/// and reported, numbers kept in their ranges.
+pub(crate) fn apply(doc: &Value, p: &mut Parts) -> Report {
+    let mut report = Report::default();
+    let Some(map) = doc.as_object() else {
+        report
+            .skipped
+            .push(format!("{} is not a game document", brief(doc)));
+        return report;
+    };
+    for s in SECTIONS {
+        if let Some(v) = map.get(s.key()) {
+            s.patch(p, v, &mut report);
+        }
+    }
+    for key in map.keys() {
+        if !META.contains(&key.as_str()) && !is_section(key) {
+            report.skipped.push(format!("unknown part {key}"));
+        }
+    }
+    report
+}
+
+/// Everything the document describes back to the design.
+pub(crate) fn reset(p: &mut Parts) {
+    for s in SECTIONS {
+        s.reset(p);
+    }
+}
+
+/// The sections as text for the AI agent's prompt.
+pub(crate) fn schema(p: &Parts, line: &str) -> String {
+    SECTIONS.iter().map(|s| s.schema(p, line)).collect()
+}
+
+/// How a field's number reads in the document and in words.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Form {
+    /// A plain number.
+    Number,
+    /// A whole number.
+    Whole,
+    /// On or off: true / false in the document.
+    Switch,
+    /// Times the designed value (1 = as designed).
+    Factor,
+    /// A share 0..1.
+    Share,
+}
+
+/// One number of a section's state `T`. The row drives the section's JSON, patch, reset and agent text.
+pub(crate) struct Field<T> {
+    pub(crate) id: &'static str,
+    /// Words for the watch's answer ("your jump height").
+    pub(crate) label: Cow<'static, str>,
+    /// What it does, for the AI agent.
+    pub(crate) meaning: &'static str,
+    pub(crate) form: Form,
+    pub(crate) lo: f32,
+    pub(crate) hi: f32,
+    /// The value as designed.
+    pub(crate) default: f32,
+    /// Which one of its table this is (a knob's or a parameter's index), handed to `get` and `set`.
+    pub(crate) tag: usize,
+    pub(crate) get: fn(&T, usize) -> f32,
+    pub(crate) set: fn(&mut T, usize, f32),
+}
+
+impl<T> Field<T> {
+    /// A value of the field as JSON.
+    fn json(&self, v: f32) -> Value {
+        match self.form {
+            Form::Switch => Value::Bool(v > 0.5),
+            _ => num(v),
+        }
+    }
+
+    /// A value of the field in words ("gravity is 0.5 times normal").
+    fn words(&self, v: f32) -> String {
+        let label = &self.label;
+        match self.form {
+            Form::Switch => format!("{label} is {}", if v > 0.5 { "on" } else { "off" }),
+            Form::Share => format!("{label} is {:.0} percent", v * 100.0),
+            Form::Factor if v == 0.0 => format!("{label} is zero"),
+            Form::Factor => format!("{label} is {} times normal", plain(v)),
+            Form::Whole | Form::Number => format!("{label} is {}", plain(v)),
+        }
+    }
+
+    /// Its line for the AI agent: name, current value, meaning, range.
+    fn line(&self, v: f32) -> String {
+        let (lo, hi) = (self.lo, self.hi);
+        let (value, range) = match self.form {
+            Form::Switch => ((v > 0.5).to_string(), "true or false".to_string()),
+            Form::Factor => (plain(v), format!("factor {lo} to {hi}, 1 = normal")),
+            _ => (plain(v), format!("{lo} to {hi}, normal {}", self.default)),
+        };
+        format!("{} = {value}: {}; {range}\n", self.id, self.meaning)
+    }
+}
+
+/// A number as JSON: a whole one without a fraction, any other as the shortest decimal that reads back the
+/// same.
+fn num(v: f32) -> Value {
+    if v.fract() == 0.0 && v.abs() < 1e9 {
+        return Value::from(v as i64);
+    }
+    v.to_string()
+        .parse::<f64>()
+        .ok()
+        .and_then(serde_json::Number::from_f64)
+        .map_or(Value::Null, Value::Number)
+}
+
+/// A number in words and prompts: two decimals at most, tiny ones in full.
+fn plain(v: f32) -> String {
+    if v != 0.0 && v.abs() < 0.01 {
+        v.to_string()
+    } else {
+        params::short(v)
+    }
+}
+
+/// A patch value as short text, for a report.
+fn brief(v: &Value) -> String {
+    let text = v.to_string();
+    if text.chars().count() > 30 {
+        format!("{}...", text.chars().take(30).collect::<String>())
+    } else {
+        text
+    }
+}
+
+/// A section's JSON from its table: null when nothing differs from the design and not everything is asked for.
+fn object(map: Map<String, Value>, full: bool) -> Value {
+    if map.is_empty() && !full {
+        Value::Null
+    } else {
+        Value::Object(map)
+    }
+}
+
+/// The fields of a table as JSON: all of them (`full`), else those that differ from the design.
+pub(crate) fn fields_json<T>(rows: &[Field<T>], s: &T, full: bool) -> Map<String, Value> {
+    rows.iter()
+        .map(|f| (f, (f.get)(s, f.tag)))
+        .filter(|(f, v)| full || *v != f.default)
+        .map(|(f, v)| (f.id.to_string(), f.json(v)))
+        .collect()
+}
+
+/// Sets the field `id` of a table from a patch value, kept in its range (a number, true / false, or a
+/// number as text); false when the table has no such field.
+pub(crate) fn field_patch<T>(
+    rows: &[Field<T>],
+    s: &mut T,
+    id: &str,
+    v: &Value,
+    report: &mut Report,
+) -> bool {
+    let Some(f) = rows.iter().find(|f| f.id == id) else {
+        return false;
+    };
+    let Some(want) = agent_number(v) else {
+        let kind = if f.form == Form::Switch {
+            "true or false"
+        } else {
+            "a number"
+        };
+        report
+            .skipped
+            .push(format!("{id}: {} is not {kind}", brief(v)));
+        return true;
+    };
+    let before = (f.get)(s, f.tag);
+    let (kept, limit) = match f.form {
+        Form::Switch => (f32::from(u8::from(want > 0.5)), ""),
+        _ if want > f.hi => (f.hi, " (the highest it goes)"),
+        _ if want < f.lo => (f.lo, " (the lowest it goes)"),
+        Form::Whole => (want.round(), ""),
+        _ => (want, ""),
+    };
+    (f.set)(s, f.tag, kept);
+    let now = (f.get)(s, f.tag);
+    if now != before {
+        report.changed.push(format!("{}{limit}", f.words(now)));
+    } else if !limit.is_empty() {
+        report.skipped.push(format!(
+            "{} is already at its limit of {}",
+            f.label,
+            plain(now)
+        ));
+    } else {
+        report.same += 1;
+    }
+    true
+}
+
+/// Patches a table with an object of ids and values; an id the table does not have is reported as an unknown
+/// `noun` ("setting").
+pub(crate) fn fields_patch<T>(
+    rows: &[Field<T>],
+    s: &mut T,
+    v: &Value,
+    noun: &str,
+    report: &mut Report,
+) {
+    let Some(map) = v.as_object() else {
+        report.skipped.push(format!(
+            "{noun}s: {} is not a list of names and values",
+            brief(v)
+        ));
+        return;
+    };
+    for (id, value) in map {
+        if !field_patch(rows, s, id, value, report) {
+            report.skipped.push(format!("unknown {noun} {id}"));
+        }
+    }
+}
+
+/// Every field of a table back to its designed value.
+pub(crate) fn fields_reset<T>(rows: &[Field<T>], s: &mut T) {
+    for f in rows {
+        (f.set)(s, f.tag, f.default);
+    }
+}
+
+/// The lines of some fields for the AI agent: name = current value: meaning; range.
+pub(crate) fn fields_schema<'a, T: 'a>(rows: impl Iterator<Item = &'a Field<T>>, s: &T) -> String {
+    rows.map(|f| f.line((f.get)(s, f.tag))).collect()
+}
+
+/// The settings as a table: one row per `Knob`.
+fn knob_fields() -> Vec<Field<Tuning>> {
+    Knob::ALL
+        .iter()
+        .map(|k| {
+            let (lo, hi) = k.range();
+            Field {
+                id: k.id(),
+                label: Cow::Borrowed(if *k == Knob::Pets {
+                    "the number of pets"
+                } else {
+                    k.label()
+                }),
+                meaning: k.meaning(),
+                form: match k.unit() {
+                    Unit::Factor => Form::Factor,
+                    Unit::Switch => Form::Switch,
+                    Unit::Share => Form::Share,
+                    Unit::Count => Form::Whole,
+                },
+                lo,
+                hi,
+                default: k.default_value(),
+                tag: *k as usize,
+                get: |t: &Tuning, i| t.get(Knob::ALL[i]),
+                set: |t: &mut Tuning, i, v| t.set(Knob::ALL[i], v),
+            }
+        })
+        .collect()
+}
+
+/// The fine parameters as a table: one row per `params::DEFS` entry (they live in statics, so no state).
+fn param_fields() -> Vec<Field<()>> {
+    params::DEFS
+        .iter()
+        .enumerate()
+        .map(|(i, d)| Field {
+            id: d.id,
+            label: Cow::Owned(d.id.replace('_', " ")),
+            meaning: d.meaning,
+            form: if d.whole { Form::Whole } else { Form::Number },
+            lo: d.lo,
+            hi: d.hi,
+            default: d.default,
+            tag: i,
+            get: |_: &(), i| params::get(i),
+            set: |_: &mut (), i, v| {
+                params::set(i, v);
+            },
+        })
+        .collect()
+}
+
+/// `settings`: every knob of `Tuning` by its id.
+struct Settings;
+
+impl Section for Settings {
+    fn key(&self) -> &'static str {
+        "settings"
+    }
+
+    fn to_json(&self, p: &Parts, full: bool) -> Value {
+        object(fields_json(&knob_fields(), p.tuning, full), full)
+    }
+
+    fn patch(&self, p: &mut Parts, v: &Value, report: &mut Report) {
+        fields_patch(&knob_fields(), p.tuning, v, "setting", report);
+    }
+
+    fn reset(&self, p: &mut Parts) {
+        fields_reset(&knob_fields(), p.tuning);
+    }
+
+    fn schema(&self, p: &Parts, _line: &str) -> String {
+        format!(
+            "Settings (name = current value: meaning; range):\n{}",
+            fields_schema(knob_fields().iter(), p.tuning)
+        )
+    }
+}
+
+/// `params`: every fine parameter by its id.
+struct Params;
+
+impl Section for Params {
+    fn key(&self) -> &'static str {
+        "params"
+    }
+
+    fn to_json(&self, _p: &Parts, full: bool) -> Value {
+        object(fields_json(&param_fields(), &(), full), full)
+    }
+
+    fn patch(&self, _p: &mut Parts, v: &Value, report: &mut Report) {
+        fields_patch(&param_fields(), &mut (), v, "parameter", report);
+    }
+
+    fn reset(&self, _p: &mut Parts) {
+        params::reset();
+    }
+
+    /// Only the parameters the wish may be about (by its words): there are hundreds.
+    fn schema(&self, _p: &Parts, line: &str) -> String {
+        let fine = params::relevant(line, 30);
+        if fine.is_empty() {
+            return String::new();
+        }
+        let rows = param_fields();
+        format!(
+            "Fine parameters (name = current value: meaning; range):\n{}",
+            fields_schema(fine.iter().map(|i| &rows[*i]), &())
+        )
+    }
+}
+
+/// `trees`: `color` (the crown colour of every tree, or "natural": leaves, changing at random) and `still`
+/// (the trees hold still).
+struct Trees;
+
+impl Section for Trees {
+    fn key(&self) -> &'static str {
+        "trees"
+    }
+
+    fn to_json(&self, p: &Parts, full: bool) -> Value {
+        let mut map = Map::new();
+        if full || p.look.color.is_some() {
+            map.insert("color".into(), color_text(p.look.color).into());
+        }
+        if full || !p.look.haunted {
+            map.insert("still".into(), Value::Bool(!p.look.haunted));
+        }
+        object(map, full)
+    }
+
+    fn patch(&self, p: &mut Parts, v: &Value, report: &mut Report) {
+        let Some(map) = v.as_object() else {
+            report.skipped.push(format!(
+                "trees: {} is not a list of names and values",
+                brief(v)
+            ));
+            return;
+        };
+        for (id, value) in map {
+            match id.as_str() {
+                "color" => match agent_color(value) {
+                    Some(c) if c.map(|c| c.1) == p.look.color => report.same += 1,
+                    Some(c) => {
+                        p.look.color = c.map(|c| c.1);
+                        p.look.dirty = true;
+                        report.changed.push(match c {
+                            Some(("that colour", _)) => "every tree has that colour".into(),
+                            Some((name, _)) => format!("every tree is {name}"),
+                            None => "the trees have their natural colours".into(),
+                        });
+                    }
+                    None => report
+                        .skipped
+                        .push(format!("trees color: {} is not a colour", brief(value))),
+                },
+                "still" => match agent_number(value) {
+                    Some(n) if (n > 0.5) != p.look.haunted => report.same += 1,
+                    Some(n) => {
+                        p.look.haunted = n <= 0.5;
+                        report.changed.push(
+                            if n > 0.5 {
+                                "the trees hold still"
+                            } else {
+                                "the trees change again"
+                            }
+                            .into(),
+                        );
+                    }
+                    None => report.skipped.push(format!(
+                        "trees still: {} is not true or false",
+                        brief(value)
+                    )),
+                },
+                _ => report.skipped.push(format!("unknown trees field {id}")),
+            }
+        }
+    }
+
+    fn reset(&self, p: &mut Parts) {
+        p.look.color = None;
+        p.look.haunted = true;
+        p.look.dirty = true;
+    }
+
+    fn schema(&self, p: &Parts, _line: &str) -> String {
+        format!(
+            "tree_color = {}: crown colour of every tree; a colour or \"natural\" (leaves, changing at random)\n\
+             trees_still = {}: the trees stop changing behind the player's back; true or false\n",
+            color_text(p.look.color),
+            !p.look.haunted
+        )
+    }
+}
+
+/// `creatures_look`: `species`, `creature_color` (fur) and `eye_color` of the creatures, as `Tuning` holds
+/// them.
+struct CreaturesLook;
+
+impl Section for CreaturesLook {
+    fn key(&self) -> &'static str {
+        "creatures_look"
+    }
+
+    fn to_json(&self, p: &Parts, full: bool) -> Value {
+        let t = &p.tuning;
+        let mut map = Map::new();
+        if full || t.species != Species::Dog {
+            map.insert("species".into(), t.species.name().into());
+        }
+        if full || t.color.is_some() {
+            map.insert(
+                "creature_color".into(),
+                color_text(t.color.map(|c| c.1)).into(),
+            );
+        }
+        if full || t.eyes.is_some() {
+            map.insert("eye_color".into(), color_text(t.eyes.map(|c| c.1)).into());
+        }
+        object(map, full)
+    }
+
+    fn patch(&self, p: &mut Parts, v: &Value, report: &mut Report) {
+        let Some(map) = v.as_object() else {
+            report.skipped.push(format!(
+                "creatures_look: {} is not a list of names and values",
+                brief(v)
+            ));
+            return;
+        };
+        for (id, value) in map {
+            match id.as_str() {
+                "species" => match value.as_str().and_then(Species::from_word) {
+                    Some(s) if s == p.tuning.species => report.same += 1,
+                    Some(s) => {
+                        p.tuning.species = s;
+                        report
+                            .changed
+                            .push(format!("the creatures are {}", s.plural()));
+                    }
+                    None => report.skipped.push(format!(
+                        "species: {} is not a creature I know",
+                        brief(value)
+                    )),
+                },
+                "creature_color" => match agent_color(value) {
+                    Some(c) if c == p.tuning.color => report.same += 1,
+                    Some(c) => {
+                        p.tuning.color = c;
+                        report.changed.push(match c {
+                            Some(("that colour", _)) => "the creatures have that colour".into(),
+                            Some((name, _)) => format!("the creatures are {name}"),
+                            None => "the creatures have their natural colours".into(),
+                        });
+                    }
+                    None => report
+                        .skipped
+                        .push(format!("creature_color: {} is not a colour", brief(value))),
+                },
+                "eye_color" => match agent_color(value) {
+                    Some(c) if c == p.tuning.eyes => report.same += 1,
+                    Some(c) => {
+                        p.tuning.eyes = c;
+                        report.changed.push(match c {
+                            Some(("that colour", _)) => "their eyes glow in that colour".into(),
+                            Some((name, _)) => format!("their eyes glow {name}"),
+                            None => "their eyes glow red again".into(),
+                        });
+                    }
+                    None => report
+                        .skipped
+                        .push(format!("eye_color: {} is not a colour", brief(value))),
+                },
+                _ => report
+                    .skipped
+                    .push(format!("unknown creatures_look field {id}")),
+            }
+        }
+    }
+
+    fn reset(&self, p: &mut Parts) {
+        p.tuning.species = Species::Dog;
+        p.tuning.color = None;
+        p.tuning.eyes = None;
+    }
+
+    fn schema(&self, p: &Parts, _line: &str) -> String {
+        let species: Vec<&str> = Species::ALL.iter().map(|s| s.name()).collect();
+        format!(
+            "species = {}: what the creatures are; one of {}\n\
+             creature_color = {}: fur colour; a colour ({}), \"#rrggbb\" or \"natural\"\n\
+             eye_color = {}: eye colour of hostile creatures; a colour or \"natural\" (red)\n",
+            p.tuning.species.name(),
+            species.join(", "),
+            color_text(p.tuning.color.map(|c| c.1)),
+            color_names(),
+            color_text(p.tuning.eyes.map(|c| c.1)),
+        )
+    }
+}
+
+/// The saved games and which one is being played.
+#[derive(Resource)]
+pub(crate) struct Games {
+    dir: PathBuf,
+    /// The game's name as spoken (None: not saved under a name).
+    pub(crate) name: Option<String>,
+    /// Changed since it was saved or loaded (or, without a name, changed from the design).
+    pub(crate) dirty: bool,
+    /// The document as saved or loaded last (the designed game's for a new game); `touch` compares with it.
+    saved: Value,
+}
+
+/// A saved game: its file name without ".json", its spoken name, when it was written.
+struct Entry {
+    slug: String,
+    name: String,
+    time: SystemTime,
+}
+
+fn text<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+/// A game file's document, if it is one.
+fn read(path: &Path) -> Option<Value> {
+    let doc: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    doc.is_object().then_some(doc)
+}
+
+/// A name as a file name: lower case letters and digits, dashes for everything between them.
+fn slug(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            s.push(c);
+        } else if !s.is_empty() && !s.ends_with('-') {
+            s.push('-');
+        }
+    }
+    let s: String = s.chars().take(60).collect();
+    let s = s.trim_end_matches('-');
+    // Names Windows keeps for devices cannot be files.
+    let device = matches!(s, "con" | "prn" | "aux" | "nul")
+        || (s.len() == 4
+            && (s.starts_with("com") || s.starts_with("lpt"))
+            && s.ends_with(|c: char| c.is_ascii_digit()));
+    if device {
+        format!("{s}-game")
+    } else {
+        s.to_string()
+    }
+}
+
+/// Words that do not tell one saved game from another.
+const NOISE: [&str; 6] = ["the", "a", "an", "my", "game", "called"];
+
+/// A name as it is compared: lower case words, without "the", "my", "game" and the like.
+fn key(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let kept: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| !NOISE.contains(w))
+        .collect();
+    (if kept.is_empty() { words } else { kept }).join(" ")
+}
+
+/// Letters to change, add or drop to turn one text into the other.
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let swap = diagonal + usize::from(ca != cb);
+            diagonal = row[j + 1];
+            row[j + 1] = swap.min(diagonal + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// The saved name a spoken one means: the same words whatever the case, punctuation, spaces and "the"; with
+/// `slips` also the one name that has every word asked for ("lava" for "lava world"), or the nearest name
+/// when it is near (a letter or two per ten) and clearly nearer than the next. None: no clear match.
+fn closest(want: &str, names: &[String], slips: bool) -> Option<usize> {
+    let want = key(want);
+    if want.is_empty() {
+        return None;
+    }
+    let keys: Vec<String> = names.iter().map(|n| key(n)).collect();
+    let squeeze = |s: &str| s.replace(' ', "");
+    if let Some(i) = keys
+        .iter()
+        .position(|k| *k == want || squeeze(k) == squeeze(&want))
+    {
+        return Some(i);
+    }
+    if !slips {
+        return None;
+    }
+    let with_all: Vec<usize> = (0..keys.len())
+        .filter(|i| want.split(' ').all(|w| keys[*i].split(' ').any(|x| x == w)))
+        .collect();
+    if let [i] = with_all[..] {
+        return Some(i);
+    }
+    let mut near: Vec<(usize, usize)> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (distance(&want, k), i))
+        .collect();
+    near.sort_unstable();
+    let (d, i) = *near.first()?;
+    let limit = (want.chars().count().max(keys[i].chars().count()) / 4).max(1);
+    let clear = near.get(1).is_none_or(|next| next.0 >= d + 2);
+    (d <= limit && clear).then_some(i)
+}
+
+impl Games {
+    /// The saved games of a folder; the game played is the designed one, without a name.
+    pub(crate) fn at(dir: PathBuf) -> Self {
+        Games {
+            dir,
+            name: None,
+            dirty: false,
+            saved: serde_json::json!({ "version": VERSION }),
+        }
+    }
+
+    /// The player's saved games: a scripted run's own folder (`script::games_dir`), else the folder
+    /// `GGTESTBIM_GAMES` names, else `games` in the game's data folder.
+    fn open() -> Self {
+        let dir = crate::script::games_dir()
+            .or_else(|| {
+                std::env::var_os("GGTESTBIM_GAMES")
+                    .filter(|d| !d.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| data_dir("games"));
+        Games::at(dir)
+    }
+
+    fn path(&self, slug: &str) -> PathBuf {
+        self.dir.join(format!("{slug}.json"))
+    }
+
+    /// The saved games, newest first.
+    fn entries(&self) -> Vec<Entry> {
+        let Ok(dir) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut list: Vec<Entry> = dir
+            .flatten()
+            .filter_map(|file| {
+                let path = file.path();
+                if path.extension()? != "json" {
+                    return None;
+                }
+                let slug = path.file_stem()?.to_str()?.to_string();
+                let name = read(&path)
+                    .and_then(|doc| doc.get("name")?.as_str().map(str::to_string))
+                    .unwrap_or_else(|| slug.replace('-', " "));
+                let time = file
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                Some(Entry { slug, name, time })
+            })
+            .collect();
+        list.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.name.cmp(&b.name)));
+        list
+    }
+
+    /// The names of the saved games, newest first.
+    pub(crate) fn list(&self) -> Vec<String> {
+        self.entries().into_iter().map(|e| e.name).collect()
+    }
+
+    /// The saved games in a sentence.
+    fn list_text(&self) -> String {
+        let names = self.list();
+        if names.is_empty() {
+            "No saved games yet. Say: save game as, and a name.".into()
+        } else {
+            format!("Your games: {}.", listed(&names, 8))
+        }
+    }
+
+    /// The saved game a name means (`closest`), else a sentence that says which games there are.
+    fn find(&self, want: &str, slips: bool) -> Result<Entry, String> {
+        let mut all = self.entries();
+        let names: Vec<String> = all.iter().map(|e| e.name.clone()).collect();
+        match closest(want, &names, slips) {
+            Some(i) => Ok(all.swap_remove(i)),
+            None if names.is_empty() => Err(self.list_text()),
+            None if key(want).is_empty() => Err(format!("Say which game. {}", self.list_text())),
+            None => Err(format!(
+                "No game called {}. {}",
+                want.trim(),
+                self.list_text()
+            )),
+        }
+    }
+
+    /// Writes or clears `last.txt`, the game the next start loads.
+    fn remember(&self, slug: Option<&str>) {
+        let path = self.dir.join("last.txt");
+        match slug {
+            Some(slug) => {
+                let _ = fs::write(path, slug);
+            }
+            None => {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    /// Saves a document under a name (a game of the same name is replaced): it becomes the game played and
+    /// the last game. The name as saved, else why it failed.
+    pub(crate) fn save(&mut self, name: &str, doc: &Value) -> Result<String, String> {
+        let name = name.trim();
+        let slug = slug(name);
+        if slug.is_empty() {
+            return Err("a name needs letters or digits".into());
+        }
+        let mut file = Map::new();
+        file.insert("version".into(), VERSION.into());
+        file.insert("name".into(), name.into());
+        for (k, v) in doc.as_object().into_iter().flatten() {
+            if !META.contains(&k.as_str()) {
+                file.insert(k.clone(), v.clone());
+            }
+        }
+        let json = serde_json::to_string_pretty(&Value::Object(file)).map_err(text)?;
+        fs::create_dir_all(&self.dir).map_err(text)?;
+        fs::write(self.path(&slug), json).map_err(text)?;
+        self.remember(Some(&slug));
+        self.name = Some(name.to_string());
+        self.settle(doc.clone());
+        Ok(name.to_string())
+    }
+
+    /// The saved game a spoken name means: its name and document. It becomes the game played and the last
+    /// game; the caller applies the document. Else a sentence that says which games there are.
+    pub(crate) fn load(&mut self, name: &str) -> Result<(String, Value), String> {
+        let entry = self.find(name, true)?;
+        let doc = read(&self.path(&entry.slug))
+            .ok_or_else(|| format!("The file of {} is broken.", entry.name))?;
+        self.remember(Some(&entry.slug));
+        self.name = Some(entry.name.clone());
+        Ok((entry.name, doc))
+    }
+
+    /// Deletes the saved game of this name (no guessing at slips); its name. The game played stays as it
+    /// is, without a name when it was this one.
+    pub(crate) fn delete(&mut self, name: &str) -> Result<String, String> {
+        let entry = self.find(name, false)?;
+        fs::remove_file(self.path(&entry.slug))
+            .map_err(|e| format!("I could not delete {}: {e}.", entry.name))?;
+        if self.last_slug().as_deref() == Some(entry.slug.as_str()) {
+            self.remember(None);
+        }
+        if self.name.as_deref().is_some_and(|n| slug(n) == entry.slug) {
+            self.name = None;
+            self.saved = serde_json::json!({ "version": VERSION });
+        }
+        Ok(entry.name)
+    }
+
+    /// The file name in `last.txt`, when it is one of ours.
+    fn last_slug(&self) -> Option<String> {
+        let last = fs::read_to_string(self.dir.join("last.txt")).ok()?;
+        let last = last.trim();
+        (!last.is_empty() && slug(last) == last).then(|| last.to_string())
+    }
+
+    /// The document of the game saved or loaded last, for the start; it becomes the game played. A last
+    /// game whose file is gone or broken is forgotten.
+    pub(crate) fn last(&mut self) -> Option<Value> {
+        let slug = self.last_slug()?;
+        let Some(doc) = read(&self.path(&slug)) else {
+            self.remember(None);
+            return None;
+        };
+        self.name = Some(
+            doc.get("name")
+                .and_then(Value::as_str)
+                .map_or_else(|| slug.replace('-', " "), str::to_string),
+        );
+        Some(doc)
+    }
+
+    /// A new game: no name, no last game.
+    pub(crate) fn forget(&mut self) {
+        self.name = None;
+        self.remember(None);
+    }
+
+    /// The game is now as saved: this is its document, nothing is unsaved.
+    pub(crate) fn settle(&mut self, doc: Value) {
+        self.saved = doc;
+        self.dirty = false;
+    }
+
+    /// The watch's title: the game's name, and a star while it has unsaved changes.
+    pub(crate) fn title(&self) -> String {
+        let star = if self.dirty { " *" } else { "" };
+        match &self.name {
+            Some(name) => format!("WATCH - {name}{star}"),
+            None => format!("WATCH{star}"),
+        }
+    }
+
+    /// Which game is played, in a sentence (for the watch's facts and the AI agent).
+    pub(crate) fn describe(&self) -> String {
+        match (&self.name, self.dirty) {
+            (Some(name), false) => format!("This game is saved as \"{name}\"."),
+            (Some(name), true) => format!("This game is \"{name}\", with unsaved changes."),
+            (None, false) => "This game is the designed one, not saved under a name.".into(),
+            (None, true) => "This game has changes and is not saved under a name.".into(),
+        }
+    }
+}
+
+/// Marks the game as changed when its document differs from the one saved or loaded last.
+pub(crate) fn touch(p: &Parts, games: &mut Games) {
+    games.dirty = document(p, false) != games.saved;
+}
+
+/// Carries out a game operation; the watch's answer.
+pub(crate) fn run(op: &GameOp, p: &mut Parts, games: &mut Games) -> String {
+    match op {
+        GameOp::Save(name) => {
+            let name = name.clone().filter(|n| !n.trim().is_empty());
+            let Some(name) = name.or_else(|| games.name.clone()) else {
+                return "This game has no name yet. Say: save game as, and a name.".into();
+            };
+            match games.save(&name, &document(p, false)) {
+                Ok(name) => format!("Saved as {name}."),
+                Err(e) => format!("I could not save the game: {e}."),
+            }
+        }
+        GameOp::Load(name) => match games.load(name) {
+            Ok((name, doc)) => {
+                reset(p);
+                let report = apply(&doc, p);
+                games.settle(document(p, false));
+                if report.changed.is_empty() {
+                    format!("Loaded {name}. It plays as designed.")
+                } else {
+                    format!("Loaded {name}: {}.", listed(&report.changed, 3))
+                }
+            }
+            Err(e) => e,
+        },
+        GameOp::Delete(name) => match games.delete(name) {
+            Ok(name) => {
+                touch(p, games);
+                format!("Deleted {name}.")
+            }
+            Err(e) => e,
+        },
+        GameOp::List => games.list_text(),
+        GameOp::New => {
+            reset(p);
+            games.forget();
+            games.settle(document(p, false));
+            "New game. Everything is as designed.".into()
+        }
+    }
+}
+
+/// The start of the game: the game saved or loaded last comes back.
+fn start(p: &mut Parts, games: &mut Games) {
+    if let Some(doc) = games.last() {
+        apply(&doc, p);
+        games.settle(document(p, false));
+    }
+}
+
+/// Startup: brings the last game back.
+fn load_last(mut game: GameState) {
+    let (mut parts, games) = game.split();
+    start(&mut parts, games);
+}
+
+/// The game as designed, owned: what tests make their `Parts` from.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Design {
+    pub(crate) tuning: Tuning,
+    pub(crate) look: TreeLook,
+}
+
+#[cfg(test)]
+impl Design {
+    pub(crate) fn parts(&mut self) -> Parts<'_> {
+        Parts {
+            tuning: &mut self.tuning,
+            look: &mut self.look,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// An empty folder for saved games under the temp folder.
+    fn folder(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("ggtestbim-games-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Fine parameters no other test reads, to change in tests.
+    const SAMPLE: [&str; 6] = [
+        "health_bar_w",
+        "weapon_tick_len",
+        "weapon_max_marks",
+        "optic_lens",
+        "clouds_range",
+        "player_sensitivity",
+    ];
+
+    fn sample() -> Vec<f32> {
+        SAMPLE
+            .iter()
+            .map(|id| params::get(params::by_id(id).unwrap()))
+            .collect()
+    }
+
+    /// Every knob, a sample of parameters, the trees and the creatures' look come back from the document,
+    /// as saved (only the changes) and in full; a designed game is an empty document.
+    #[test]
+    fn document_round_trip() {
+        let _lock = params::test_lock();
+        params::reset();
+        let mut a = Design::default();
+        assert_eq!(document(&a.parts(), false), json!({"version": 1}));
+        for (n, k) in Knob::ALL.iter().enumerate() {
+            let (lo, hi) = k.range();
+            let v = match k.unit() {
+                Unit::Switch => 1.0,
+                Unit::Count => 3.0,
+                _ => lo + (hi - lo) * (0.11 + 0.017 * n as f32),
+            };
+            a.tuning.set(*k, v);
+            assert_ne!(a.tuning.get(*k), k.default_value(), "{k:?}");
+        }
+        for (n, id) in SAMPLE.iter().enumerate() {
+            let i = params::by_id(id).unwrap();
+            let d = &params::DEFS[i];
+            params::set(i, d.lo + (d.hi - d.lo) * (0.13 + 0.07 * n as f32));
+            assert_ne!(params::get(i), d.default, "{id}");
+        }
+        let fine = sample();
+        a.look.color = Some(Color::srgb_u8(18, 52, 86));
+        a.look.haunted = false;
+        a.tuning.species = Species::Spider;
+        a.tuning.color = agent_color(&json!("pink")).unwrap();
+        a.tuning.eyes = agent_color(&json!("#00ff80")).unwrap();
+        for full in [false, true] {
+            // Through text, as a saved file goes.
+            let doc: Value = serde_json::from_str(&document(&a.parts(), full).to_string()).unwrap();
+            assert_eq!(doc.pointer("/trees/color"), Some(&json!("#123456")));
+            assert_eq!(
+                doc.pointer("/creatures_look/species"),
+                Some(&json!("spider"))
+            );
+            assert_eq!(doc.pointer("/settings/god_mode"), Some(&json!(true)));
+            assert_eq!(doc.pointer("/settings/pets"), Some(&json!(3)));
+            assert_eq!(
+                doc["settings"].as_object().unwrap().len(),
+                Knob::COUNT,
+                "every knob is in the document"
+            );
+            assert_eq!(
+                doc["params"].as_object().unwrap().len(),
+                if full { params::COUNT } else { SAMPLE.len() }
+            );
+            params::reset();
+            let mut b = Design::default();
+            let report = apply(&doc, &mut b.parts());
+            assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+            assert_eq!(b.tuning, a.tuning);
+            assert_eq!(
+                (b.look.color, b.look.haunted),
+                (a.look.color, a.look.haunted)
+            );
+            assert_eq!(sample(), fine);
+            assert_eq!(document(&b.parts(), full), doc);
+        }
+        // Applying the same again changes nothing.
+        let doc = document(&a.parts(), false);
+        let again = apply(&doc, &mut a.parts());
+        assert!(again.changed.is_empty() && again.skipped.is_empty() && again.same > 40);
+        // Back to the design.
+        reset(&mut a.parts());
+        assert_eq!(a.tuning, Tuning::default());
+        assert!(a.look.color.is_none() && a.look.haunted);
+        assert_eq!(document(&a.parts(), false), json!({"version": 1}));
+        // Awkward numbers are written short.
+        assert_eq!(num(0.15), json!(0.15));
+        assert_eq!(num(0.0006), json!(0.0006));
+        assert_eq!(num(1.0 / 1.5).as_f64().map(|f| f as f32), Some(1.0 / 1.5));
+        assert_eq!(num(2.0), json!(2));
+    }
+
+    /// A wrong document never panics: unknown keys and bad values are skipped and named, numbers out of
+    /// range are clamped and said so, the rest of the patch still applies.
+    #[test]
+    fn apply_clamps_and_skips() {
+        let _lock = params::test_lock();
+        params::reset();
+        let mut d = Design::default();
+        let report = apply(
+            &json!({
+                "version": 1,
+                "name": "x",
+                "settings": {"gravity": 99, "god_mode": "on", "pets": 2.4, "bogus": 3,
+                    "tame_share": "lots", "run_speed": [1], "jump_height": -4},
+                "params": {"health_bar_w": -5, "weapon_max_marks": 10.6, "nope": 1, "optic_lens": "nan"},
+                "trees": {"color": "#12345", "still": "maybe", "height": 3},
+                "creatures_look": {"species": "unicorn", "creature_color": 7, "eye_color": "blue"},
+                "weather": {"rain": true}
+            }),
+            &mut d.parts(),
+        );
+        assert_eq!(d.tuning.get(Knob::Gravity), Knob::Gravity.range().1);
+        assert_eq!(d.tuning.get(Knob::Jump), Knob::Jump.range().0);
+        assert!(d.tuning.on(Knob::God));
+        assert_eq!(d.tuning.get(Knob::Pets), 2.0);
+        assert_eq!(d.tuning.get(Knob::Tame), 0.0);
+        assert_eq!(d.tuning.get(Knob::RunSpeed), 1.0);
+        assert_eq!(params::get(params::by_id("health_bar_w").unwrap()), 0.0);
+        assert_eq!(
+            params::get(params::by_id("weapon_max_marks").unwrap()),
+            11.0
+        );
+        assert_eq!(params::get(params::by_id("optic_lens").unwrap()), 0.48);
+        assert!(d.look.color.is_none() && d.look.haunted);
+        assert_eq!(d.tuning.species, Species::Dog);
+        assert!(d.tuning.color.is_none());
+        assert!(matches!(d.tuning.eyes, Some(("blue", _))));
+        for bad in [
+            "unknown setting bogus",
+            "tame_share",
+            "run_speed",
+            "unknown parameter nope",
+            "optic_lens",
+            "#12345",
+            "maybe",
+            "unknown trees field height",
+            "unicorn",
+            "creature_color",
+            "unknown part weather",
+        ] {
+            assert!(
+                report.skipped.iter().any(|s| s.contains(bad)),
+                "{bad} is not in {:?}",
+                report.skipped
+            );
+        }
+        assert_eq!(report.skipped.len(), 11);
+        assert!(
+            report
+                .changed
+                .contains(&"gravity is 3 times normal (the highest it goes)".to_string()),
+            "{:?}",
+            report.changed
+        );
+        assert!(
+            report
+                .changed
+                .iter()
+                .any(|c| c.contains("jump height") && c.contains("lowest"))
+        );
+        // At the limit already: said, not done again.
+        let again = apply(&json!({"settings": {"gravity": 50}}), &mut d.parts());
+        assert!(again.changed.is_empty());
+        assert_eq!(again.skipped, ["gravity is already at its limit of 3"]);
+        // Junk of any shape changes nothing.
+        for junk in [
+            json!(null),
+            json!(3),
+            json!("settings"),
+            json!([1, 2]),
+            json!({"settings": 5}),
+            json!({"params": [1]}),
+            json!({"trees": "red"}),
+            json!({"creatures_look": null}),
+            json!({"settings": {"gravity": null}}),
+            json!({"settings": {"gravity": {"a": 1}}}),
+            json!({"params": {"health_bar_w": "1e999"}}),
+        ] {
+            let before = d.tuning.clone();
+            let report = apply(&junk, &mut d.parts());
+            assert!(
+                report.changed.is_empty() && !report.skipped.is_empty(),
+                "{junk}"
+            );
+            assert_eq!(d.tuning, before, "{junk}");
+        }
+        let nothing = apply(&json!({}), &mut d.parts());
+        assert_eq!(nothing, Report::default());
+        params::reset();
+    }
+
+    /// A patch is answered in words: what changed, what was skipped, or that nothing had to change.
+    #[test]
+    fn reports_in_words() {
+        let mut d = Design::default();
+        let report = apply(
+            &json!({"settings": {"gravity": 0.5, "god_mode": true, "tame_share": 0.25, "pets": 2,
+                "creature_bite": 0, "oops": 1}, "trees": {"color": "red", "still": true},
+                "creatures_look": {"species": "bears", "eye_color": "natural"}}),
+            &mut d.parts(),
+        );
+        assert_eq!(
+            report.changed,
+            [
+                "creature bite strength is zero",
+                "god mode is on",
+                "gravity is 0.5 times normal",
+                "the number of pets is 2",
+                "the tame share is 25 percent",
+                "every tree is red",
+                "the trees hold still",
+                "the creatures are bears",
+            ]
+        );
+        assert_eq!(report.same, 1);
+        assert_eq!(
+            report.confirm(),
+            "Done. Creature bite strength is zero, god mode is on, gravity is 0.5 times normal, the number \
+             of pets is 2, the tame share is 25 percent, every tree is red and 2 more. I skipped: unknown \
+             setting oops."
+        );
+        let report = apply(&json!({"settings": {"gravity": 0.5}}), &mut d.parts());
+        assert_eq!(report.confirm(), "Nothing to change: it is already so.");
+        let report = apply(&json!({"settings": {"oops": 1}}), &mut d.parts());
+        assert_eq!(
+            report.confirm(),
+            "I could not change that: unknown setting oops."
+        );
+    }
+
+    /// Games are saved, loaded, listed and deleted in a folder; the watch's title follows; the last game
+    /// comes back at the next start and a new game forgets it.
+    #[test]
+    fn games_are_saved_and_come_back() {
+        let _lock = params::test_lock();
+        params::reset();
+        let dir = folder("files");
+        let bar = params::by_id("health_bar_w").unwrap();
+        let mut games = Games::at(dir.clone());
+        let mut d = Design::default();
+        assert!(games.list().is_empty());
+        assert_eq!(games.title(), "WATCH");
+        assert_eq!(
+            run(&GameOp::List, &mut d.parts(), &mut games),
+            "No saved games yet. Say: save game as, and a name."
+        );
+        assert_eq!(
+            run(&GameOp::Save(None), &mut d.parts(), &mut games),
+            "This game has no name yet. Say: save game as, and a name."
+        );
+        assert!(
+            run(&GameOp::Save(Some("?!".into())), &mut d.parts(), &mut games).contains("could not")
+        );
+
+        // A changed game, saved under a name: only the changes are in the file.
+        apply(
+            &json!({"settings": {"gravity": 0.5, "god_mode": true}, "params": {"health_bar_w": 200},
+                "trees": {"color": "red"}}),
+            &mut d.parts(),
+        );
+        touch(&d.parts(), &mut games);
+        assert_eq!(games.title(), "WATCH *");
+        assert_eq!(
+            run(
+                &GameOp::Save(Some("Lava World".into())),
+                &mut d.parts(),
+                &mut games
+            ),
+            "Saved as Lava World."
+        );
+        assert_eq!(games.title(), "WATCH - Lava World");
+        let file: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("lava-world.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            file,
+            json!({"version": 1, "name": "Lava World", "settings": {"gravity": 0.5, "god_mode": true},
+                "params": {"health_bar_w": 200}, "trees": {"color": "red"}})
+        );
+
+        // A change marks the game; going back unmarks it; "save the game" keeps the name.
+        apply(&json!({"settings": {"pets": 2}}), &mut d.parts());
+        touch(&d.parts(), &mut games);
+        assert_eq!(games.title(), "WATCH - Lava World *");
+        assert!(games.describe().contains("unsaved"));
+        apply(&json!({"settings": {"pets": 0}}), &mut d.parts());
+        touch(&d.parts(), &mut games);
+        assert_eq!(games.title(), "WATCH - Lava World");
+        apply(&json!({"settings": {"pets": 2}}), &mut d.parts());
+        assert_eq!(
+            run(&GameOp::Save(None), &mut d.parts(), &mut games),
+            "Saved as Lava World."
+        );
+        assert!(!games.dirty);
+
+        // A new game is the design and forgets the last game.
+        assert_eq!(
+            run(&GameOp::New, &mut d.parts(), &mut games),
+            "New game. Everything is as designed."
+        );
+        assert_eq!(d.tuning, Tuning::default());
+        assert!(d.look.color.is_none());
+        assert_eq!(params::get(bar), 180.0);
+        assert_eq!(games.title(), "WATCH");
+        assert!(Games::at(dir.clone()).last().is_none());
+
+        // Loading brings every change back, by a name said loosely.
+        let said = run(
+            &GameOp::Load("the lava world!".into()),
+            &mut d.parts(),
+            &mut games,
+        );
+        assert!(
+            said.starts_with("Loaded Lava World: ") && said.ends_with("and 2 more."),
+            "{said}"
+        );
+        assert_eq!(d.tuning.get(Knob::Gravity), 0.5);
+        assert!(d.tuning.on(Knob::God));
+        assert_eq!(d.tuning.get(Knob::Pets), 2.0);
+        assert_eq!(params::get(bar), 200.0);
+        assert_eq!(
+            d.look.color,
+            agent_color(&json!("red")).unwrap().map(|c| c.1)
+        );
+        assert_eq!(games.title(), "WATCH - Lava World");
+
+        // A second game: loading replaces, it does not add up; the list is newest first.
+        run(&GameOp::New, &mut d.parts(), &mut games);
+        apply(&json!({"settings": {"gravity": 2}}), &mut d.parts());
+        run(
+            &GameOp::Save(Some("ice city".into())),
+            &mut d.parts(),
+            &mut games,
+        );
+        let old = SystemTime::now() - std::time::Duration::from_secs(600);
+        fs::File::options()
+            .write(true)
+            .open(dir.join("lava-world.json"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(games.list(), ["ice city", "Lava World"]);
+        assert_eq!(
+            run(&GameOp::List, &mut d.parts(), &mut games),
+            "Your games: ice city, Lava World."
+        );
+        run(
+            &GameOp::Load("lava world".into()),
+            &mut d.parts(),
+            &mut games,
+        );
+        run(&GameOp::Load("ice".into()), &mut d.parts(), &mut games);
+        assert_eq!(d.tuning.get(Knob::Gravity), 2.0);
+        assert!(!d.tuning.on(Knob::God));
+        assert_eq!(params::get(bar), 180.0);
+        assert!(d.look.color.is_none());
+
+        // The next start: the last game is back.
+        params::reset();
+        let (mut next, mut fresh) = (Games::at(dir.clone()), Design::default());
+        start(&mut fresh.parts(), &mut next);
+        assert_eq!(fresh.tuning.get(Knob::Gravity), 2.0);
+        assert_eq!(next.title(), "WATCH - ice city");
+
+        // A name nobody saved: the games are named. Deleting takes the exact name.
+        assert_eq!(
+            run(&GameOp::Load("moon".into()), &mut d.parts(), &mut games),
+            "No game called moon. Your games: ice city, Lava World."
+        );
+        assert_eq!(
+            run(
+                &GameOp::Delete("ice cities".into()),
+                &mut d.parts(),
+                &mut games
+            ),
+            "No game called ice cities. Your games: ice city, Lava World."
+        );
+        assert_eq!(
+            run(
+                &GameOp::Delete("Ice City".into()),
+                &mut d.parts(),
+                &mut games
+            ),
+            "Deleted ice city."
+        );
+        assert_eq!(games.list(), ["Lava World"]);
+        assert!(!dir.join("ice-city.json").exists());
+        // The deleted game was the one played: it stays as it is, unnamed and unsaved, and no start loads it.
+        assert_eq!(games.title(), "WATCH *");
+        let (mut next, mut fresh) = (Games::at(dir.clone()), Design::default());
+        start(&mut fresh.parts(), &mut next);
+        assert_eq!(fresh.tuning, Tuning::default());
+        assert_eq!(next.title(), "WATCH");
+
+        // A broken file is listed by its file name and does not load.
+        fs::write(dir.join("old-junk.json"), "{ not json").unwrap();
+        assert!(games.list().contains(&"old junk".to_string()));
+        assert_eq!(
+            run(&GameOp::Load("old junk".into()), &mut d.parts(), &mut games),
+            "The file of old junk is broken."
+        );
+        let _ = fs::remove_dir_all(&dir);
+        params::reset();
+    }
+
+    /// Saved names are found whatever the case, punctuation and "the", and through small slips; a guess
+    /// between near names is not made, and deleting takes no slips. File names are plain.
+    #[test]
+    fn names_are_forgiving() {
+        let names = ["Lava World", "ice city", "Level 2"].map(String::from);
+        let pick = |want: &str| closest(want, &names, true).map(|i| names[i].as_str());
+        assert_eq!(pick("lava world"), Some("Lava World"));
+        assert_eq!(pick("The Lava World!"), Some("Lava World"));
+        assert_eq!(pick("my game lava-world"), Some("Lava World"));
+        assert_eq!(pick("lavaworld"), Some("Lava World"));
+        assert_eq!(pick("larva world"), Some("Lava World"));
+        assert_eq!(pick("lava word"), Some("Lava World"));
+        assert_eq!(pick("ice"), Some("ice city"));
+        assert_eq!(pick("ice sity"), Some("ice city"));
+        assert_eq!(pick("level 2."), Some("Level 2"));
+        assert_eq!(pick("moon"), None);
+        assert_eq!(pick("the"), None);
+        assert_eq!(pick(""), None);
+        let twins = ["cave 1", "cave 2"].map(String::from);
+        assert_eq!(closest("cave 3", &twins, true), None);
+        assert_eq!(closest("cave", &twins, true), None);
+        assert_eq!(closest("cave 2", &twins, true), Some(1));
+        assert_eq!(closest("larva world", &names, false), None);
+        assert_eq!(closest("lava", &names, false), None);
+        assert_eq!(closest("the LAVA-world", &names, false), Some(0));
+        assert_eq!(distance("kitten", "sitting"), 3);
+        assert_eq!(slug("Lava World!"), "lava-world");
+        assert_eq!(slug("  --A  b__c "), "a-b-c");
+        assert_eq!(slug("?!"), "");
+        assert_eq!(slug("CON"), "con-game");
+        assert_eq!(slug("com1"), "com1-game");
+        assert_eq!(slug("command"), "command");
+    }
+}

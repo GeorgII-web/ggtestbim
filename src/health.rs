@@ -1,5 +1,5 @@
 //! Health: a bar at the bottom left (green, yellow, red), a red flash on every hit, regeneration
-//! (`REGEN` per second after `REGEN_AFTER` seconds without damage) and death: at 0 the screen goes dark red
+//! (`REGEN` per second, times the player's setting, after `REGEN_AFTER` seconds without damage) and death: at 0 the screen goes dark red
 //! with "You died" for `DEAD_TIME` seconds (no control meanwhile), then the player respawns at the spawn point with full health.
 
 use bevy::prelude::*;
@@ -16,11 +16,26 @@ impl Plugin for HealthPlugin {
     }
 }
 
-const REGEN: f32 = 2.0;
-const REGEN_AFTER: f32 = 6.0;
-const DEAD_TIME: f32 = 3.0;
-const BAR_W: f32 = 180.0;
-
+#[allow(non_snake_case)]
+#[inline]
+fn REGEN() -> f32 {
+    crate::params::get(crate::params::HEALTH_REGEN)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn REGEN_AFTER() -> f32 {
+    crate::params::get(crate::params::HEALTH_REGEN_AFTER)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn DEAD_TIME() -> f32 {
+    crate::params::get(crate::params::HEALTH_DEAD_TIME)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn BAR_W() -> f32 {
+    crate::params::get(crate::params::HEALTH_BAR_W)
+}
 #[derive(Component)]
 struct Fill;
 
@@ -41,7 +56,7 @@ fn setup_health(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 left: Val::Px(12.0),
                 bottom: Val::Px(12.0),
-                width: Val::Px(BAR_W),
+                width: Val::Px(BAR_W()),
                 height: Val::Px(14.0),
                 ..default()
             },
@@ -66,7 +81,7 @@ fn setup_health(mut commands: Commands) {
         },
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(BAR_W + 22.0),
+            left: Val::Px(BAR_W() + 22.0),
             bottom: Val::Px(9.0),
             ..default()
         },
@@ -105,6 +120,7 @@ fn health(
     mut overlay: Single<&mut BackgroundColor, (With<Overlay>, Without<Fill>)>,
     mut dead_text: Single<&mut Text, With<DeadText>>,
     mut sound: ResMut<SoundQueue>,
+    tuning: Res<crate::tuning::Tuning>,
     mut state: Local<(f32, f32, Option<f32>)>,
 ) {
     let dt = time.delta_secs();
@@ -117,7 +133,7 @@ fn health(
         *t += dt;
         overlay.0 = Color::srgba(0.25, 0.0, 0.0, 0.85);
         dead_text.0 = "You died".into();
-        if *t > DEAD_TIME {
+        if *t > DEAD_TIME() {
             player.respawn();
             *dead = None;
             *last = player.health;
@@ -136,8 +152,9 @@ fn health(
         return;
     }
     player.since_hurt += dt;
-    if player.since_hurt > REGEN_AFTER {
-        player.health = (player.health + REGEN * dt).min(MAX_HEALTH);
+    if player.since_hurt > REGEN_AFTER() {
+        player.health =
+            (player.health + REGEN() * tuning.get(crate::tuning::Knob::Regen) * dt).min(MAX_HEALTH);
     }
     *last = player.health;
     *flash = (*flash - dt * 1.5).max(0.0);

@@ -18,25 +18,58 @@ impl Plugin for OpticPlugin {
             on: false,
             zoom: 1.0,
             target: 1.0,
-            last: START_ZOOM,
+            last: START_ZOOM(),
         })
         .add_systems(Startup, setup_optic)
         .add_systems(Update, (optic, layout));
     }
 }
 
-const START_ZOOM: f32 = 10.0;
-const MIN_ZOOM: f32 = 2.0;
-const MAX_ZOOM: f32 = 30.0;
+#[allow(non_snake_case)]
+#[inline]
+fn START_ZOOM() -> f32 {
+    crate::params::get(crate::params::OPTIC_START_ZOOM)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn MIN_ZOOM() -> f32 {
+    crate::params::get(crate::params::OPTIC_MIN_ZOOM)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn MAX_ZOOM() -> f32 {
+    crate::params::get(crate::params::OPTIC_MAX_ZOOM)
+}
 /// Zoom factor per wheel notch (a touchpad's pixels count as `PIXELS_PER_NOTCH` per notch).
-const ZOOM_STEP: f32 = 1.15;
-const PIXELS_PER_NOTCH: f32 = 40.0;
+#[allow(non_snake_case)]
+#[inline]
+fn ZOOM_STEP() -> f32 {
+    crate::params::get(crate::params::OPTIC_ZOOM_STEP)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn PIXELS_PER_NOTCH() -> f32 {
+    crate::params::get(crate::params::OPTIC_PIXELS_PER_NOTCH)
+}
 /// How fast the zoom follows its target: the remaining (logarithmic) distance shrinks by e every 1/RATE s.
-const ZOOM_RATE: f32 = 12.0;
+#[allow(non_snake_case)]
+#[inline]
+fn ZOOM_RATE() -> f32 {
+    crate::params::get(crate::params::OPTIC_ZOOM_RATE)
+}
 /// Size of the generated reticle texture in pixels; the lens radius as a share of it.
-const SIZE: usize = 1024;
-const LENS: f32 = 0.48;
-
+#[allow(non_snake_case)]
+#[inline]
+fn SIZE() -> usize {
+    crate::params::get(crate::params::OPTIC_SIZE)
+        .round()
+        .max(0.0) as usize
+}
+#[allow(non_snake_case)]
+#[inline]
+fn LENS() -> f32 {
+    crate::params::get(crate::params::OPTIC_LENS)
+}
 /// Whether the optic is up, its current zoom (1 when down) easing toward `target` (set by the click and the
 /// wheel); the player's look divides the mouse by `zoom`.
 #[derive(Resource)]
@@ -155,12 +188,12 @@ fn optic(
     if state.on && scroll.delta.y != 0.0 {
         let notches = match scroll.unit {
             MouseScrollUnit::Line => scroll.delta.y,
-            MouseScrollUnit::Pixel => scroll.delta.y / PIXELS_PER_NOTCH,
+            MouseScrollUnit::Pixel => scroll.delta.y / PIXELS_PER_NOTCH(),
         };
-        state.target = (state.target * ZOOM_STEP.powf(notches)).clamp(MIN_ZOOM, MAX_ZOOM);
+        state.target = (state.target * ZOOM_STEP().powf(notches)).clamp(MIN_ZOOM(), MAX_ZOOM());
     }
     if state.zoom != state.target {
-        let k = 1.0 - (-ZOOM_RATE * time.delta_secs()).exp();
+        let k = 1.0 - (-ZOOM_RATE() * time.delta_secs()).exp();
         let zoom = state.zoom * (state.target / state.zoom).powf(k);
         state.zoom = if (zoom / state.target - 1.0).abs() < 0.002 {
             state.target
@@ -185,11 +218,11 @@ fn optic(
 /// Square RGBA reticle: opaque black outside the lens, a dark rim fading inward, a thin crosshair with a gap
 /// in the middle, thick posts from the rim to a quarter of the radius, and a dot every tenth of the radius.
 fn reticle() -> Image {
-    let r = LENS * SIZE as f32;
-    let c = SIZE as f32 / 2.0;
-    let mut data = Vec::with_capacity(SIZE * SIZE * 4);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
+    let r = LENS() * SIZE() as f32;
+    let c = SIZE() as f32 / 2.0;
+    let mut data = Vec::with_capacity(SIZE() * SIZE() * 4);
+    for y in 0..SIZE() {
+        for x in 0..SIZE() {
             let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
             let d = (dx * dx + dy * dy).sqrt();
             let (ax, ay) = (dx.abs(), dy.abs());
@@ -215,8 +248,8 @@ fn reticle() -> Image {
     }
     Image::new(
         Extent3d {
-            width: SIZE as u32,
-            height: SIZE as u32,
+            width: SIZE() as u32,
+            height: SIZE() as u32,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,

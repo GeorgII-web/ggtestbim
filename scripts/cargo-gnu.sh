@@ -15,5 +15,7 @@ if [ ! -x "$MINGW/usr/bin/x86_64-w64-mingw32-gcc-win32" ]; then
 fi
 export PATH="$MINGW/usr/bin:$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc-win32
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C target-feature=+crt-static"
+# x86-64-v3 (AVX2, FMA): speech recognition (candle) is much faster with it; every CPU since
+# Intel Haswell / AMD Zen has it.
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C target-feature=+crt-static -C target-cpu=x86-64-v3"
 exec cargo "$1" --target x86_64-pc-windows-gnu "${@:2}"

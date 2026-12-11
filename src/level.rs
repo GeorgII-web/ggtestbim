@@ -6,6 +6,9 @@
 //! bridges between roofs, with stairs where the heights differ.
 //! Everything is an axis-aligned box: the list is the collision world of the player, and the boxes of each
 //! material are merged into one mesh with world-space UVs, so textures tile at a fixed size in meters.
+//! The player's building settings (`City`, from `Tuning`: height, density, towers, pits and their depth,
+//! passages, wings, hills) scale every chunk's theme; a change rebuilds the loaded world in place
+//! (`rebuild_city`) and counts up `Level::epoch`, so the player, strangers and artifacts start over there.
 //! Faces inside a building or covered corridor get an indoor copy of their material that lets in only
 //! `INDOOR_AMBIENT` of the sky's ambient light: rooms are lit by the sun through windows and doors.
 
@@ -17,6 +20,7 @@ use std::collections::HashMap;
 
 use crate::player::Player;
 use crate::textures::{self, Tex};
+use crate::tuning::{Knob, Tuning};
 
 pub struct LevelPlugin;
 
@@ -28,13 +32,21 @@ impl Plugin for LevelPlugin {
             rng: Rng(seed),
             new_chunks: Vec::new(),
             new_spots: Vec::new(),
+            rival_spots: Vec::new(),
             new_artifacts: Vec::new(),
+            city: City::default(),
+            epoch: 0,
         })
         .insert_resource(PropBoxes(Vec::new()))
+        .insert_resource(TreeLook::default())
         .add_systems(Startup, (setup_palette, initial_load).chain())
         .add_systems(
             Update,
-            ((regenerate, stream_chunks).chain(), prop_boxes, haunt),
+            (
+                (rebuild_city, regenerate, stream_chunks).chain(),
+                prop_boxes,
+                (haunt, tree_look).chain(),
+            ),
         );
     }
 }
@@ -55,8 +67,83 @@ pub struct Level {
     pub(crate) new_chunks: Vec<IVec2>,
     /// Watcher spots of the chunks generated since the watchers module last took them.
     pub(crate) new_spots: Vec<Vec<Spot>>,
+    /// The same spots for the rivals (cover, hiding places, roofs).
+    pub(crate) rival_spots: Vec<Vec<Spot>>,
     /// Artifact places (pit bottoms) of the chunks generated since the artifacts module last took them.
     pub(crate) new_artifacts: Vec<Vec3>,
+    /// The building settings chunks are generated with.
+    city: City,
+    /// Counts the in-place rebuilds after a building setting changed.
+    pub(crate) epoch: u32,
+}
+
+/// The player's building settings, factors on each chunk's theme (1 = as designed): floors, share of
+/// buildings among the blocks, towers, pits, pit depth, passages between buildings, wings, hill height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct City {
+    height: f32,
+    density: f32,
+    towers: f32,
+    pits: f32,
+    pit_depth: f32,
+    passages: f32,
+    wings: f32,
+    hills: f32,
+}
+
+impl Default for City {
+    fn default() -> Self {
+        City {
+            height: 1.0,
+            density: 1.0,
+            towers: 1.0,
+            pits: 1.0,
+            pit_depth: 1.0,
+            passages: 1.0,
+            wings: 1.0,
+            hills: 1.0,
+        }
+    }
+}
+
+impl City {
+    fn of(t: &Tuning) -> Self {
+        City {
+            height: t.get(Knob::BuildingHeight),
+            density: t.get(Knob::BuildingDensity),
+            towers: t.get(Knob::Towers),
+            pits: t.get(Knob::Pits),
+            pit_depth: t.get(Knob::PitDepth),
+            passages: t.get(Knob::Passages),
+            wings: t.get(Knob::Wings),
+            hills: t.get(Knob::Hills),
+        }
+    }
+
+    /// The theme with these settings applied.
+    fn apply(&self, t: Theme) -> Theme {
+        let building = (t.building * self.density).min(0.97);
+        let rest = 1.0 - t.building;
+        let floors = |f: u32| ((f as f32 * self.height).round() as u32).max(1);
+        Theme {
+            building,
+            plaza: if rest > 0.0 {
+                t.plaza / rest * (1.0 - building)
+            } else {
+                0.0
+            },
+            floors: (
+                floors(t.floors.0),
+                floors(t.floors.1).max(floors(t.floors.0)),
+            ),
+            tower_floors: (floors(t.tower_floors.0), floors(t.tower_floors.1)),
+            peak: t.peak * self.hills,
+            hills: t.hills,
+            connect: (t.connect * self.passages).min(1.0),
+            tower: (t.tower * self.towers).min(1.0),
+            pit: (t.pit * self.pits).min(1.0),
+        }
+    }
 }
 
 struct Chunk {
@@ -113,6 +200,16 @@ impl Level {
     /// Whether the ground under `p` exists yet (the player waits for it, cars outside it are removed).
     pub fn loaded(&self, p: Vec3) -> bool {
         self.chunks.contains_key(&chunk_of(p))
+    }
+
+    /// How many chunks are loaded.
+    pub(crate) fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// How many collision boxes the loaded chunks have.
+    pub(crate) fn box_count(&self) -> usize {
+        self.chunks.values().map(|c| c.boxes.len()).sum()
     }
 }
 
@@ -198,8 +295,11 @@ pub(crate) const CHUNK_SIZE: f32 = CHUNK as f32 * PITCH;
 const LOAD_RADIUS: i32 = 2;
 const LOADS_PER_FRAME: usize = 1;
 
-/// Random seed from the clock: every start is a different world.
+/// Random seed from the clock: every start is a different world. A scripted run (or `--seed`) has a fixed one.
 fn world_seed() -> u64 {
+    if let Some(seed) = crate::script::seed() {
+        return seed;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |d| d.as_nanos() as u64)
@@ -472,7 +572,8 @@ fn stream(
     missing.sort_by_key(|&c| (c - center).length_squared());
     for c in missing.into_iter().take(max_loads) {
         let seed = level.rng.next();
-        let (parts, props, spots, rooms, artifacts) = generate(seed, c);
+        let city = level.city;
+        let (parts, props, spots, rooms, artifacts) = generate(seed, c, &city);
         let mut groups: Vec<Vec<Aabb>> = vec![Vec::new(); MATS];
         for (b, mat) in &parts {
             groups[mat.index()].push(*b);
@@ -529,9 +630,41 @@ fn stream(
         let boxes = parts.into_iter().map(|(b, _)| b).collect();
         level.chunks.insert(c, Chunk { boxes, entities });
         level.new_chunks.push(c);
+        level.rival_spots.push(spots.clone());
         level.new_spots.push(spots);
         level.new_artifacts.extend(artifacts);
     }
+}
+
+/// A changed building setting: the loaded world is generated anew around the player with it (the epoch counts
+/// up so the player, strangers and artifacts start over).
+fn rebuild_city(
+    tuning: Res<Tuning>,
+    mut commands: Commands,
+    parts: Query<Entity, With<LevelPart>>,
+    palette: Res<Palette>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut level: ResMut<Level>,
+    player: Single<&Transform, With<Player>>,
+) {
+    let city = City::of(&tuning);
+    if city == level.city {
+        return;
+    }
+    level.city = city;
+    for e in &parts {
+        commands.entity(e).despawn();
+    }
+    level.chunks.clear();
+    level.epoch += 1;
+    stream(
+        &mut level,
+        &mut commands,
+        &mut meshes,
+        &palette,
+        player.translation,
+        usize::MAX,
+    );
 }
 
 /// N drops the whole world; it is generated anew around the spawn point, where the player module puts
@@ -598,10 +731,80 @@ pub(crate) fn prop_boxes(
     }
 }
 
+/// How the tree crowns look, set by voice or text commands: one colour for all (None: normal, changing at
+/// random) and whether props change at all. `tree_look` applies a change to every crown, and to the crowns of
+/// chunks generated later.
+#[derive(Resource)]
+pub(crate) struct TreeLook {
+    pub(crate) color: Option<Color>,
+    pub(crate) haunted: bool,
+    /// The colour was changed and is not applied yet.
+    pub(crate) dirty: bool,
+}
+
+impl Default for TreeLook {
+    fn default() -> Self {
+        TreeLook {
+            color: None,
+            haunted: true,
+            dirty: false,
+        }
+    }
+}
+
+/// The crown of a tree prop (trees have a trunk and a crown, benches one part).
+fn crown(prop: &PropState) -> Option<Entity> {
+    (prop.children.len() == 2).then(|| prop.children[1])
+}
+
+/// Paints every crown in the commanded colour (or back to the leaves material) when it changed, and new
+/// crowns (fresh chunks) whenever a colour is set.
+fn tree_look(
+    mut look: ResMut<TreeLook>,
+    all: Query<&PropState>,
+    added: Query<&PropState, Added<PropState>>,
+    mut materials: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut assets: ResMut<Assets<StandardMaterial>>,
+    palette: Res<Palette>,
+    mut painted: Local<Option<(Color, Handle<StandardMaterial>)>>,
+) {
+    let leaves = palette.mats[Mat::Leaves.index()].clone();
+    let handle = match look.color {
+        Some(c) => {
+            if painted.as_ref().is_none_or(|p| p.0 != c) {
+                let mut m = assets.get(&leaves).cloned().unwrap_or_default();
+                m.base_color = c;
+                *painted = Some((c, assets.add(m)));
+            }
+            painted.as_ref().map(|p| p.1.clone())
+        }
+        None => None,
+    };
+    let targets: Vec<&PropState> = if look.dirty {
+        all.iter().collect()
+    } else if handle.is_some() {
+        added.iter().collect()
+    } else {
+        return;
+    };
+    let mat = handle.unwrap_or(leaves);
+    for prop in targets {
+        if let Some(c) = crown(prop)
+            && let Ok(mut m) = materials.get_mut(c)
+        {
+            m.0 = mat.clone();
+        }
+    }
+    look.dirty = false;
+}
+
 /// Every 1.5 s each prop behind the player (more than 100 degrees from the view direction, 5 to 70 m away) has
-/// a 4 % chance to change: grow or shrink, stretch, turn, or take an odd color.
+/// a 4 % chance to change: grow or shrink, stretch, turn, or take an odd color (not while the trees are told to
+/// hold still; no odd colour on a crown painted by command).
+#[allow(clippy::too_many_arguments)]
 fn haunt(
     time: Res<Time>,
+    look: Res<TreeLook>,
     mut clock: Local<f32>,
     camera: Single<&Transform, With<Player>>,
     mut props: Query<(&mut Transform, &PropState), Without<Player>>,
@@ -614,6 +817,9 @@ fn haunt(
         return;
     }
     *clock = 0.0;
+    if !look.haunted {
+        return;
+    }
     let forward = camera.forward().as_vec3();
     for (mut tf, prop) in &mut props {
         let to = tf.translation - camera.translation;
@@ -634,7 +840,8 @@ fn haunt(
             2 => tf.rotate_y(rng.range(0.5, 2.5)),
             _ => {
                 let child = prop.children[rng.below(prop.children.len() as u32) as usize];
-                if let Ok(mut m) = materials.get_mut(child) {
+                let painted = look.color.is_some() && crown(prop) == Some(child);
+                if !painted && let Ok(mut m) = materials.get_mut(child) {
                     m.0 = palette.crazy[rng.below(palette.crazy.len() as u32) as usize].clone();
                 }
             }
@@ -868,6 +1075,8 @@ struct Passage {
 }
 
 struct Builder {
+    /// The player's building settings.
+    city: City,
     rng: Rng,
     parts: Vec<(Aabb, Mat)>,
     props: Vec<Prop>,
@@ -894,6 +1103,7 @@ struct Theme {
     building: f32,
     plaza: f32,
     floors: (u32, u32),
+    tower_floors: (u32, u32),
     peak: f32,
     hills: u32,
     connect: f32,
@@ -919,8 +1129,10 @@ const WING: (f32, f32) = (3.5, 7.0);
 fn generate(
     seed: u64,
     chunk: IVec2,
+    city: &City,
 ) -> (Vec<(Aabb, Mat)>, Vec<Prop>, Vec<Spot>, Vec<Aabb>, Vec<Vec3>) {
     let mut b = Builder {
+        city: *city,
         rng: Rng(seed),
         parts: Vec::new(),
         props: Vec::new(),
@@ -936,6 +1148,7 @@ fn generate(
             building: 0.85,
             plaza: 0.1,
             floors: (3, 6),
+            tower_floors: TOWER,
             peak: 1.0,
             hills: 1,
             connect: 0.9,
@@ -947,6 +1160,7 @@ fn generate(
             building: 0.45,
             plaza: 0.3,
             floors: (1, 3),
+            tower_floors: TOWER,
             peak: 5.0,
             hills: 2,
             connect: 0.6,
@@ -958,6 +1172,7 @@ fn generate(
             building: 0.3,
             plaza: 0.2,
             floors: (1, 2),
+            tower_floors: TOWER,
             peak: 2.0,
             hills: 2,
             connect: 0.5,
@@ -968,6 +1183,7 @@ fn generate(
             building: 0.55,
             plaza: 0.25,
             floors: (1, 4),
+            tower_floors: TOWER,
             peak: 3.0,
             hills: 2,
             connect: 0.7,
@@ -975,6 +1191,7 @@ fn generate(
             pit: 0.25,
         },
     };
+    let theme = city.apply(theme);
     let mut blocks = b.plan(chunk, &theme);
     b.ground(origin, &blocks);
     let passages = b.connect(&mut blocks, &theme);
@@ -1140,7 +1357,8 @@ impl Builder {
                         x1: bx1,
                         z1: bz1,
                         floors: if self.rng.chance(theme.tower) {
-                            TOWER.0 + self.rng.below(TOWER.1 - TOWER.0 + 1)
+                            let (lo, hi) = theme.tower_floors;
+                            lo + self.rng.below(hi.saturating_sub(lo) + 1)
                         } else {
                             theme.floors.0 + self.rng.below(theme.floors.1 - theme.floors.0 + 1)
                         },
@@ -1340,7 +1558,7 @@ impl Builder {
                 let j = self.rng.below(i as u32 + 1) as usize;
                 sides.swap(i, j);
             }
-            let want = self.rng.below(3) as usize;
+            let want = ((self.rng.below(3) as f32 * self.city.wings).round() as usize).min(4);
             let mut made = 0;
             for side in sides {
                 if made >= want {
@@ -1493,7 +1711,11 @@ impl Builder {
             + ((lx - 2.0 * w) / RUN).floor()
             + ((lz - 2.0 * w) / RUN).floor()
             - 2.0;
-        let d = (self.rng.range(depth.0, depth.1) / RISE).round().min(fit) * RISE;
+        let d = (self.rng.range(depth.0, depth.1) * self.city.pit_depth / RISE)
+            .round()
+            .max(4.0)
+            .min(fit)
+            * RISE;
         PitPlan {
             x0,
             z0,
@@ -2234,6 +2456,7 @@ pub(crate) fn stair_z1(z0: f32) -> f32 {
 #[cfg(test)]
 pub(crate) fn test_building(floors: u32) -> Vec<Aabb> {
     let mut b = Builder {
+        city: City::default(),
         rng: Rng(7),
         parts: Vec::new(),
         props: Vec::new(),
@@ -2267,6 +2490,7 @@ pub(crate) fn test_building(floors: u32) -> Vec<Aabb> {
 #[cfg(test)]
 pub(crate) fn test_pit(depth: f32) -> (Vec<Aabb>, (f32, f32, f32, f32)) {
     let mut b = Builder {
+        city: City::default(),
         rng: Rng(5),
         parts: Vec::new(),
         props: Vec::new(),
@@ -2304,6 +2528,7 @@ pub(crate) fn test_pit(depth: f32) -> (Vec<Aabb>, (f32, f32, f32, f32)) {
 #[cfg(test)]
 pub(crate) fn test_random_pit(seed: u64) -> (Vec<Aabb>, Vec3, Vec<Vec3>) {
     let mut b = Builder {
+        city: City::default(),
         rng: Rng(seed),
         parts: Vec::new(),
         props: Vec::new(),
@@ -2332,6 +2557,7 @@ pub(crate) fn test_random_pit(seed: u64) -> (Vec<Aabb>, Vec3, Vec<Vec3>) {
 #[cfg(test)]
 pub(crate) fn test_terrace(e: f32) -> (Vec<Aabb>, Vec<Aabb>) {
     let mut b = Builder {
+        city: City::default(),
         rng: Rng(3),
         parts: Vec::new(),
         props: Vec::new(),
@@ -2385,7 +2611,8 @@ mod tests {
     fn watcher_escapes_are_clear() {
         let mut kept = 0;
         for s in 0..20u64 {
-            let (parts, _, spots, _, _) = generate(s * 104_729 + 3, IVec2::new(s as i32, 1));
+            let (parts, _, spots, _, _) =
+                generate(s * 104_729 + 3, IVec2::new(s as i32, 1), &City::default());
             assert!(spots.iter().all(|spot| {
                 !spot.escapes.is_empty()
                     && spot
@@ -2404,6 +2631,7 @@ mod tests {
         let (mut artifacts, mut wings) = (0, 0);
         for s in 0..40u64 {
             let mut b = Builder {
+                city: City::default(),
                 rng: Rng(s * 31 + 7),
                 parts: Vec::new(),
                 props: Vec::new(),
@@ -2415,6 +2643,7 @@ mod tests {
                 building: 0.6,
                 plaza: 0.2,
                 floors: (1, 4),
+                tower_floors: TOWER,
                 peak: 2.0,
                 hills: 1,
                 connect: 0.5,
@@ -2431,16 +2660,85 @@ mod tests {
                     _ => 0,
                 })
                 .sum::<usize>();
-            artifacts += generate(s * 13 + 1, IVec2::new(0, s as i32)).4.len();
+            artifacts += generate(s * 13 + 1, IVec2::new(0, s as i32), &City::default())
+                .4
+                .len();
         }
         assert!(artifacts > 5, "only {artifacts} artifacts in 40 chunks");
         assert!(wings > 10, "only {wings} wings in 40 chunks");
     }
 
+    /// The building settings shape the city: taller buildings reach higher, no pits means no artifacts, more
+    /// pits more of them, and a flat city has no terraces.
+    #[test]
+    fn city_settings_take_effect() {
+        let top = |city: &City| {
+            (0..12u64)
+                .map(|s| {
+                    generate(s * 31 + 7, IVec2::new(s as i32, 2), city)
+                        .0
+                        .iter()
+                        .map(|(b, _)| b.max.y)
+                        .fold(0.0, f32::max)
+                })
+                .sum::<f32>()
+        };
+        let artifacts = |city: &City| {
+            (0..30u64)
+                .map(|s| generate(s * 17 + 3, IVec2::new(2, s as i32), city).4.len())
+                .sum::<usize>()
+        };
+        let normal = City::default();
+        let tall = City {
+            height: 2.5,
+            ..normal
+        };
+        assert!(
+            top(&tall) > top(&normal) * 1.8,
+            "{} vs {}",
+            top(&tall),
+            top(&normal)
+        );
+        let no_pits = City {
+            pits: 0.0,
+            ..normal
+        };
+        assert_eq!(artifacts(&no_pits), 0);
+        let many_pits = City {
+            pits: 5.0,
+            ..normal
+        };
+        assert!(artifacts(&many_pits) > artifacts(&normal));
+        let flat = City {
+            hills: 0.0,
+            density: 0.0,
+            ..normal
+        };
+        let t = Theme {
+            building: 0.5,
+            plaza: 0.3,
+            floors: (1, 4),
+            tower_floors: TOWER,
+            peak: 3.0,
+            hills: 2,
+            connect: 0.7,
+            tower: 0.1,
+            pit: 0.25,
+        };
+        let f = flat.apply(t);
+        assert_eq!((f.peak, f.building), (0.0, 0.0));
+        assert!(
+            (f.plaza - 0.6).abs() < 1e-5,
+            "plaza keeps its share of the rest: {}",
+            f.plaza
+        );
+    }
+
     #[test]
     fn no_coplanar_visible_faces() {
         for s in 0..60u64 {
-            let (parts, _, _, _, _) = generate(s * 7919 + 1, IVec2::new(0, s as i32));
+            let (parts, _, _, _, _) =
+                generate(s * 7919 + 1, IVec2::new(0, s as i32), &City::default());
             let boxes: Vec<Aabb> = parts.iter().map(|(a, _)| *a).collect();
             let covered = |c: Vec3| {
                 boxes

@@ -1,0 +1,147 @@
+# Step 0 in the real game: the game as one document, saved games, the agent's path, the scripted run itself.
+wait 3
+expect-count chunks = 25
+expect-count boxes > 1000
+expect-count cars > 0
+expect-title WATCH
+expect-doc /version 1
+expect-doc /settings/gravity 1
+
+# A1: a setting, a switch, a fine parameter, the trees and the creatures' look land in the document.
+say set gravity to 0.5
+expect Gravity is at 0.5 times normal
+expect-doc /settings/gravity 0.5
+say turn on god mode
+expect God mode is on
+expect-doc /settings/god_mode true
+say set dogs chase speed to 12
+expect dogs chase speed is 12 now
+expect-doc /params/dogs_chase_speed 12
+say make the trees red
+expect Every tree is red
+expect-doc /trees/color "red"
+say stop the trees changing
+expect-doc /trees/still true
+say turn the dogs into spiders
+expect The creatures are spiders now
+expect-doc /creatures_look/species spider
+say make the dogs pink
+expect-doc /creatures_look/creature_color pink
+say make their eyes green
+expect-doc /creatures_look/eye_color green
+
+# A6: the title marks unsaved changes and shows the name. A2: save, new game, load, list, delete.
+expect-title WATCH *
+say save game as lava world
+expect Saved as lava world
+expect-title WATCH - lava world
+expect-doc /name lava world
+say stop time
+expect-doc /settings/time_speed 0
+expect-title WATCH - lava world *
+say save the game
+expect Saved as lava world
+expect-title WATCH - lava world
+say how do I save a game?
+expect I cannot answer questions without the AI
+expect-title WATCH - lava world
+say new game
+expect New game. Everything is as designed.
+expect-title WATCH
+expect-doc /settings/gravity 1
+expect-doc /settings/god_mode false
+expect-doc /settings/time_speed 1
+expect-doc /params/dogs_chase_speed 9.5
+expect-doc /trees/color natural
+expect-doc /trees/still false
+expect-doc /creatures_look/species dog
+expect-doc /creatures_look/creature_color natural
+say which games do I have
+expect Your games: lava world.
+say load game lava world
+expect Loaded lava world
+expect-title WATCH - lava world
+expect-doc /settings/gravity 0.5
+expect-doc /settings/god_mode true
+expect-doc /settings/time_speed 0
+expect-doc /params/dogs_chase_speed 12
+expect-doc /trees/color red
+expect-doc /trees/still true
+expect-doc /creatures_look/species spider
+expect-doc /creatures_look/creature_color pink
+expect-doc /creatures_look/eye_color green
+say new game
+say open the Lava World game
+expect Loaded lava world
+expect-doc /settings/gravity 0.5
+say set gravity to 2
+say save this as ice city
+expect Saved as ice city
+expect-title WATCH - ice city
+say list games
+expect Your games: ice city, lava world.
+say delete game lava world
+expect Deleted lava world
+say list games
+expect Your games: ice city.
+say load game lava world
+expect No game called lava world
+
+# A4: an agent's answer goes the same way; a wish the rules do not know is answered at once without the AI.
+say new game
+say make it rain frogs
+expect I do not understand that wish without the AI
+agent {"set": {"gravity": 2}, "say": "Heavy now."}
+expect Heavy now.
+expect-doc /settings/gravity 2
+expect-title WATCH *
+agent {"trees": {"color": "#00ff00", "still": true}, "settings": {"pets": 2, "god_mode": true}, "save_game": "frog rain", "say": "Frogs it is."}
+expect Frogs it is. Saved as frog rain.
+expect-doc /trees/color "#00ff00"
+expect-doc /trees/still true
+expect-doc /settings/pets 2
+expect-doc /name frog rain
+expect-title WATCH - frog rain
+expect-count pets = 2
+# A5 in the game: a wrong answer is clamped and skipped, never a crash.
+agent {"set": {"gravity": 99, "bogus": 1}, "weather": {"rain": true}, "settings": {"pets": "many", "nope": 3}, "say": "Done my best."}
+expect Done my best.
+expect-doc /settings/gravity 3
+expect-doc /settings/pets 2
+prompt make the dogs giant pink spiders
+
+# The scripted run: keys, a click, moving and turning the player, counts, screenshots.
+tp 60 0.5 30
+look 90 0
+wait 1
+expect-pos 60 0 30
+shot street
+key KeyN
+wait 1
+expect-pos 0 0 0
+expect-count chunks >= 25
+expect-count marks = 0
+say make it noon
+expect Time jumps to noon
+say give me 3 artifacts
+expect-count carried = 3
+look 0 -80
+wait 0.5
+click
+expect-count marks = 1
+expect-count carried = 3
+key Digit2
+wait 0.5
+click
+expect-count carried = 2
+key Digit1
+tp 600 0.5 600
+wait 2
+expect-pos 600 0 600
+expect-count chunks >= 25
+tp 0 0.5 0
+look 315 5
+wait 2
+expect-pos 0 0 0
+dump
+shot step0

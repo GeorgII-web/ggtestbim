@@ -1,5 +1,5 @@
 //! Day and night: the clock runs `DAY_SECONDS` real seconds per 24 h and starts at a random hour on launch
-//! and on every new world (N). The one directional light is the sun by day (rising in the east at 6:00,
+//! and on every new world (N); a scripted run (`script`) starts at noon. The one directional light is the sun by day (rising in the east at 6:00,
 //! highest at noon, warm near the horizon) and the moon by night (dim, bluish, from the opposite side);
 //! sky, fog and ambient light follow: blue day, orange dusk and dawn, dark navy night. A sun disc and a moon
 //! disc sit far away in the sky along the light directions (unlit, no fog, behind clouds and buildings). The
@@ -18,8 +18,13 @@ impl Plugin for DaylightPlugin {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64);
-        let mut rng = Rng(seed ^ 0xDA7);
-        let hour = rng.range(0.0, 24.0);
+        // A scripted run starts at noon with a fixed seed, so its screenshots compare.
+        let mut rng = Rng(crate::script::seed().unwrap_or(seed) ^ 0xDA7);
+        let hour = if crate::script::on() {
+            12.0
+        } else {
+            rng.range(0.0, 24.0)
+        };
         app.insert_resource(DayTime { hour, rng })
             .add_systems(Startup, (setup_clock, setup_discs))
             .add_systems(
@@ -32,20 +37,51 @@ impl Plugin for DaylightPlugin {
 }
 
 /// Real seconds for a full day.
-const DAY_SECONDS: f32 = 20.0 * 60.0;
-const SUN_LUX: f32 = 8000.0;
-const MOON_LUX: f32 = 350.0;
-const DAY_AMBIENT: f32 = 300.0;
-const NIGHT_AMBIENT: f32 = 25.0;
+#[allow(non_snake_case)]
+#[inline]
+fn DAY_SECONDS() -> f32 {
+    crate::params::get(crate::params::DAYLIGHT_DAY_SECONDS)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn SUN_LUX() -> f32 {
+    crate::params::get(crate::params::DAYLIGHT_SUN_LUX)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn MOON_LUX() -> f32 {
+    crate::params::get(crate::params::DAYLIGHT_MOON_LUX)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn DAY_AMBIENT() -> f32 {
+    crate::params::get(crate::params::DAYLIGHT_DAY_AMBIENT)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn NIGHT_AMBIENT() -> f32 {
+    crate::params::get(crate::params::DAYLIGHT_NIGHT_AMBIENT)
+}
 const DAY_SKY: Vec3 = Vec3::new(0.62, 0.77, 0.93);
 const DUSK_SKY: Vec3 = Vec3::new(0.86, 0.55, 0.38);
 const NIGHT_SKY: Vec3 = Vec3::new(0.02, 0.03, 0.07);
 
 /// How far the sun and moon discs sit from the camera (inside the 1000 m far plane, beyond the clouds).
-const DISC_DISTANCE: f32 = 400.0;
-const SUN_RADIUS: f32 = 9.0;
-const MOON_RADIUS: f32 = 7.0;
-
+#[allow(non_snake_case)]
+#[inline]
+fn DISC_DISTANCE() -> f32 {
+    crate::params::get(crate::params::DAYLIGHT_DISC_DISTANCE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn SUN_RADIUS() -> f32 {
+    crate::params::get(crate::params::DAYLIGHT_SUN_RADIUS)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn MOON_RADIUS() -> f32 {
+    crate::params::get(crate::params::DAYLIGHT_MOON_RADIUS)
+}
 #[derive(Component)]
 enum Disc {
     Sun,
@@ -85,8 +121,8 @@ fn setup_discs(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (disc, radius, color) in [
-        (Disc::Sun, SUN_RADIUS, Color::srgb(1.0, 0.95, 0.8)),
-        (Disc::Moon, MOON_RADIUS, Color::srgb(0.8, 0.84, 0.92)),
+        (Disc::Sun, SUN_RADIUS(), Color::srgb(1.0, 0.95, 0.8)),
+        (Disc::Moon, MOON_RADIUS(), Color::srgb(0.8, 0.84, 0.92)),
     ] {
         commands.spawn((
             Mesh3d(meshes.add(Sphere::new(radius).mesh().ico(3).expect("ico sphere"))),
@@ -103,11 +139,19 @@ fn setup_discs(
     }
 }
 
-fn advance(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut day: ResMut<DayTime>) {
+fn advance(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    tuning: Res<crate::tuning::Tuning>,
+    mut day: ResMut<DayTime>,
+) {
     if keys.just_pressed(KeyCode::KeyN) {
         day.hour = day.rng.range(0.0, 24.0);
     }
-    day.hour = (day.hour + time.delta_secs() * 24.0 / DAY_SECONDS).rem_euclid(24.0);
+    // The player can speed time up or stop it (`Tuning::time_speed`).
+    day.hour = (day.hour
+        + time.delta_secs() * tuning.get(crate::tuning::Knob::TimeSpeed) * 24.0 / DAY_SECONDS())
+    .rem_euclid(24.0);
 }
 
 /// Sun height for an hour: -1 at midnight, 0 at 6:00 and 18:00, 1 at noon.
@@ -156,9 +200,9 @@ fn apply(
     // Low sun is warm, high sun white, the moon bluish.
     let warm = warmth(h);
     dl.illuminance = if h > -0.02 {
-        SUN_LUX * lit
+        SUN_LUX() * lit
     } else {
-        MOON_LUX * lit
+        MOON_LUX() * lit
     };
     dl.color = if h > -0.02 {
         Color::srgb(1.0, 1.0 - 0.25 * warm, 1.0 - 0.5 * warm)
@@ -175,7 +219,8 @@ fn apply(
     let color = Color::srgb(sky.x, sky.y, sky.z);
     clear.0 = color;
     fog.color = color;
-    ambient.brightness = NIGHT_AMBIENT + (DAY_AMBIENT - NIGHT_AMBIENT) * smooth(-0.15, 0.2, h);
+    ambient.brightness =
+        NIGHT_AMBIENT() + (DAY_AMBIENT() - NIGHT_AMBIENT()) * smooth(-0.15, 0.2, h);
     ambient.color = if h > -0.05 {
         Color::WHITE
     } else {
@@ -210,7 +255,7 @@ fn place_discs(
             Disc::Sun => (sun_dir, sun_dir.y > -0.05),
             Disc::Moon => (moon_dir, moon_dir.y > -0.05 && h < 0.15),
         };
-        tf.translation = eye + d * DISC_DISTANCE;
+        tf.translation = eye + d * DISC_DISTANCE();
         *vis = if shown {
             Visibility::Inherited
         } else {

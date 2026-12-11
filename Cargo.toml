@@ -5,6 +5,22 @@ edition = "2024"
 
 [dependencies]
 bevy = "0.20.1"
+# The watch's AI: speech recognition (Whisper) run by candle on the CPU, its model downloaded at runtime (not in
+# the exe) with ureq over the Windows TLS stack and checked with sha2; answers from the local AI proxy over HTTP
+# (ureq, serde_json).
+candle-core = "0.11.1"
+candle-transformers = "0.11.1"
+candle-nn = "0.11.1"
+serde_json = "1"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+sha2 = "0.10"
+# Push-to-talk microphone for the watch (the same cpal Bevy's audio uses).
+cpal = "0.17"
+
+# The watch speaks through the Windows speech synthesizer (SAPI, built into Windows).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Media_Speech", "Win32_System_Com"] }
 
 # Dev builds: optimize dependencies (Bevy is slow unoptimized) and the game code too (world generation and
 # collision run every frame); debug info and overflow checks stay for the game code.

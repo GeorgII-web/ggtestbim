@@ -23,8 +23,8 @@ const HELP_HINT: &str = "~ help";
 const HELP: &str = "~ help
 WASD move (runs) | Shift walk | Ctrl crouch | Space jump | mouse look
 Ctrl + Space high jump (ledges, windows) | Right click optic, wheel zoom | Click grab mouse | Esc release
-Left click shoot | R reload | N new world | G shadows | F flashlight (you are seen from farther) | 4 throw a light stick (5 min) | E rope: throw at a roof or wall and hang on it, W / S along it, Space or E let go (the rope is gone then) | F2 render resolution
-The clock under the fps: day and night pass in 20 minutes | Radar bottom left: red dogs, pale strangers | Dogs and strangers hear your steps (crouch to sneak) and shots | Deep pits hide glowing artifacts: walk into one to take it";
+Left click shoot | 1 pistol (weak) | 2 artifact gun (kills at once, uses your artifacts) | R reload | N new world | G shadows | F flashlight (you are seen from farther) | 4 throw a light stick (5 min) | E rope: throw at a roof or wall and hang on it, W / S along it, Space or E let go (the rope is gone then) | F2 render resolution | F9 download the watch's voice input | F4 switch the watch's AI model | F10 watch tip | Enter ask the watch (Enter send, Esc cancel) | hold Tab to ask it by voice; it speaks its answers | Say or type commands: \"more dogs\", \"low gravity\", \"god mode\", \"stop time\", \"make the trees red\", \"make it night\", \"reset everything\"
+The clock under the fps: day and night pass in 20 minutes | Radar bottom left: red dogs, pale strangers (pink: they noticed you) | Dogs and strangers hear your steps (crouch to sneak) and shots | Deep pits hide glowing artifacts: walk into one to take it | Dogs hunt in bigger, harder packs at night";
 
 #[derive(Component)]
 struct Compass;
