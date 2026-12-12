@@ -1,6 +1,7 @@
 //! Sound, all synthesized at startup (no audio files): running footsteps (walking and crouching are silent), pistol shot, dry fire, reload, bullet
 //! hits, a figure's death cry and car engines. Other modules queue one-shot sounds in `SoundQueue` (with a
-//! world position for spatial ones); this module plays them, steps the player's feet by distance walked,
+//! world position for spatial ones, and a pitch for the voices of small and huge creatures: the playback
+//! speed); this module plays them, steps the player's feet by distance walked,
 //! and gives the cars near the player a looping engine whose pitch follows the car's speed.
 //! Spatial sounds use `SPATIAL_SCALE`: rodio's gain falls as 1 / (scaled distance)^2, so at 0.12 a sound is
 //! full up to about 8 m and a ninth as loud at 25 m.
@@ -118,13 +119,19 @@ pub enum Sfx {
     Switch,
 }
 
-/// One-shot sounds to play this frame: what, where (None: at the listener, not spatial), volume.
+/// One-shot sounds to play this frame: what, where (None: at the listener, not spatial), volume, pitch
+/// (1: as synthesized).
 #[derive(Resource)]
-pub struct SoundQueue(pub Vec<(Sfx, Option<Vec3>, f32)>);
+pub struct SoundQueue(pub Vec<(Sfx, Option<Vec3>, f32, f32)>);
 
 impl SoundQueue {
     pub fn play(&mut self, sfx: Sfx, at: Option<Vec3>, volume: f32) {
-        self.0.push((sfx, at, volume));
+        self.0.push((sfx, at, volume, 1.0));
+    }
+
+    /// Plays a sound higher (above 1) or deeper (below 1): the voice of a small or a huge creature.
+    pub fn play_pitched(&mut self, sfx: Sfx, at: Option<Vec3>, volume: f32, pitch: f32) {
+        self.0.push((sfx, at, volume, pitch.clamp(0.2, 4.0)));
     }
 }
 
@@ -231,7 +238,7 @@ fn play_queue(
     }
     noises.0.retain(|n| n.2 < 0.2);
     let sounds = &mut *sounds;
-    for (sfx, at, volume) in std::mem::take(&mut queue.0) {
+    for (sfx, at, volume, pitch) in std::mem::take(&mut queue.0) {
         let rng = &mut sounds.rng;
         let pick =
             |v: &Vec<Handle<Synth>>, rng: &mut Rng| v[rng.below(v.len() as u32) as usize].clone();
@@ -250,7 +257,7 @@ fn play_queue(
             Sfx::Switch => sounds.switch.clone(),
         };
         // A little pitch variety keeps repeats from sounding mechanical.
-        let speed = sounds.rng.range(0.94, 1.06);
+        let speed = sounds.rng.range(0.94, 1.06) * pitch;
         let settings = PlaybackSettings::DESPAWN
             .with_volume(Volume::Linear(volume))
             .with_speed(speed)

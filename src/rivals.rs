@@ -663,6 +663,7 @@ fn spawn_rival(commands: &mut Commands, a: &RivalAssets, at: Vec3, rival: Rival)
             Shootable {
                 kind: Kind::Rival,
                 half: HALF,
+                base: 0.0,
                 height: TALL(),
                 hp: rival.max_hp,
             },
@@ -930,7 +931,7 @@ fn think(
     }
     let mut dogs: Vec<Vec3> = Vec::new();
     for (e, tf, s, b) in &others {
-        let center = tf.translation + Vec3::Y * s.height * 0.5;
+        let center = s.center(tf.translation);
         match b.0 {
             Kind::Dog if !b.1 => {
                 dogs.push(tf.translation);

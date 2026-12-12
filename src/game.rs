@@ -1,6 +1,8 @@
 //! The game as one JSON document: everything the player changed, by section. `settings` holds every
 //! `tuning::Knob` by its id, `params` every fine parameter of `params::DEFS` by its id, `trees` the crown colour
-//! and whether the trees hold still, `creatures_look` the creatures' species, fur and eye colour.
+//! and whether the trees hold still, `creatures` the kinds of creatures (a list by name: each kind's base
+//! preset, size, share, factors, every number of its body, its colours) and `pet_kind` the kind the pets are
+//! (`creatures_look`, the one species and its colours of older documents, still loads).
 //! `document` writes it (every value, or only what differs from the design), `apply` patches the game with one
 //! and tells in a `Report` what changed and what it skipped, `reset` goes back to the design. A patch changes
 //! only the keys it has; an unknown key or a bad value is skipped and named, never a panic; numbers are kept in
@@ -27,8 +29,10 @@ use bevy::prelude::*;
 use serde_json::{Map, Value};
 
 use crate::artifacts::Found;
-use crate::commands::{GameOp, agent_color, agent_number, capital, color_names, color_text};
-use crate::creatures::Species;
+use crate::commands::{
+    GameOp, agent_color, agent_number, capital, color_names, color_text, count_word,
+};
+use crate::creatures::{self, Body, BodyField, Kind, KindField, Species};
 use crate::daylight::DayTime;
 use crate::level::TreeLook;
 use crate::params;
@@ -73,6 +77,8 @@ pub(crate) struct GameState<'w> {
     pub(crate) day: ResMut<'w, DayTime>,
     pub(crate) found: ResMut<'w, Found>,
     pub(crate) games: ResMut<'w, Games>,
+    /// What a command orders of the creatures now (`Command::Act`): no part of the document.
+    pub(crate) orders: ResMut<'w, crate::dogs::Orders>,
 }
 
 impl GameState<'_> {
@@ -185,7 +191,14 @@ pub(crate) trait Section {
 }
 
 /// The sections, in the document's order. A new part of the game: its `Section` and one line here.
-const SECTIONS: [&dyn Section; 4] = [&Settings, &Params, &Trees, &CreaturesLook];
+const SECTIONS: [&dyn Section; 6] = [
+    &Settings,
+    &Params,
+    &Trees,
+    &CreaturesLook,
+    &Creatures,
+    &PetKind,
+];
 
 /// Whether a key is a section of the game document.
 pub(crate) fn is_section(key: &str) -> bool {
@@ -300,7 +313,7 @@ impl<T> Field<T> {
         let (lo, hi) = (self.lo, self.hi);
         let (value, range) = match self.form {
             Form::Switch => ((v > 0.5).to_string(), "true or false".to_string()),
-            Form::Factor => (plain(v), format!("factor {lo} to {hi}, 1 = normal")),
+            Form::Factor => (plain(v), format!("factor {lo}-{hi}")),
             _ => (plain(v), format!("{lo} to {hi}, normal {}", self.default)),
         };
         format!("{} = {value}: {}; {range}\n", self.id, self.meaning)
@@ -514,7 +527,8 @@ impl Section for Settings {
 
     fn schema(&self, p: &Parts, _line: &str) -> String {
         format!(
-            "Settings (name = current value: meaning; range):\n{}",
+            "Settings (name = current value: meaning; range; a factor is times the normal value, 1 = \
+             normal):\n{}",
             fields_schema(knob_fields().iter(), p.tuning)
         )
     }
@@ -638,8 +652,9 @@ impl Section for Trees {
     }
 }
 
-/// `creatures_look`: `species`, `creature_color` (fur) and `eye_color` of the creatures, as `Tuning` holds
-/// them.
+/// `creatures_look`, the creatures' section of older documents: `species`, `creature_color` (fur) and
+/// `eye_color` of all creatures. It still loads (the species becomes the one kind, the colours paint every
+/// kind) and is never written: `creatures` describes the kinds now.
 struct CreaturesLook;
 
 impl Section for CreaturesLook {
@@ -647,22 +662,8 @@ impl Section for CreaturesLook {
         "creatures_look"
     }
 
-    fn to_json(&self, p: &Parts, full: bool) -> Value {
-        let t = &p.tuning;
-        let mut map = Map::new();
-        if full || t.species != Species::Dog {
-            map.insert("species".into(), t.species.name().into());
-        }
-        if full || t.color.is_some() {
-            map.insert(
-                "creature_color".into(),
-                color_text(t.color.map(|c| c.1)).into(),
-            );
-        }
-        if full || t.eyes.is_some() {
-            map.insert("eye_color".into(), color_text(t.eyes.map(|c| c.1)).into());
-        }
-        object(map, full)
+    fn to_json(&self, _p: &Parts, _full: bool) -> Value {
+        Value::Null
     }
 
     fn patch(&self, p: &mut Parts, v: &Value, report: &mut Report) {
@@ -673,12 +674,15 @@ impl Section for CreaturesLook {
             ));
             return;
         };
+        let t = &mut *p.tuning;
         for (id, value) in map {
             match id.as_str() {
                 "species" => match value.as_str().and_then(Species::from_word) {
-                    Some(s) if s == p.tuning.species => report.same += 1,
+                    Some(s) if t.kinds().len() == 1 && t.kinds()[0].body.base == s => {
+                        report.same += 1;
+                    }
                     Some(s) => {
-                        p.tuning.species = s;
+                        t.set_species(s);
                         report
                             .changed
                             .push(format!("the creatures are {}", s.plural()));
@@ -689,9 +693,11 @@ impl Section for CreaturesLook {
                     )),
                 },
                 "creature_color" => match agent_color(value) {
-                    Some(c) if c == p.tuning.color => report.same += 1,
+                    Some(c) if t.kinds().iter().all(|k| k.body.color == c.map(|c| c.1)) => {
+                        report.same += 1;
+                    }
                     Some(c) => {
-                        p.tuning.color = c;
+                        t.paint_creatures(c.map(|c| c.1));
                         report.changed.push(match c {
                             Some(("that colour", _)) => "the creatures have that colour".into(),
                             Some((name, _)) => format!("the creatures are {name}"),
@@ -703,9 +709,11 @@ impl Section for CreaturesLook {
                         .push(format!("creature_color: {} is not a colour", brief(value))),
                 },
                 "eye_color" => match agent_color(value) {
-                    Some(c) if c == p.tuning.eyes => report.same += 1,
+                    Some(c) if t.kinds().iter().all(|k| k.body.eyes == c.map(|c| c.1)) => {
+                        report.same += 1;
+                    }
                     Some(c) => {
-                        p.tuning.eyes = c;
+                        t.paint_eyes(c.map(|c| c.1));
                         report.changed.push(match c {
                             Some(("that colour", _)) => "their eyes glow in that colour".into(),
                             Some((name, _)) => format!("their eyes glow {name}"),
@@ -723,23 +731,656 @@ impl Section for CreaturesLook {
         }
     }
 
+    fn reset(&self, _p: &mut Parts) {}
+
+    fn schema(&self, _p: &Parts, _line: &str) -> String {
+        String::new()
+    }
+}
+
+/// A creature kind's numbers as a table: its own (`creatures::KindField`: size, share, factors, voice) and
+/// its body's (`BodyField`), a body field designed as the kind's base preset has it. The words name the
+/// kind ("the number of legs of the spiders").
+fn kind_fields(kind: &Kind) -> Vec<Field<Kind>> {
+    let who = kind.plural();
+    let design = Body::preset(kind.body.base);
+    let own = KindField::ALL.iter().map(|f| {
+        let d = f.def();
+        Field {
+            id: d.id,
+            label: Cow::Owned(format!("{} of the {who}", d.label)),
+            meaning: d.meaning,
+            form: d.form,
+            lo: d.lo,
+            hi: d.hi,
+            default: d.default,
+            tag: *f as usize,
+            get: |k: &Kind, i| k.get(KindField::ALL[i]),
+            set: |k: &mut Kind, i, v| k.set(KindField::ALL[i], v),
+        }
+    });
+    let body = BodyField::ALL.iter().map(|f| {
+        let d = f.def();
+        Field {
+            id: d.id,
+            label: Cow::Owned(format!("{} of the {who}", d.label)),
+            meaning: d.meaning,
+            form: d.form,
+            lo: d.lo,
+            hi: d.hi,
+            default: design.get(*f),
+            tag: *f as usize,
+            get: |k: &Kind, i| k.body.get(BodyField::ALL[i]),
+            set: |k: &mut Kind, i, v| k.body.set(BodyField::ALL[i], v),
+        }
+    });
+    own.chain(body).collect()
+}
+
+/// The colours of a kind in the document: the body's, the second one (legs, snout, horns) and the eyes'.
+const KIND_COLORS: [&str; 3] = ["color", "second_color", "eye_color"];
+
+/// Other names a patch may give a kind's fields.
+const KIND_ALIASES: [(&str, &str); 14] = [
+    ("colour", "color"),
+    ("body_color", "color"),
+    ("second_colour", "second_color"),
+    ("leg_color", "second_color"),
+    ("eye_colour", "eye_color"),
+    ("neck", "neck_length"),
+    ("tail", "tail_length"),
+    ("wingspan", "wings"),
+    ("wing_span", "wings"),
+    ("leg_count", "legs"),
+    ("head_count", "heads"),
+    ("pack", "pack_size"),
+    ("smart", "smartness"),
+    ("pitch", "voice"),
+];
+
+/// A kind as JSON: its name, its base preset, its numbers and colours; all of them (`full`), else those
+/// that differ from the preset's design.
+fn kind_json(kind: &Kind, full: bool) -> Value {
+    let mut map = Map::new();
+    map.insert("name".into(), kind.name.clone().into());
+    map.insert("base".into(), kind.body.base.name().into());
+    map.extend(fields_json(&kind_fields(kind), kind, full));
+    let colors = [kind.body.color, kind.body.second, kind.body.eyes];
+    for (id, color) in KIND_COLORS.iter().zip(colors) {
+        if full || color.is_some() {
+            map.insert((*id).into(), color_text(color).into());
+        }
+    }
+    Value::Object(map)
+}
+
+/// Changes the fields of a kind a patch item names: numbers kept in their ranges, colours, and the same
+/// under `body` when an item nests them there.
+fn kind_patch(kind: &mut Kind, map: &Map<String, Value>, report: &mut Report) {
+    let who = kind.plural();
+    for (id, value) in map {
+        let id = KIND_ALIASES
+            .iter()
+            .find(|a| a.0 == id)
+            .map_or(id.as_str(), |a| a.1);
+        match id {
+            "name" | "base" | "remove" | "reset" => {}
+            "body" => match value.as_object() {
+                Some(inner) => kind_patch(kind, inner, report),
+                None => report
+                    .skipped
+                    .push(format!("body: {} is not a list of fields", brief(value))),
+            },
+            // "eyes" may be their number or their colour.
+            "eyes" if value.is_string() && agent_number(value).is_none() => {
+                kind_color(kind, 2, &who, value, report);
+            }
+            "eyes" => {
+                let pairs = agent_number(value).map(|n| Value::from((n / 2.0).ceil()));
+                let pairs = pairs.unwrap_or_else(|| value.clone());
+                kind_field(kind, &who, "eye_pairs", &pairs, report);
+            }
+            _ => {
+                if let Some(which) = KIND_COLORS.iter().position(|c| *c == id) {
+                    kind_color(kind, which, &who, value, report);
+                    continue;
+                }
+                if !kind_field(kind, &who, id, value, report) {
+                    report.skipped.push(format!("unknown creature field {id}"));
+                }
+            }
+        }
+    }
+}
+
+/// Sets a number of a kind from a patch value (`field_patch`) and tells a change the way one speaks of a
+/// body where there are words for it (`kind_words`); false when a kind has no such field.
+fn kind_field(kind: &mut Kind, who: &str, id: &str, value: &Value, report: &mut Report) -> bool {
+    let told = report.changed.len();
+    if !field_patch(&kind_fields(kind), kind, id, value, report) {
+        return false;
+    }
+    if report.changed.len() > told
+        && let Some(words) = kind_words(kind, who, id)
+    {
+        let limit = report.changed[told]
+            .find(" (the ")
+            .map_or(String::new(), |at| report.changed[told][at..].to_string());
+        report.changed[told] = format!("{words}{limit}");
+    }
+    true
+}
+
+/// The parts of a body one counts: the field, one of them, several of them.
+const COUNTED: [(&str, &str, &str); 7] = [
+    ("legs", "leg", "legs"),
+    ("heads", "head", "heads"),
+    ("horns", "horn", "horns"),
+    ("spikes", "spike", "spikes"),
+    ("arms", "pair of arms", "pairs of arms"),
+    ("eye_pairs", "pair of eyes", "pairs of eyes"),
+    ("segments", "body segment", "body segments"),
+];
+
+/// A changed field of a kind in the words one says of a body ("the spiders have ten legs now", "the dogs
+/// are metal now", "the birds fly 2 m up"); None: the plain words of the field's table.
+fn kind_words(kind: &Kind, who: &str, id: &str) -> Option<String> {
+    let body = &kind.body;
+    if let Some((_, one, many)) = COUNTED.iter().find(|c| c.0 == id) {
+        let field = BodyField::ALL.iter().find(|f| f.def().id == id)?;
+        let n = body.get(*field);
+        return Some(match n as u32 {
+            0 => format!("the {who} have no {many} now"),
+            1 => format!("the {who} have one {one} now"),
+            n => format!("the {who} have {} {many} now", count_word(n)),
+        });
+    }
+    let length = |f: BodyField, part: &str| {
+        let v = body.get(f);
+        if v == 0.0 {
+            format!("the {who} have no {part} now")
+        } else {
+            format!("the {who} have {part} {} m long now", plain(v))
+        }
+    };
+    Some(match id {
+        "size" => format!("the {who} are {} times their normal size", plain(kind.size)),
+        "share" if kind.share == 0.0 => format!("the {who} come only when called"),
+        "metal" if body.metal() => format!("the {who} are metal now"),
+        "metal" => format!("the {who} have their skin back"),
+        "glow" if body.get(BodyField::Glow) > 0.0 => format!("the {who} glow now"),
+        "glow" => format!("the {who} glow no more"),
+        "hover" if body.get(BodyField::Hover) > 0.0 => format!(
+            "the {who} fly {} m up now",
+            plain(body.get(BodyField::Hover))
+        ),
+        "hover" => format!("the {who} walk on the ground now"),
+        "upright" if body.get(BodyField::Upright) >= 0.75 => format!("the {who} stand upright now"),
+        "upright" if body.get(BodyField::Upright) == 0.0 => {
+            format!("the {who} walk on all legs now")
+        }
+        "wings" if body.get(BodyField::Wings) > 0.0 => format!(
+            "the {who} have wings {} m wide now",
+            plain(body.get(BodyField::Wings))
+        ),
+        "wings" => format!("the {who} have no wings now"),
+        "tail_length" => length(BodyField::TailLength, "tails"),
+        "neck_length" => length(BodyField::NeckLength, "necks"),
+        "ears" => length(BodyField::Ears, "ears"),
+        "snout" => length(BodyField::Snout, "snouts"),
+        _ => return None,
+    })
+}
+
+/// What the second colour of a body paints, in words: of its legs, snouts, horns and wings those it has
+/// ("legs", "legs and horns").
+fn second_parts(body: &Body) -> String {
+    let parts = [
+        (BodyField::Legs, "legs"),
+        (BodyField::Snout, "snouts"),
+        (BodyField::Horns, "horns"),
+        (BodyField::Wings, "wings"),
+    ];
+    let has: Vec<&str> = parts
+        .iter()
+        .filter(|p| body.get(p.0) > 0.0)
+        .map(|p| p.1)
+        .collect();
+    match has.as_slice() {
+        [] => "legs".into(),
+        [one] => (*one).into(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// Sets one of a kind's colours (`KIND_COLORS` by index) from a patch value.
+fn kind_color(kind: &mut Kind, which: usize, who: &str, value: &Value, report: &mut Report) {
+    let parts = second_parts(&kind.body);
+    let slot = match which {
+        0 => &mut kind.body.color,
+        1 => &mut kind.body.second,
+        _ => &mut kind.body.eyes,
+    };
+    let Some(color) = agent_color(value) else {
+        report.skipped.push(format!(
+            "{}: {} is not a colour",
+            KIND_COLORS[which],
+            brief(value)
+        ));
+        return;
+    };
+    if color.map(|c| c.1) == *slot {
+        report.same += 1;
+        return;
+    }
+    *slot = color.map(|c| c.1);
+    let named = color.map(|c| c.0);
+    report.changed.push(match (which, named) {
+        (0, Some("that colour")) => format!("the {who} have that colour"),
+        (0, Some(name)) => format!("the {who} are {name}"),
+        (0, None) => format!("the {who} have their natural colours"),
+        (1, Some("that colour")) => format!("the {parts} of the {who} have that colour"),
+        (1, Some(name)) => format!("the {parts} of the {who} are {name}"),
+        (1, None) => format!("the {parts} of the {who} are dark again"),
+        (_, Some("that colour")) => format!("the eyes of the {who} glow in that colour"),
+        (_, Some(name)) => format!("the eyes of the {who} glow {name}"),
+        (_, None) => format!("the eyes of the {who} glow red again"),
+    });
+}
+
+/// Patches the kinds with a list of items, each a kind by its `name`: a new name adds a kind (its body the
+/// preset `base` names, else the one its name names, else a dog's), a known one changes the fields the item
+/// has (a new `base` gives it that preset's body), `"remove": true` removes it, `"reset": true` makes it
+/// as its preset is designed again (before the item's other fields). With `replace` the list becomes
+/// exactly the items (a kind that was there keeps what its item does not name). Removing the last kind
+/// brings the designed dog back.
+fn kinds_patch(t: &mut Tuning, items: &[Value], replace: bool, report: &mut Report) {
+    let old: Vec<Kind> = t.kinds().to_vec();
+    let mut list: Vec<Kind> = if replace { Vec::new() } else { old.clone() };
+    // What happened inside the kinds that were there before.
+    let mut inner = Report::default();
+    for item in items {
+        let Some(map) = item.as_object() else {
+            report
+                .skipped
+                .push(format!("creatures: {} is not a kind", brief(item)));
+            continue;
+        };
+        let name = map
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(creatures::clean_name);
+        let Some(name) = name else {
+            report
+                .skipped
+                .push(format!("creatures: the kind {} has no name", brief(item)));
+            continue;
+        };
+        let at = creatures::named(&list, &name);
+        if map
+            .get("remove")
+            .and_then(agent_number)
+            .is_some_and(|n| n > 0.5)
+        {
+            match at {
+                Some(i) => {
+                    list.remove(i);
+                }
+                None => report.same += 1,
+            }
+            continue;
+        }
+        let base = match map.get("base") {
+            None => None,
+            Some(b) => {
+                let base = b.as_str().and_then(creatures::base_of);
+                if base.is_none() {
+                    report
+                        .skipped
+                        .push(format!("base: {} is not a creature I know", brief(b)));
+                }
+                base
+            }
+        };
+        let was = at
+            .map(|i| list[i].clone())
+            .or_else(|| creatures::named(&old, &name).map(|i| old[i].clone()));
+        let known = was.is_some();
+        let mut kind = match was {
+            Some(kind) => kind,
+            None if list.len() >= creatures::MAX_KINDS => {
+                report.skipped.push(format!(
+                    "no room for {name}: at most {} kinds",
+                    creatures::MAX_KINDS
+                ));
+                continue;
+            }
+            None => {
+                let base = base.or_else(|| creatures::base_of(&name));
+                Kind::named(&name, base.unwrap_or_default())
+            }
+        };
+        // What a new kind is made of is not told field by field.
+        let mut fields = Report::default();
+        if map
+            .get("reset")
+            .and_then(agent_number)
+            .is_some_and(|n| n > 0.5)
+        {
+            let designed = Kind::named(&kind.name, kind.body.base);
+            if kind != designed {
+                fields
+                    .changed
+                    .push(format!("the {} are as designed again", kind.plural()));
+                kind = designed;
+            } else {
+                fields.same += 1;
+            }
+        }
+        if let Some(base) = base.filter(|b| *b != kind.body.base) {
+            let before = kind.body;
+            kind.body = Body::preset(base);
+            (kind.body.color, kind.body.second, kind.body.eyes) =
+                (before.color, before.second, before.eyes);
+            fields.changed.push(format!(
+                "the {} have the body of a {}",
+                kind.plural(),
+                base.name()
+            ));
+        }
+        kind_patch(&mut kind, map, &mut fields);
+        if known {
+            inner.changed.append(&mut fields.changed);
+            inner.same += fields.same;
+        }
+        inner.skipped.append(&mut fields.skipped);
+        match at {
+            Some(i) => list[i] = kind,
+            None => list.push(kind),
+        }
+    }
+    t.set_kinds(list);
+    let new = t.kinds();
+    if new == old.as_slice() {
+        report.same += 1 + inner.same;
+    } else if replace {
+        report
+            .changed
+            .push(format!("the creatures are {}", t.kinds_text()));
+    } else {
+        for kind in &old {
+            if new.iter().all(|k| k.name != kind.name) {
+                report
+                    .changed
+                    .push(format!("the {} are gone", kind.plural()));
+            }
+        }
+        // The kinds that were there and stay, in words ("dogs and bears").
+        let mut stay = t.clone();
+        stay.set_kinds(
+            old.iter()
+                .filter(|k| new.iter().any(|n| n.name == k.name))
+                .cloned()
+                .collect(),
+        );
+        let stayed = old.iter().any(|k| new.iter().any(|n| n.name == k.name));
+        for kind in new {
+            if old.iter().all(|k| k.name != kind.name) {
+                let many = kind.plural();
+                report.changed.push(if !stayed {
+                    format!("the creatures are {many}")
+                } else if kind.share == 0.0 {
+                    format!("new kind: {many}, they come only when called")
+                } else {
+                    format!("{many} join the {}", stay.kinds_text())
+                });
+            }
+        }
+        report.changed.append(&mut inner.changed);
+        report.same += inner.same;
+    }
+    report.skipped.append(&mut inner.skipped);
+}
+
+/// Chooses the kind the pets are by a name as spoken; "natural" and the like: the first kind again.
+fn pet_patch(t: &mut Tuning, v: &Value, report: &mut Report) {
+    let Some(name) = v.as_str() else {
+        report
+            .skipped
+            .push(format!("pet_kind: {} is not a name", brief(v)));
+        return;
+    };
+    let kind = if agent_color(v) == Some(None) {
+        Some(0)
+    } else {
+        t.find_kind(name)
+    };
+    let Some(kind) = kind else {
+        report.skipped.push(format!(
+            "pet_kind: no kind of creature is called {}",
+            name.trim()
+        ));
+        return;
+    };
+    let before = t.pet_kind().name.clone();
+    let name = t.kinds()[kind].name.clone();
+    if name == before {
+        report.same += 1;
+        return;
+    }
+    t.set_pet_kind(Some(name));
+    report
+        .changed
+        .push(format!("your pets are {}", t.pet_kind().plural()));
+}
+
+/// Words that make a wish one about the creatures (besides the kinds' and the presets' names).
+const CREATURE_WORDS: [&str; 44] = [
+    "creature",
+    "creatures",
+    "monster",
+    "monsters",
+    "animal",
+    "animals",
+    "beast",
+    "beasts",
+    "pet",
+    "pets",
+    "kind",
+    "kinds",
+    "them",
+    "they",
+    "their",
+    "leg",
+    "legs",
+    "head",
+    "heads",
+    "neck",
+    "necks",
+    "wing",
+    "wings",
+    "horn",
+    "horns",
+    "tail",
+    "tails",
+    "eye",
+    "eyes",
+    "spike",
+    "spikes",
+    "arm",
+    "arms",
+    "body",
+    "bodies",
+    "giant",
+    "tiny",
+    "nano",
+    "colossal",
+    "huge",
+    "spawn",
+    "fly",
+    "flying",
+    "glowing",
+];
+
+/// `creatures`: the kinds of creatures (`Tuning::kinds`). The document writes
+/// `{"replace": true, "kinds": [...]}`: the list is exactly these kinds, each with its `name`, its `base`
+/// preset and what differs from that preset's design. A patch may be that (without `replace`: only the
+/// kinds it names change), a plain list of kinds, or one kind; `pet_kind` may ride along.
+struct Creatures;
+
+impl Section for Creatures {
+    fn key(&self) -> &'static str {
+        "creatures"
+    }
+
+    fn to_json(&self, p: &Parts, full: bool) -> Value {
+        if !full && p.tuning.designed_kinds() {
+            return Value::Null;
+        }
+        let kinds: Vec<Value> = p
+            .tuning
+            .kinds()
+            .iter()
+            .map(|k| kind_json(k, full))
+            .collect();
+        serde_json::json!({ "replace": true, "kinds": kinds })
+    }
+
+    fn patch(&self, p: &mut Parts, v: &Value, report: &mut Report) {
+        let t = &mut *p.tuning;
+        match v {
+            Value::Array(items) => kinds_patch(t, items, false, report),
+            Value::Object(map) if map.contains_key("name") => {
+                kinds_patch(t, std::slice::from_ref(v), false, report);
+            }
+            Value::Object(map) => {
+                let replace = map
+                    .get("replace")
+                    .and_then(agent_number)
+                    .is_some_and(|n| n > 0.5);
+                match map.get("kinds").or_else(|| map.get("list")) {
+                    Some(Value::Array(items)) => kinds_patch(t, items, replace, report),
+                    Some(other) => report.skipped.push(format!(
+                        "creatures: {} is not a list of kinds",
+                        brief(other)
+                    )),
+                    None if replace => kinds_patch(t, &[], true, report),
+                    None => {}
+                }
+                if let Some(pets) = map.get("pet_kind") {
+                    pet_patch(t, pets, report);
+                }
+                for key in map.keys() {
+                    if !["replace", "kinds", "list", "pet_kind"].contains(&key.as_str()) {
+                        report
+                            .skipped
+                            .push(format!("unknown creatures field {key}"));
+                    }
+                }
+                if map.is_empty() {
+                    report
+                        .skipped
+                        .push("creatures: {} is not a list of kinds".into());
+                }
+            }
+            _ => report
+                .skipped
+                .push(format!("creatures: {} is not a list of kinds", brief(v))),
+        }
+    }
+
     fn reset(&self, p: &mut Parts) {
-        p.tuning.species = Species::Dog;
-        p.tuning.color = None;
-        p.tuning.eyes = None;
+        p.tuning.set_kinds(Vec::new());
+    }
+
+    /// The kinds as they are, the old names for all creatures at once, and, when the wish is about
+    /// creatures, how to change kinds: every field of a kind once, with its meaning and range.
+    fn schema(&self, p: &Parts, line: &str) -> String {
+        let t = &p.tuning;
+        let kinds: Vec<Value> = t.kinds().iter().map(|k| kind_json(k, false)).collect();
+        let main = t.main_kind();
+        let mut text = format!(
+            "Creature kinds now: {}\n\
+             species = {}: turns all creatures into one kind of this preset\n\
+             creature_color = {}: body colour of every kind; a colour ({}), \"#rrggbb\" or \"natural\"\n\
+             eye_color = {}: eye colour of the hostile creatures of every kind; a colour or \"natural\" (red)\n",
+            Value::Array(kinds),
+            main.body.base.name(),
+            color_text(main.body.color),
+            color_names(),
+            color_text(main.body.eyes),
+        );
+        let lower = line.to_lowercase();
+        let about = lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| CREATURE_WORDS.contains(&w) || Species::from_word(w).is_some())
+            || t.kinds().iter().any(|k| lower.contains(&k.name));
+        if !about {
+            return text;
+        }
+        let presets: Vec<&str> = Species::ALL.iter().map(|s| s.name()).collect();
+        text.push_str(&format!(
+            "Several kinds live at once. \"creatures\" is a list of kinds, each changed by its \"name\": a \
+             new name adds a kind (\"base\": its preset body, one of {}), a known name changes only the \
+             fields given, {{\"name\": \"x\", \"remove\": true}} removes it, \"reset\": true makes it as \
+             designed. Fields of a kind (name: meaning; range):\n",
+            presets.join(", ")
+        ));
+        let defs = KindField::ALL
+            .iter()
+            .map(|f| f.def())
+            .chain(BodyField::ALL.iter().map(|f| f.def()));
+        for d in defs {
+            let range = match d.form {
+                Form::Switch => "true or false".to_string(),
+                Form::Factor => format!("factor {}-{}", d.lo, d.hi),
+                _ => format!("{}-{}", d.lo, d.hi),
+            };
+            text.push_str(&format!("{}: {}; {range}\n", d.id, d.meaning));
+        }
+        text.push_str(
+            "color, second_color (legs, snout, horns, wings), eye_color: a colour, \"#rrggbb\" or \
+             \"natural\"\n\
+             Examples. A new kind next to the others: {\"creatures\": [{\"name\": \"shredder\", \"base\": \
+             \"spider\", \"size\": 2, \"color\": \"purple\", \"heads\": 2, \"wings\": 3, \"speed\": 2}]}. A \
+             body changed: {\"creatures\": [{\"name\": \"dog\", \"legs\": 6, \"tail_length\": 0}]}. A kind \
+             gone: {\"creatures\": [{\"name\": \"spider\", \"remove\": true}]}. Only one kind left: \
+             {\"creatures\": {\"replace\": true, \"kinds\": [{\"name\": \"bear\"}]}}. Pets of a kind: \
+             {\"creatures\": [{\"name\": \"dragon\", \"share\": 0}], \"pet_kind\": \"dragon\", \"set\": \
+             {\"pets\": 1}}.\n",
+        );
+        text
+    }
+}
+
+/// `pet_kind`: the name of the kind the pets are (as designed the first kind).
+struct PetKind;
+
+impl Section for PetKind {
+    fn key(&self) -> &'static str {
+        "pet_kind"
+    }
+
+    fn to_json(&self, p: &Parts, full: bool) -> Value {
+        match p.tuning.pet_choice() {
+            Some(name) => name.into(),
+            None if full => p.tuning.pet_kind().name.clone().into(),
+            None => Value::Null,
+        }
+    }
+
+    fn patch(&self, p: &mut Parts, v: &Value, report: &mut Report) {
+        pet_patch(p.tuning, v, report);
+    }
+
+    fn reset(&self, p: &mut Parts) {
+        p.tuning.set_pet_kind(None);
     }
 
     fn schema(&self, p: &Parts, _line: &str) -> String {
-        let species: Vec<&str> = Species::ALL.iter().map(|s| s.name()).collect();
         format!(
-            "species = {}: what the creatures are; one of {}\n\
-             creature_color = {}: fur colour; a colour ({}), \"#rrggbb\" or \"natural\"\n\
-             eye_color = {}: eye colour of hostile creatures; a colour or \"natural\" (red)\n",
-            p.tuning.species.name(),
-            species.join(", "),
-            color_text(p.tuning.color.map(|c| c.1)),
-            color_names(),
-            color_text(p.tuning.eyes.map(|c| c.1)),
+            "pet_kind = \"{}\": the kind of creature the pets are; the name of a kind\n",
+            p.tuning.pet_kind().name
         )
     }
 }
@@ -1211,17 +1852,57 @@ mod tests {
         let fine = sample();
         a.look.color = Some(Color::srgb_u8(18, 52, 86));
         a.look.haunted = false;
-        a.tuning.species = Species::Spider;
-        a.tuning.color = agent_color(&json!("pink")).unwrap();
-        a.tuning.eyes = agent_color(&json!("#00ff80")).unwrap();
+        // Three kinds: a painted preset, a freely named one with its own body and strength, a plain one.
+        let mut spider = Kind::preset(Species::Spider);
+        spider.body.color = agent_color(&json!("pink")).unwrap().map(|c| c.1);
+        spider.body.eyes = agent_color(&json!("#00ff80")).unwrap().map(|c| c.1);
+        let mut hydra = Kind::named("hydra", Species::Dragon);
+        for (n, f) in BodyField::ALL.iter().enumerate() {
+            let d = f.def();
+            hydra
+                .body
+                .set(*f, d.lo + (d.hi - d.lo) * (0.21 + 0.023 * n as f32));
+        }
+        for (n, f) in KindField::ALL.iter().enumerate() {
+            let d = f.def();
+            hydra.set(*f, d.lo + (d.hi - d.lo) * (0.17 + 0.031 * n as f32));
+            assert_ne!(hydra.get(*f), d.default, "{}", d.id);
+        }
+        hydra.body.second = Some(Color::srgb_u8(1, 2, 3));
+        a.tuning
+            .set_kinds(vec![spider, hydra, Kind::preset(Species::Ghost)]);
+        a.tuning.set_pet_kind(Some("hydra".into()));
         for full in [false, true] {
             // Through text, as a saved file goes.
             let doc: Value = serde_json::from_str(&document(&a.parts(), full).to_string()).unwrap();
             assert_eq!(doc.pointer("/trees/color"), Some(&json!("#123456")));
+            assert_eq!(doc.pointer("/creatures/replace"), Some(&json!(true)));
+            if !full {
+                assert_eq!(
+                    doc.pointer("/creatures/kinds/0"),
+                    Some(&json!({"name": "spider", "base": "spider", "color": "pink",
+                        "eye_color": "#00ff80"}))
+                );
+            }
             assert_eq!(
-                doc.pointer("/creatures_look/species"),
-                Some(&json!("spider"))
+                doc.pointer("/creatures/kinds/1/base"),
+                Some(&json!("dragon"))
             );
+            assert_eq!(
+                doc.pointer("/creatures/kinds/1/second_color"),
+                Some(&json!("#010203"))
+            );
+            assert_eq!(
+                doc.pointer("/creatures/kinds/2")
+                    .map(|k| k.as_object().unwrap().len()),
+                Some(if full {
+                    2 + KindField::COUNT + BodyField::COUNT + KIND_COLORS.len()
+                } else {
+                    2
+                })
+            );
+            assert_eq!(doc.pointer("/pet_kind"), Some(&json!("hydra")));
+            assert!(doc.get("creatures_look").is_none());
             assert_eq!(doc.pointer("/settings/god_mode"), Some(&json!(true)));
             assert_eq!(doc.pointer("/settings/pets"), Some(&json!(3)));
             assert_eq!(
@@ -1294,9 +1975,11 @@ mod tests {
         );
         assert_eq!(params::get(params::by_id("optic_lens").unwrap()), 0.48);
         assert!(d.look.color.is_none() && d.look.haunted);
-        assert_eq!(d.tuning.species, Species::Dog);
-        assert!(d.tuning.color.is_none());
-        assert!(matches!(d.tuning.eyes, Some(("blue", _))));
+        let blue = agent_color(&json!("blue")).unwrap().map(|c| c.1);
+        let dog = d.tuning.main_kind();
+        assert_eq!(d.tuning.kinds().len(), 1);
+        assert_eq!((dog.body.base, dog.body.color), (Species::Dog, None));
+        assert_eq!(dog.body.eyes, blue);
         for bad in [
             "unknown setting bogus",
             "tame_share",
@@ -1344,6 +2027,17 @@ mod tests {
             json!({"params": [1]}),
             json!({"trees": "red"}),
             json!({"creatures_look": null}),
+            json!({"creatures": 5}),
+            json!({"creatures": "spiders"}),
+            json!({"creatures": {}}),
+            json!({"creatures": [3]}),
+            json!({"creatures": [{"legs": 3}]}),
+            json!({"creatures": [{"name": "!?", "legs": 3}]}),
+            json!({"creatures": {"kinds": {"name": "cat"}}}),
+            json!({"creatures": [{"name": "dog", "legs": "many", "tentacles": 4}]}),
+            json!({"creatures": [{"name": "dog", "base": "unicorn", "color": 7}]}),
+            json!({"pet_kind": 4}),
+            json!({"pet_kind": "unicorn"}),
             json!({"settings": {"gravity": null}}),
             json!({"settings": {"gravity": {"a": 1}}}),
             json!({"params": {"health_bar_w": "1e999"}}),
@@ -1398,6 +2092,269 @@ mod tests {
             report.confirm(),
             "I could not change that: unknown setting oops."
         );
+    }
+
+    /// The kinds of creatures are a list patched by name: a new name adds a kind, a known one changes only
+    /// what the item names, `remove` removes it, the last kind gone brings the designed dog back.
+    #[test]
+    fn creature_kinds_by_name() {
+        let mut d = Design::default();
+        let names = |d: &Design| -> Vec<String> {
+            d.tuning.kinds().iter().map(|k| k.name.clone()).collect()
+        };
+        // New kinds join the dog: one by its name's preset, one by its base.
+        let report = apply(
+            &json!({"creatures": [
+                {"name": "Giant Spiders", "size": 4, "legs": 12, "color": "purple"},
+                {"name": "shredder", "base": "robots", "heads": 3, "bite": 2.5, "share": 0.5}
+            ]}),
+            &mut d.parts(),
+        );
+        assert_eq!(names(&d), ["dog", "giant spiders", "shredder"]);
+        assert_eq!(
+            report.changed,
+            ["giant spiders join the dogs", "shredders join the dogs"]
+        );
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        let spider = &d.tuning.kinds()[1];
+        assert_eq!(spider.body.base, Species::Spider);
+        assert_eq!((spider.size, spider.body.get(BodyField::Legs)), (4.0, 12.0));
+        assert!(spider.body.color.is_some());
+        let shredder = &d.tuning.kinds()[2];
+        assert_eq!(shredder.body.base, Species::Robot);
+        assert_eq!(
+            (
+                shredder.body.get(BodyField::Heads),
+                shredder.bite,
+                shredder.share
+            ),
+            (3.0, 2.5, 0.5)
+        );
+        assert_eq!(d.tuning.kinds_text(), "dogs, giant spiders and shredders");
+
+        // A known kind keeps what the item does not name; numbers stay in their ranges; the plural, a
+        // nested body and other names of a field are read.
+        let report = apply(
+            &json!({"creatures": [{"name": "shredders", "size": 99, "wingspan": 2,
+                "body": {"neck": 1.5, "eyes": 6}, "eyes": "green"}]}),
+            &mut d.parts(),
+        );
+        let shredder = &d.tuning.kinds()[2];
+        assert_eq!(shredder.size, creatures::SIZE.1);
+        assert_eq!(
+            (
+                shredder.body.get(BodyField::Heads),
+                shredder.bite,
+                shredder.share
+            ),
+            (3.0, 2.5, 0.5)
+        );
+        assert_eq!(shredder.body.get(BodyField::Wings), 2.0);
+        assert_eq!(shredder.body.get(BodyField::NeckLength), 1.5);
+        assert_eq!(shredder.body.get(BodyField::EyePairs), 3.0);
+        assert!(shredder.body.eyes.is_some());
+        assert_eq!(report.changed.len(), 5, "{:?}", report.changed);
+        assert!(
+            report
+                .changed
+                .iter()
+                .any(|c| c.starts_with("the shredders are 30 times their normal size (the highest")),
+            "{:?}",
+            report.changed
+        );
+        assert!(
+            report
+                .changed
+                .contains(&"the eyes of the shredders glow green".to_string())
+        );
+        // One kind without the list; the same again changes nothing.
+        let one = json!({"creatures": {"name": "dog", "legs": 6, "glow": 1}});
+        let report = apply(&one, &mut d.parts());
+        assert_eq!(report.changed.len(), 2, "{:?}", report.changed);
+        assert_eq!(d.tuning.kinds()[0].body.get(BodyField::Legs), 6.0);
+        let again = apply(&one, &mut d.parts());
+        assert!(again.changed.is_empty() && again.skipped.is_empty() && again.same > 0);
+        // A new base gives a kind that preset's body; its colours and strength stay.
+        let report = apply(
+            &json!({"creatures": [{"name": "giant spiders", "base": "crab"}]}),
+            &mut d.parts(),
+        );
+        assert_eq!(
+            report.changed,
+            ["the giant spiders have the body of a crab"]
+        );
+        let crab = &d.tuning.kinds()[1];
+        assert_eq!(crab.body.base, Species::Crab);
+        assert_eq!(
+            crab.body.get(BodyField::Legs),
+            Body::preset(Species::Crab).get(BodyField::Legs)
+        );
+        assert!(crab.body.color.is_some() && crab.size == 4.0);
+        // The second colour is told of the parts it paints.
+        let report = apply(
+            &json!({"creatures": [{"name": "dog", "horns": 2, "second_color": "red"}]}),
+            &mut d.parts(),
+        );
+        assert_eq!(
+            report.changed,
+            [
+                "the dogs have two horns now",
+                "the legs, snouts and horns of the dogs are red"
+            ]
+        );
+        // `reset` makes a kind as designed again, under its name; what the item names besides comes on top.
+        let report = apply(
+            &json!({"creatures": [{"name": "dog", "reset": true},
+                {"name": "giant spiders", "reset": true, "size": 2}]}),
+            &mut d.parts(),
+        );
+        assert_eq!(
+            report.changed,
+            [
+                "the dogs are as designed again",
+                "the giant spiders are as designed again",
+                "the giant spiders are 2 times their normal size"
+            ]
+        );
+        assert_eq!(d.tuning.kinds()[0], Kind::preset(Species::Dog));
+        let spiders = &d.tuning.kinds()[1];
+        assert_eq!(spiders.body, Body::preset(Species::Crab));
+        assert_eq!((spiders.size, spiders.speed), (2.0, 1.0));
+        let report = apply(
+            &json!({"creatures": [{"name": "giant spiders", "size": 4, "color": "purple"}]}),
+            &mut d.parts(),
+        );
+        assert!(report.skipped.is_empty());
+        apply(&one, &mut d.parts());
+
+        // Pets of a kind, by its name as spoken; a kind that is removed takes the choice with it.
+        let report = apply(&json!({"pet_kind": "the Shredders"}), &mut d.parts());
+        assert_eq!(report.changed, ["your pets are shredders"]);
+        assert_eq!(d.tuning.pet_kind().name, "shredder");
+        assert_eq!(document(&d.parts(), false)["pet_kind"], json!("shredder"));
+        let report = apply(
+            &json!({"creatures": [{"name": "shredder", "remove": true},
+                {"name": "unicorn", "remove": true}]}),
+            &mut d.parts(),
+        );
+        assert_eq!(report.changed, ["the shredders are gone"]);
+        assert_eq!(names(&d), ["dog", "giant spiders"]);
+        assert_eq!(d.tuning.pet_kind().name, "dog");
+        assert!(document(&d.parts(), false).get("pet_kind").is_none());
+        // The object form: `replace` makes the list exactly the items (a kind that stays keeps what its
+        // item does not name), `pet_kind` may ride along.
+        let report = apply(
+            &json!({"creatures": {"replace": true, "pet_kind": "ghost", "kinds": [
+                {"name": "giant spiders"}, {"name": "ghost"}]}}),
+            &mut d.parts(),
+        );
+        assert_eq!(
+            report.changed,
+            [
+                "the creatures are giant spiders and ghosts",
+                "your pets are ghosts"
+            ]
+        );
+        assert_eq!(d.tuning.kinds()[0].size, 4.0);
+        assert_eq!(d.tuning.kinds()[1].body.base, Species::Ghost);
+        // Removing the last kind brings the designed dog back; so does an empty list that replaces.
+        let report = apply(
+            &json!({"creatures": [{"name": "ghost", "remove": true},
+                {"name": "giant spiders", "remove": true}]}),
+            &mut d.parts(),
+        );
+        assert_eq!(d.tuning, Tuning::default());
+        assert_eq!(
+            report.changed,
+            [
+                "the giant spiders are gone",
+                "the ghosts are gone",
+                "the creatures are dogs"
+            ]
+        );
+        apply(&json!({"creatures": [{"name": "cat"}]}), &mut d.parts());
+        apply(
+            &json!({"creatures": {"replace": true, "kinds": []}}),
+            &mut d.parts(),
+        );
+        assert_eq!(d.tuning, Tuning::default());
+        // No more kinds than there is room for.
+        let many: Vec<Value> = (0..20)
+            .map(|n| json!({"name": format!("kind {n}")}))
+            .collect();
+        let report = apply(&json!({ "creatures": many }), &mut d.parts());
+        assert_eq!(d.tuning.kinds().len(), creatures::MAX_KINDS);
+        assert_eq!(report.skipped.len(), 21 - creatures::MAX_KINDS);
+        // Back to the design (not the whole game: the parameters are shared by all tests).
+        Creatures.reset(&mut d.parts());
+        PetKind.reset(&mut d.parts());
+        assert_eq!(d.tuning, Tuning::default());
+    }
+
+    /// A document from before the kinds (`creatures_look`: one species and its colours) still loads, and
+    /// is written as kinds from then on.
+    #[test]
+    fn old_creature_documents_load() {
+        let mut d = Design::default();
+        let report = apply(
+            &json!({"version": 1, "creatures_look": {"species": "spider", "creature_color": "pink",
+                "eye_color": "green"}}),
+            &mut d.parts(),
+        );
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        let mut changed = report.changed.clone();
+        changed.sort();
+        assert_eq!(
+            changed,
+            [
+                "the creatures are pink",
+                "the creatures are spiders",
+                "their eyes glow green"
+            ]
+        );
+        // (Only these parts of the document: the parameters are shared by all tests.)
+        let doc = document(&d.parts(), false);
+        assert_eq!(
+            doc["creatures"],
+            json!({"replace": true, "kinds": [
+                {"name": "spider", "base": "spider", "color": "pink", "eye_color": "green"}]})
+        );
+        assert!(doc.get("creatures_look").is_none() && doc.get("pet_kind").is_none());
+        // The colours paint every kind there is.
+        apply(
+            &json!({"creatures": [{"name": "bear"}], "creatures_look": {"creature_color": "natural"}}),
+            &mut d.parts(),
+        );
+        apply(
+            &json!({"creatures_look": {"eye_color": "blue"}}),
+            &mut d.parts(),
+        );
+        let kinds = d.tuning.kinds();
+        assert_eq!(kinds.len(), 2);
+        assert!(kinds.iter().all(|k| k.body.color.is_none()));
+        assert!(kinds.iter().all(|k| k.body.eyes == kinds[0].body.eyes));
+        assert_eq!(color_text(kinds[1].body.eyes), "blue");
+        // The agent's text names the kinds, how to change them, and the old names for all at once.
+        let text = schema(&d.parts(), "give the spiders wings");
+        for part in [
+            "\"name\":\"spider\"",
+            "species = spider",
+            "creature_color = natural",
+            "eye_color = blue",
+            "pet_kind = \"spider\"",
+            "\"remove\": true",
+            "legs: ",
+            "hover: ",
+            "pack_size: ",
+            "giraffe",
+        ] {
+            assert!(text.contains(part), "{part} is not in {text}");
+        }
+        // A wish about something else gets the short form.
+        let long = Creatures.schema(&d.parts(), "give the spiders wings");
+        let short = Creatures.schema(&d.parts(), "make it night");
+        assert!(short.contains("species = spider") && !short.contains("hover: "));
+        assert!(short.len() + 1500 < long.len());
     }
 
     /// Games are saved, loaded, listed and deleted in a folder; the watch's title follows; the last game

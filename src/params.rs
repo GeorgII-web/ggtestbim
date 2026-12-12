@@ -2752,8 +2752,12 @@ pub(crate) fn get(i: usize) -> f32 {
     f32::from_bits(VALUES[i].load(Ordering::Relaxed))
 }
 
-/// Sets parameter `i`, kept in its range (whole when it counts something); the value set.
+/// Sets parameter `i`, kept in its range (whole when it counts something); the value set. A value that is
+/// not a number changes nothing.
 pub(crate) fn set(i: usize, v: f32) -> f32 {
+    if v.is_nan() {
+        return get(i);
+    }
     let d = &DEFS[i];
     let mut v = v.clamp(d.lo, d.hi);
     if d.whole {
@@ -2911,6 +2915,9 @@ mod tests {
         }
         let i = 0;
         assert_eq!(set(i, 1e9), DEFS[i].hi);
+        // Not a number: nothing changes.
+        assert_eq!(set(i, f32::NAN), DEFS[i].hi);
+        assert_eq!(get(i), DEFS[i].hi);
         reset();
         assert_eq!(get(i), DEFS[i].default);
     }

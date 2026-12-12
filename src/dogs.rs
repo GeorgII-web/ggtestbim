@@ -52,6 +52,12 @@
 //! Every dog is different (`Traits`): fur color, size and strength (bite damage), health, speed, smartness
 //! (how soon it notices it is stuck, how far and hard it searches a path, how often a stranger's guidance
 //! makes it search anew).
+//! The dogs need not be dogs: a creature is of a kind (`Tuning::kinds`, `creatures::Kind`: a body of any
+//! form, a size from nano to colossal, its own speed, bite, health, sight, smartness, pack size and voice).
+//! Several kinds live at once, a pack is one kind (`spawn_dogs`), pets are the pets' kind; `dress_dogs`
+//! builds each creature from its kind and reads what kind and size make of it (`Form`). Size scales the
+//! bite reach, how high a hanging player is bitten, the paw stride and volume and the pitch of the voice;
+//! movement and the path search stay those of a dog.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
@@ -59,7 +65,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use bevy::prelude::*;
 
 use crate::artifacts::Found;
-use crate::creatures::{Leg, Species, build};
+use crate::creatures::{self, Body, BodyField, DOG_REACH, DOG_TALL, Leg, Paints, Tail, Wing};
 use crate::daylight::{DayTime, smooth, sun_height};
 use crate::director::{Director, Style};
 use crate::flashlight::Exposure;
@@ -77,10 +83,18 @@ impl Plugin for DogsPlugin {
         app.insert_resource(DogRng(Rng(0xD065)))
             .insert_resource(Trail::default())
             .insert_resource(DogIntel::default())
+            .insert_resource(Orders::default())
             .add_systems(Startup, setup_dogs)
             .add_systems(
                 Update,
-                (record_trail, spawn_dogs, dress_dogs, run_dogs, dog_death)
+                (
+                    record_trail,
+                    spawn_dogs,
+                    dress_dogs,
+                    run_dogs,
+                    sway_dogs,
+                    dog_death,
+                )
                     .chain()
                     .after(crate::player::PlayerSet),
             );
@@ -840,14 +854,99 @@ fn choose(v: &PackView, current: Option<Strategy>) -> Strategy {
 #[derive(Component)]
 struct PackText;
 
+/// How far from the player the watch counts the hostile creatures by kind.
+const INTEL_NEAR: f32 = 60.0;
+
 /// What the dogs are up to, for the watch: per chasing pack its strategy, size and nearest dog's distance to
 /// the player; seconds since the player was last seen (shared sighting), if within `MEMORY`.
 #[derive(Resource, Default)]
 pub(crate) struct DogIntel {
     pub(crate) packs: Vec<(&'static str, u32, f32)>,
     pub(crate) seen_ago: Option<f32>,
+    /// The hostile creatures within `INTEL_NEAR` of the player, by the name of their kind.
+    pub(crate) near: Vec<(String, u32)>,
     /// How far the pets' patrol ring has turned (radians).
     patrol: f32,
+}
+
+/// What the watch orders of the creatures now (`watch::carry_out`); `spawn_dogs` carries the orders out, so
+/// creatures are made in one place only.
+#[derive(Resource)]
+pub(crate) struct Orders {
+    /// The orders not carried out yet.
+    list: Vec<Order>,
+    /// How many more creatures may live (`MOST_LIVING` less the living ones, as `spawn_dogs` counted them
+    /// last, less those ordered since).
+    room: u32,
+}
+
+impl Default for Orders {
+    fn default() -> Self {
+        Orders {
+            list: Vec::new(),
+            room: MOST_LIVING as u32,
+        }
+    }
+}
+
+/// One order for the creatures.
+enum Order {
+    /// This many creatures of the kind of this name appear in front of the player, as one pack.
+    Spawn(String, u32),
+    /// The living creatures drop dead: all, or those of this kind (pets stay).
+    Clear(Option<String>),
+}
+
+impl Orders {
+    /// Orders creatures of a kind in front of the player; how many of them will come: fewer than asked, or
+    /// none, when `MOST_LIVING` creatures live.
+    pub(crate) fn spawn(&mut self, kind: &str, count: u32) -> u32 {
+        let count = count.min(self.room);
+        self.room -= count;
+        if count > 0 {
+            self.list.push(Order::Spawn(kind.to_string(), count));
+        }
+        count
+    }
+
+    /// Orders the living creatures dead: all, or those of a kind.
+    pub(crate) fn clear(&mut self, kind: Option<&str>) {
+        self.list.push(Order::Clear(kind.map(str::to_string)));
+    }
+}
+
+/// The most creatures that live at once when the player calls more (`Orders::spawn`).
+pub(crate) const MOST_LIVING: usize = 100;
+/// How far in front of the player called creatures appear at least (their own span on top), and how far
+/// apart at least; small ones come nearer and closer together (`call_near`), or nobody would see them.
+const CALL_DIST: f32 = 6.0;
+const CALL_GAP: f32 = 1.6;
+/// How long a called creature stands where it appeared before it wanders off, seconds (one that hunts the
+/// player does not wait).
+const CALL_STAY: f32 = 2.5;
+/// The most room a called creature's body asks for on every side of its place, metres (a street is narrow).
+const CALL_ROOM: f32 = 4.0;
+
+/// The share of `CALL_DIST` and `CALL_GAP` for creatures of a scale: 1 from normal size on, down to 0.4 for
+/// the smallest.
+fn call_near(scale: f32) -> f32 {
+    scale.max(0.0).sqrt().clamp(0.4, 1.0)
+}
+
+/// Where the creatures of one call stand: the place of number `i` of `n` as (metres ahead of the player's
+/// feet, metres to the right), for a body's `span` and `reach` at its scale. Rows across the view, the first
+/// far enough that the nearest part of the body keeps `CALL_DIST` (a share of it for small ones), bodies a
+/// span apart.
+fn call_place(i: u32, n: u32, span: f32, scale: f32) -> (f32, f32) {
+    let near = call_near(scale);
+    let gap = (CALL_GAP * near).max(span * scale * 1.8);
+    let across = ((n as f32 * 1.5).sqrt().ceil() as u32).max(1);
+    let (row, col) = (i / across, i % across);
+    let in_row = across.min(n - row * across);
+    (
+        CALL_DIST * near + span * scale + row as f32 * gap,
+        (col as f32 - (in_row - 1) as f32 / 2.0) * gap,
+    )
 }
 
 /// What makes a dog different: bite damage factor (and size), speed factor, smartness 0..1, and how much
@@ -892,9 +991,66 @@ impl Traits {
     }
 }
 
+/// What a creature's kind and size make of it (`dress_dogs` reads them live): its factors on top of the
+/// settings (speed, bite, sight, smartness), how much farther than a designed dog it reaches to bite (m),
+/// how tall it is against one (the height it bites and looks from), how much longer and louder its steps
+/// are, the pitch of its voice, whether its steps are heard at all (legs on the ground), its hover height.
+#[derive(Clone, Copy)]
+struct Form {
+    speed: f32,
+    bite: f32,
+    sight: f32,
+    smart: f32,
+    reach: f32,
+    tall: f32,
+    stride: f32,
+    loud: f32,
+    pitch: f32,
+    paws: bool,
+    hover: f32,
+}
+
+impl Default for Form {
+    /// A designed dog of size 1.
+    fn default() -> Self {
+        Form {
+            speed: 1.0,
+            bite: 1.0,
+            sight: 1.0,
+            smart: 1.0,
+            reach: 0.0,
+            tall: 1.0,
+            stride: 1.0,
+            loud: 1.0,
+            pitch: 1.0,
+            paws: true,
+            hover: 0.0,
+        }
+    }
+}
+
+/// The scale a creature is drawn and measured in stays in here, whatever its own size, its kind's and the
+/// size setting multiply to.
+const SCALE: (f32, f32) = (0.03, 40.0);
+/// How bright a glowing body shines in its colour.
+const GLOW: f32 = 6.0;
+
+/// A creature of a kind (`Tuning::kinds`): a dog as designed.
 #[derive(Component)]
-struct Dog {
+pub(crate) struct Dog {
+    /// Its kind by name, and the roll that picks another kind when that one is removed (the same for a
+    /// whole pack, so it stays one kind).
+    kind: String,
+    kind_roll: f32,
+    /// What its kind and size make of it, and what its body measures at size 1.
+    form: Form,
+    extent: creatures::Extent,
     pack: u32,
+    /// Called by the player (`Orders::spawn`): stays through the quiet time after a spawn and with packs
+    /// switched off.
+    called: bool,
+    /// Seconds a called creature still stands where it appeared before it wanders off.
+    stay: f32,
     traits: Traits,
     mode: Mode,
     bite_in: f32,
@@ -964,6 +1120,11 @@ enum Role {
 }
 
 impl Dog {
+    /// The name of its kind.
+    pub(crate) fn kind(&self) -> &str {
+        &self.kind
+    }
+
     fn role(&self, tuning: &Tuning) -> Role {
         if self.pet {
             Role::Pet
@@ -975,14 +1136,13 @@ impl Dog {
     }
 }
 
-/// The look a creature is built in: species, fur and eye colour, role (eye colour), size and health factor.
+/// The look a creature is built in: its kind's body (form and colours), role (eye colour), the scale it is
+/// drawn in and the health factor.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Look {
-    species: Species,
-    color: Option<Color>,
-    eyes: Option<Color>,
+    body: Body,
     role: Role,
-    size: f32,
+    scale: f32,
     health: f32,
 }
 
@@ -1073,6 +1233,7 @@ fn spawn_dogs(
     camera: Single<(&Transform, &Player)>,
     dogs: Query<(Entity, &Transform, &Dog, Has<Killed>)>,
     mut rng: ResMut<DogRng>,
+    mut orders: ResMut<Orders>,
     mut timer: Local<f32>,
     mut next_pack: Local<u32>,
     mut pet_state: Local<(f32, usize)>,
@@ -1082,22 +1243,85 @@ fn spawn_dogs(
     let new_world = keys.just_pressed(KeyCode::KeyN);
     // Grace after a spawn, or dogs switched off by the player.
     let grace = player.since_spawn < GRACE() || player.dead || tuning.get(Knob::Dogs) <= 0.0;
-    // Spawn grace, new world or far away: gone (pets only at death or in a new world).
+    // Spawn grace, new world or far away: gone (pets only at death or in a new world; called ones stay
+    // through the grace).
+    let mut left: Vec<Entity> = Vec::new();
     for (e, tf, dog, _) in &dogs {
         let gone = if dog.pet {
             player.dead || new_world || !level.loaded(tf.translation)
         } else {
-            grace
+            (grace && !(dog.called && !player.dead))
                 || new_world
                 || tf.translation.distance(eye) > DESPAWN_DIST()
                 || !level.loaded(tf.translation)
         };
         if gone {
             commands.entity(e).despawn();
+            left.push(e);
         }
     }
-    // Pets: as many as the setting asks; a missing one joins next to the player (a killed one after a while).
     let rng = &mut rng.0;
+    // The watch's orders: creatures called in front of the player, the living ones dead.
+    let mut living = dogs.iter().filter(|d| !d.3 && !left.contains(&d.0)).count();
+    let orders = orders.bypass_change_detection();
+    for order in orders.list.drain(..) {
+        match order {
+            Order::Clear(kind) => {
+                for (e, _, dog, dead) in &dogs {
+                    let meant = kind.as_ref().is_none_or(|k| *k == dog.kind);
+                    if meant && !dog.pet && !dead && !left.contains(&e) {
+                        commands.entity(e).insert(Killed::default());
+                        left.push(e);
+                        living -= 1;
+                    }
+                }
+            }
+            Order::Spawn(name, count) => {
+                let Some(kind) = tuning.kinds().iter().find(|k| k.name == name) else {
+                    continue;
+                };
+                let n = count.min(MOST_LIVING.saturating_sub(living) as u32);
+                living += n as usize;
+                let pack = *next_pack;
+                *next_pack += 1;
+                let kind_roll = rng.unit();
+                let night = smooth(0.1, -0.15, sun_height(day.hour));
+                // In rows across the view, wide bodies farther away and farther apart.
+                let scale = (kind.size * tuning.get(Knob::Size)).clamp(SCALE.0, SCALE.1);
+                let extent = kind.body.extent();
+                let span = extent.span.max(extent.reach);
+                let room = (extent.half * scale).min(CALL_ROOM);
+                let ahead = flat_dir(Vec3::ZERO, camera.rotation * Vec3::NEG_Z);
+                let side = Vec3::new(-ahead.z, 0.0, ahead.x);
+                let feet = player.feet();
+                for i in 0..n {
+                    let (front, right) = call_place(i, n, span, scale);
+                    let want = feet + ahead * front + side * right;
+                    let at = called_spot(&level, feet, eye, want, room);
+                    // Half turned to the player, so the whole body shows.
+                    let to_player = flat_dir(at, feet);
+                    let heading = (-to_player.x).atan2(-to_player.z) + 1.0;
+                    spawn_dog(
+                        &mut commands,
+                        rng,
+                        NewDog {
+                            at,
+                            heading,
+                            pack,
+                            slot: (i, n),
+                            night,
+                            pet: false,
+                            kind: kind.name.clone(),
+                            kind_roll,
+                            called: true,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    orders.room = MOST_LIVING.saturating_sub(living) as u32;
+    // Pets: as many as the setting asks; a missing one joins next to the player (a killed one after a while).
     let want = tuning.get(Knob::Pets) as usize;
     let pets: Vec<Entity> = dogs
         .iter()
@@ -1127,6 +1351,9 @@ fn spawn_dogs(
                 slot: (pets.len() as u32, want as u32),
                 night: 0.0,
                 pet: true,
+                kind: tuning.pet_kind().name.clone(),
+                kind_roll: 0.0,
+                called: false,
             },
         );
     }
@@ -1153,9 +1380,23 @@ fn spawn_dogs(
         MAX_PACKS.0
     } as i32;
     let max_packs = ((max_packs.max(1) as f32 * tuning.get(Knob::Dogs)).round() as usize).max(1);
-    if packs.len() >= max_packs {
+    // Every kind that comes by itself may have a pack out there, so several kinds live at once.
+    let kinds = tuning.kinds();
+    let coming = kinds.iter().filter(|k| k.share > 0.0).count();
+    if packs.len() >= max_packs.max(coming.min(MAX_PACKS.1)) {
         return;
     }
+    // The pack's kind: by share, first one that has no pack yet. No kind with a share: nothing comes.
+    let living: Vec<&str> = dogs
+        .iter()
+        .filter(|d| !d.2.pet && !d.3)
+        .map(|d| d.2.kind.as_str())
+        .collect();
+    let Some(kind) = creatures::pick(kinds, &living, rng.unit()) else {
+        return;
+    };
+    let kind = &kinds[kind];
+    let kind_roll = rng.unit();
     if let Some((p, along_z)) = street_spot(&level, eye, rng, SPAWN_DIST()) {
         // The pack: dogs a meter or two apart along the street.
         let pack = *next_pack;
@@ -1171,7 +1412,10 @@ fn spawn_dogs(
                 Style::Lull => -1,
                 _ => 0,
             };
-        let n = ((n.max(1) as f32 * tuning.get(Knob::Dogs).sqrt() * tuning.get(Knob::PackSize))
+        let n = ((n.max(1) as f32
+            * tuning.get(Knob::Dogs).sqrt()
+            * tuning.get(Knob::PackSize)
+            * kind.pack)
             .round() as u32)
             .max(1);
         let heading = rng.range(0.0, std::f32::consts::TAU);
@@ -1194,11 +1438,38 @@ fn spawn_dogs(
                         slot: (i, n),
                         night,
                         pet: false,
+                        kind: kind.name.clone(),
+                        kind_roll,
+                        called: false,
                     },
                 );
             }
         }
     }
+}
+
+/// A place on the ground for a creature the player called: at `want` when the player sees it and it is
+/// about on the player's level, else nearer along the same line, else at the player's feet. Places with
+/// `room` for the body on every side first (not inside a wall next to it), then any.
+fn called_spot(level: &Level, feet: Vec3, eye: Vec3, want: Vec3, room: f32) -> Vec3 {
+    for room in [room, 0.0] {
+        for share in [1.0, 0.75, 0.5, 0.3] {
+            let p = feet + (want - feet) * share;
+            if let Some(g) = ground(level, p, 1.5)
+                && (g - feet.y).abs() < 2.5
+            {
+                let q = Vec3::new(p.x, g, p.z);
+                let mid = q + Vec3::Y * 0.5;
+                let free = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+                    .iter()
+                    .all(|side| room <= 0.0 || !level.blocked(mid, mid + *side * room));
+                if free && !level.blocked(eye, mid) {
+                    return q;
+                }
+            }
+        }
+    }
+    feet
 }
 
 /// A place on the middle of a street `dist` from `eye`, loaded, with ground, out of the player's sight (up to
@@ -1232,7 +1503,8 @@ pub(crate) fn street_spot(
     None
 }
 
-/// Where and how a new dog starts: place, heading, pack, place in the pack (index, size), night 0..1, a pet.
+/// Where and how a new dog starts: place, heading, pack, place in the pack (index, size), night 0..1, a pet,
+/// its kind and the roll for another kind when that one is removed (one roll per pack).
 struct NewDog {
     at: Vec3,
     heading: f32,
@@ -1240,6 +1512,10 @@ struct NewDog {
     slot: (u32, u32),
     night: f32,
     pet: bool,
+    kind: String,
+    kind_roll: f32,
+    /// Called by the player (`Orders::spawn`).
+    called: bool,
 }
 
 /// A spot on the ground 2-4 m from `feet` that a dog can reach in a straight line (else `feet`).
@@ -1265,6 +1541,9 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
         slot,
         night,
         pet,
+        kind,
+        kind_roll,
+        called,
     } = new;
     let traits = Traits {
         strength: rng.range(STRENGTH().0, STRENGTH().1),
@@ -1283,7 +1562,18 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
             .with_scale(Vec3::splat(size)),
         Visibility::default(),
         Dog {
+            kind,
+            kind_roll,
+            form: Form::default(),
+            extent: creatures::Extent {
+                half: 0.32,
+                top: DOG_TALL,
+                reach: DOG_REACH,
+                span: DOG_REACH,
+            },
             pack,
+            called,
+            stay: if called { CALL_STAY } else { 0.0 },
             traits,
             mode: Mode::Wander {
                 heading,
@@ -1326,6 +1616,7 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
         Shootable {
             kind: Kind::Dog,
             half: 0.4 * size,
+            base: 0.0,
             height: 0.9 * size,
             hp,
         },
@@ -1336,8 +1627,10 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
     }
 }
 
-/// Builds every creature in its current look (species, colours, role, size) and rebuilds it when the
-/// settings change it; its hit points follow the health factor, the radar shows its role.
+/// Gives every creature its kind (a pet the pet kind; one whose kind was removed another, by its pack's
+/// roll), reads what the kind and its size make of it, and builds its body in its current look (the kind's
+/// body and colours, role, size): rebuilt only when that look changed, so a change of one kind rebuilds
+/// only the creatures of that kind. Its hit points follow the health factors, the radar shows its role.
 fn dress_dogs(
     mut commands: Commands,
     tuning: Res<Tuning>,
@@ -1345,72 +1638,136 @@ fn dress_dogs(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut dogs: Query<(Entity, &mut Dog, &mut Transform, &mut Shootable, &mut Blip), Without<Killed>>,
 ) {
+    let kinds = tuning.kinds();
     for (e, mut dog, mut tf, mut body, mut blip) in &mut dogs {
-        let role = dog.role(&tuning);
-        let look = Look {
-            species: tuning.species,
-            color: tuning.color.map(|c| c.1),
-            eyes: tuning.eyes.map(|c| c.1),
-            role,
-            size: tuning.get(Knob::Size),
-            health: tuning.get(Knob::DogHealth),
+        let dog = &mut *dog;
+        let kind = if dog.pet {
+            tuning.pet_kind()
+        } else {
+            &kinds[creatures::kind_for(kinds, &dog.kind, dog.kind_roll)]
         };
-        if dog.dressed == Some(look) {
+        if dog.kind != kind.name {
+            dog.kind.clone_from(&kind.name);
+        }
+        let role = dog.role(&tuning);
+        let scale = (dog.size * kind.size * tuning.get(Knob::Size)).clamp(SCALE.0, SCALE.1);
+        let look = Look {
+            body: kind.body,
+            role,
+            scale,
+            health: tuning.get(Knob::DogHealth) * kind.health,
+        };
+        if dog.dressed != Some(look) {
+            dog.dressed = Some(look);
+            if dog.health_factor != look.health {
+                let r = look.health / dog.health_factor;
+                body.hp *= r;
+                dog.max_hp *= r;
+                dog.health_factor = look.health;
+            }
+            let (r, g, b) = match look.body.color {
+                Some(c) => {
+                    let c = c.to_srgba();
+                    (c.red, c.green, c.blue)
+                }
+                None => {
+                    let palette = look.body.base.palette();
+                    palette[dog.fur.0 as usize % palette.len()]
+                }
+            };
+            let k = dog.fur.1;
+            let metal = look.body.metal();
+            let coat = |color: Color| StandardMaterial {
+                base_color: color,
+                perceptual_roughness: if metal { 0.35 } else { 1.0 },
+                metallic: if metal { 0.9 } else { 0.0 },
+                ..default()
+            };
+            // A glowing body shines in its colour, seen best in the dark.
+            let fur_color = Color::srgb(r * k, g * k, b * k);
+            let fur = materials.add(StandardMaterial {
+                emissive: fur_color.to_linear() * (look.body.get(BodyField::Glow) * GLOW),
+                ..coat(fur_color)
+            });
+            // Legs, snout and horns: the kind's second colour, else dark.
+            let second = match look.body.second {
+                Some(c) => materials.add(coat(c)),
+                None => assets.dark.clone(),
+            };
+            // Eyes: green for a pet, amber for a tame one, else the kind's colour (red as designed).
+            let eye = match role {
+                Role::Pet => Color::srgb(0.2, 1.0, 0.3),
+                Role::Tame => Color::srgb(1.0, 0.75, 0.2),
+                Role::Wild => look.body.eyes.unwrap_or(Color::srgb(1.0, 0.1, 0.05)),
+            };
+            let l = eye.to_linear();
+            let eyes = materials.add(StandardMaterial {
+                base_color: eye,
+                emissive: LinearRgba::rgb(l.red * 40.0, l.green * 40.0, l.blue * 40.0),
+                unlit: true,
+                ..default()
+            });
+            // The hit box follows the body's real extent and floats with it.
+            tf.scale = Vec3::splat(scale);
+            dog.extent = look.body.extent();
+            let hover = look.body.get(BodyField::Hover);
+            (body.half, body.base, body.height) = look.body.hitbox(scale);
+            *blip = match role {
+                Role::Pet => Blip(Kind::Pet, false),
+                Role::Tame => Blip(Kind::Dog, true),
+                Role::Wild => Blip(Kind::Dog, false),
+            };
+            let paints = Paints {
+                body: &fur,
+                second: &second,
+                eyes: &eyes,
+            };
+            commands.entity(e).despawn_children().with_children(|c| {
+                creatures::build(c, &assets.cube, &look.body, hover / scale, &paints);
+            });
+        }
+        // What its kind and size make of it, read live: the kind's factors, and how far it reaches, how
+        // tall it stands and how it sounds against a designed dog of size 1.
+        let tall = dog.extent.top * scale;
+        dog.form = Form {
+            speed: kind.speed,
+            bite: kind.bite,
+            sight: kind.sight,
+            smart: kind.smart,
+            reach: dog.extent.reach * scale - DOG_REACH,
+            tall: (tall / DOG_TALL).clamp(0.1, 60.0),
+            stride: scale.clamp(0.3, 12.0),
+            loud: scale.clamp(0.15, 3.0),
+            pitch: kind.pitch(tall),
+            paws: look.body.get(BodyField::Legs) > 0.0 && look.body.get(BodyField::Hover) == 0.0,
+            hover: look.body.get(BodyField::Hover),
+        };
+    }
+}
+
+/// Wings flap and tails sway with a creature's gait (a hovering one keeps flapping when it stands).
+fn sway_dogs(
+    time: Res<Time>,
+    dogs: Query<(&Dog, &Children), Without<Killed>>,
+    mut wings: Query<(&Wing, &mut Transform), Without<Tail>>,
+    mut tails: Query<(&Tail, &mut Transform), Without<Wing>>,
+) {
+    let now = time.elapsed_secs();
+    for (dog, children) in &dogs {
+        let Some(look) = dog.dressed else {
+            continue;
+        };
+        if look.body.get(BodyField::Wings) <= 0.0 && look.body.get(BodyField::TailLength) <= 0.0 {
             continue;
         }
-        dog.dressed = Some(look);
-        if dog.health_factor != look.health {
-            let r = look.health / dog.health_factor;
-            body.hp *= r;
-            dog.max_hp *= r;
-            dog.health_factor = look.health;
+        for c in children.iter() {
+            if let Ok((wing, mut tf)) = wings.get_mut(c) {
+                let idle = if wing.hovers { now * 7.0 } else { 0.0 };
+                (tf.translation, tf.rotation) = wing.pose((dog.gait * 0.5 + idle) * wing.flap);
+            } else if let Ok((tail, mut tf)) = tails.get_mut(c) {
+                (tf.translation, tf.rotation) = tail.pose(dog.gait * 0.35);
+            }
         }
-        let species = look.species;
-        let (r, g, b) = match look.color {
-            Some(c) => {
-                let c = c.to_srgba();
-                (c.red, c.green, c.blue)
-            }
-            None => {
-                let palette = species.palette();
-                palette[dog.fur.0 as usize % palette.len()]
-            }
-        };
-        let k = dog.fur.1;
-        let metal = species.metal();
-        let fur = materials.add(StandardMaterial {
-            base_color: Color::srgb(r * k, g * k, b * k),
-            perceptual_roughness: if metal { 0.35 } else { 1.0 },
-            metallic: if metal { 0.9 } else { 0.0 },
-            ..default()
-        });
-        // Eyes: green for a pet, amber for a tame one, else the chosen colour (red as designed).
-        let eye = match role {
-            Role::Pet => Color::srgb(0.2, 1.0, 0.3),
-            Role::Tame => Color::srgb(1.0, 0.75, 0.2),
-            Role::Wild => look.eyes.unwrap_or(Color::srgb(1.0, 0.1, 0.05)),
-        };
-        let l = eye.to_linear();
-        let eyes = materials.add(StandardMaterial {
-            base_color: eye,
-            emissive: LinearRgba::rgb(l.red * 40.0, l.green * 40.0, l.blue * 40.0),
-            unlit: true,
-            ..default()
-        });
-        let scale = dog.size * species.scale() * look.size;
-        tf.scale = Vec3::splat(scale);
-        let (half, height) = species.hitbox();
-        body.half = half * scale;
-        body.height = height * scale;
-        *blip = match role {
-            Role::Pet => Blip(Kind::Pet, false),
-            Role::Tame => Blip(Kind::Dog, true),
-            Role::Wild => Blip(Kind::Dog, false),
-        };
-        commands
-            .entity(e)
-            .despawn_children()
-            .with_children(|c| build(c, &assets.cube, species, &fur, &assets.dark, &eyes));
     }
 }
 
@@ -1739,8 +2096,9 @@ fn run_dogs(
     let barking = tuning.get(Knob::Barking);
     // Pets and hostile creatures (tame ones are neither), and bites between them this frame.
     let mut pets: Vec<(Entity, Vec3)> = Vec::new();
-    // Hostile creatures: place and whether they are hunting.
+    // Hostile creatures: place and whether they are hunting; those near the player by kind.
     let mut hostiles: Vec<(Entity, Vec3, bool)> = Vec::new();
+    let mut close: Vec<(String, u32)> = Vec::new();
     let mut bites: Vec<(Entity, f32)> = Vec::new();
 
     // Pass 1: who sees, hears or is called; the pack follows its first alerted dog.
@@ -1763,6 +2121,12 @@ fn run_dogs(
         }
         if role == Role::Wild {
             hostiles.push((e, pos, matches!(dog.mode, Mode::Chase { .. })));
+            if pos.distance(feet) < INTEL_NEAR {
+                match close.iter_mut().find(|n| n.0 == dog.kind) {
+                    Some(n) => n.1 += 1,
+                    None => close.push((dog.kind.clone(), 1)),
+                }
+            }
         }
         members.push((dog.pack, pos, matches!(dog.mode, Mode::Chase { .. })));
         let st = stats.entry(dog.pack).or_insert((0.0, 0.0, 0.0, 0, false));
@@ -1786,12 +2150,14 @@ fn run_dogs(
         dog.sight_in -= dt;
         if dog.sight_in <= 0.0 {
             dog.sight_in = SIGHT_EVERY();
-            let sight = tuning.get(Knob::DogSight);
+            // A tall or hovering creature looks from higher up.
+            let sight = tuning.get(Knob::DogSight) * dog.form.sight;
+            let eyes = EYE() * dog.form.tall + dog.form.hover;
             dog.sees = !player.dead
                 && pos.distance(eye)
                     < (exposure.0 * DOG_SIGHT() * dog.traits.sight() * sight)
                         .max(DOG_MIN_SIGHT() * sight)
-                && !level.blocked(pos + Vec3::Y * EYE(), eye);
+                && !level.blocked(pos + Vec3::Y * eyes, eye);
         }
         let heard = noises
             .0
@@ -1887,6 +2253,7 @@ fn run_dogs(
     shown.sort_by_key(|p| p.0);
     intel.packs = intel_packs;
     intel.seen_ago = sight.map(|s| now - s.1);
+    intel.near = close;
     pack_text.0 = shown
         .iter()
         .map(|(_, s)| format!("pack: {}", s.name()))
@@ -1905,9 +2272,12 @@ fn run_dogs(
         let dog = &mut *dog;
         let pos = tf.translation;
         let mut traits = dog.traits;
-        traits.smart = (traits.smart * tuning.get(Knob::DogSmart)).clamp(0.0, 1.0);
+        let form = dog.form;
+        traits.smart = (traits.smart * tuning.get(Knob::DogSmart) * form.smart).clamp(0.0, 1.0);
         let role = dog.role(&tuning);
         let pet = role == Role::Pet;
+        // How close it must be to bite: a designed dog's range and what its body reaches farther (or less).
+        let bite_range = (BITE_RANGE() + form.reach).max(0.3);
 
         // In a leap: along the arc; a bite in the face ends it, so does a wall; it lands on the ground.
         if let Some(leap) = &mut dog.leap {
@@ -1924,9 +2294,13 @@ fn run_dogs(
             }
             if hit {
                 player.hurt(
-                    BITE_DAMAGE() * traits.bite() * LEAP_DAMAGE() * tuning.get(Knob::DogBite),
+                    BITE_DAMAGE()
+                        * traits.bite()
+                        * LEAP_DAMAGE()
+                        * tuning.get(Knob::DogBite)
+                        * form.bite,
                 );
-                sound.play(Sfx::Bite, Some(pos), 1.0);
+                sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
                 dog.bite_in = BITE_EVERY();
             }
             if hit || wall || k >= 1.0 {
@@ -2021,7 +2395,10 @@ fn run_dogs(
             }
         });
         let scent = SCENT();
-        let pace = traits.speed * tuning.get(Knob::DogSpeed) * if pet { PET_PACE() } else { 1.0 };
+        let pace = traits.speed
+            * tuning.get(Knob::DogSpeed)
+            * form.speed
+            * if pet { PET_PACE() } else { 1.0 };
         let (wander_speed, chase_speed) = (WANDER_SPEED() * pace, CHASE_SPEED() * pace);
 
         // Alerts: start or refresh the chase.
@@ -2038,7 +2415,7 @@ fn run_dogs(
                 }
                 Mode::Wander { .. } => {
                     if !silent && barking > 0.0 {
-                        sound.play(Sfx::Bark, Some(pos), 1.0);
+                        sound.play_pitched(Sfx::Bark, Some(pos), 1.0, form.pitch);
                     }
                     dog.mode = Mode::Chase {
                         last_seen: target,
@@ -2053,7 +2430,11 @@ fn run_dogs(
             }
         }
 
+        // A creature the player just called stands to be looked at.
+        dog.stay = (dog.stay - dt).max(0.0);
+        let staying = dog.stay > 0.0;
         let (want, speed) = match &mut dog.mode {
+            Mode::Wander { .. } if staying => (Vec3::ZERO, 0.0),
             Mode::Wander { heading, turn_in } => {
                 *turn_in -= dt;
                 if *turn_in <= 0.0 {
@@ -2087,7 +2468,7 @@ fn run_dogs(
                         silent && pos.distance(feet) >= STALKER_QUIET()
                     };
                     if barking > 0.0 && !quiet {
-                        sound.play(Sfx::Bark, Some(pos), 1.0);
+                        sound.play_pitched(Sfx::Bark, Some(pos), 1.0, form.pitch);
                     }
                 }
                 // Where to run: straight at a visible player; else along the player's trail toward the
@@ -2194,11 +2575,14 @@ fn run_dogs(
                     // A pet bites the hostile creature it reached, or sits by the player.
                     if pet {
                         if let Some((foe, _, _)) = enemy {
-                            if d < BITE_RANGE() && level_diff < 1.2 {
+                            if d < bite_range && level_diff < 1.2 {
                                 if dog.bite_in <= 0.0 {
                                     dog.bite_in = BITE_EVERY();
-                                    bites.push((foe, BITE_DAMAGE() * traits.strength * PET_BITE()));
-                                    sound.play(Sfx::Bite, Some(pos), 1.0);
+                                    bites.push((
+                                        foe,
+                                        BITE_DAMAGE() * traits.strength * PET_BITE() * form.bite,
+                                    ));
+                                    sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
                                 }
                                 break 'decide (Vec3::ZERO, 0.0);
                             }
@@ -2213,7 +2597,7 @@ fn run_dogs(
                         dog.chew += dt;
                         if dog.chew > ROPE_CHEW() && player.rope.is_some() {
                             player.rope = None;
-                            sound.play(Sfx::Bite, Some(pos), 1.0);
+                            sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
                         }
                         break 'decide (Vec3::ZERO, 0.0);
                     }
@@ -2270,7 +2654,7 @@ fn run_dogs(
                                 arc: LEAP_HEIGHT(),
                                 attack: true,
                             });
-                            sound.play(Sfx::Bark, Some(pos), 1.0);
+                            sound.play_pitched(Sfx::Bark, Some(pos), 1.0, form.pitch);
                             break 'decide (Vec3::ZERO, 0.0);
                         }
                     }
@@ -2336,7 +2720,7 @@ fn run_dogs(
                         // Stuck check: not getting closer.
                         dog.check_t += dt;
                         let stuck = dog.check_t > traits.stuck_check() && {
-                            let s = d > BITE_RANGE() * 2.0 && dog.check_dist - d < PROGRESS();
+                            let s = d > bite_range * 2.0 && dog.check_dist - d < PROGRESS();
                             dog.check_t = 0.0;
                             dog.check_dist = d;
                             s
@@ -2499,31 +2883,32 @@ fn run_dogs(
         // Bite when next to the player.
         dog.bite_in -= dt;
         let flat = Vec2::new(feet.x - pos.x, feet.z - pos.z).length();
-        // A player on a rope is bitten by a jump.
+        // A player on a rope is bitten by a jump. A tall creature bites higher up, a small one not far up.
         let up = if player.rope.is_some() {
             JUMP_BITE()
         } else {
             1.2
-        };
+        } * form.tall.max(0.25);
+        let down = 1.2 * form.tall.max(1.0);
         let rise = feet.y - pos.y;
         // A hostile creature bites the player, else a pet next to it.
         if role == Role::Wild && !alone && dog.bite_in <= 0.0 {
-            let bite = BITE_DAMAGE() * traits.bite() * tuning.get(Knob::DogBite);
-            if !player.dead && flat < BITE_RANGE() && rise < up && rise > -1.2 {
+            let bite = BITE_DAMAGE() * traits.bite() * tuning.get(Knob::DogBite) * form.bite;
+            if !player.dead && flat < bite_range && rise < up && rise > -down {
                 dog.bite_in = BITE_EVERY();
                 player.hurt(bite);
-                sound.play(Sfx::Bite, Some(pos), 1.0);
+                sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
             } else if let Some(&(foe, _)) = pets.iter().find(|(_, p)| {
-                Vec2::new(p.x - pos.x, p.z - pos.z).length() < BITE_RANGE()
-                    && (p.y - pos.y).abs() < 1.2
+                Vec2::new(p.x - pos.x, p.z - pos.z).length() < bite_range
+                    && (p.y - pos.y).abs() < down
             }) {
                 dog.bite_in = BITE_EVERY();
                 bites.push((foe, bite));
-                sound.play(Sfx::Bite, Some(pos), 1.0);
+                sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
             }
         }
         let mut moving = false;
-        if speed > 0.0 && want != Vec3::ZERO && flat > BITE_RANGE() * 0.8 {
+        if speed > 0.0 && want != Vec3::ZERO && flat > bite_range * 0.8 {
             match step_toward(&level, pos, want, speed * dt, dog.bias) {
                 Some((next, d)) => {
                     tf.translation = next;
@@ -2602,6 +2987,8 @@ fn run_dogs(
             } else {
                 (PAW_STRIDE_WALK(), 0.25)
             };
+            // A big creature takes long, loud, deep steps; one without legs on the ground none.
+            let (stride, volume) = (stride * form.stride, volume * form.loud);
             if dog.walked >= stride {
                 dog.walked -= stride;
                 // Stalkers pad softly; a patrolling pet is silent unless the player runs.
@@ -2612,7 +2999,9 @@ fn run_dogs(
                 } else {
                     1.0
                 };
-                sound.play(Sfx::Paw, Some(tf.translation), volume * soft);
+                if form.paws {
+                    sound.play_pitched(Sfx::Paw, Some(tf.translation), volume * soft, form.pitch);
+                }
             }
         }
         for c in children.iter() {
@@ -2878,5 +3267,58 @@ mod tests {
         let (boxes, (x0, z0, x1, z1)) = crate::level::test_pit(20.0);
         let floor = Vec3::new((x0 + x1) / 2.0, -20.0, (z0 + z1) / 2.0);
         assert_walkable(&boxes, Vec3::new(x0 + 2.0, 0.0, z0 - 2.0), floor);
+    }
+
+    /// An order says how many creatures come: all asked for while there is room, then the rest, then none.
+    #[test]
+    fn orders_keep_to_the_room() {
+        let mut orders = Orders::default();
+        assert_eq!(orders.spawn("dog", 30), 30);
+        orders.room = 7;
+        assert_eq!(orders.spawn("dog", 30), 7);
+        assert_eq!(orders.spawn("dog", 30), 0);
+        assert_eq!(orders.list.len(), 2);
+    }
+
+    /// Called creatures stand in front of the player: ordinary ones 6 to 13 m away, nano ones at the feet,
+    /// colossal ones far enough to be seen whole, nobody inside another, the rows centred on the view.
+    #[test]
+    fn called_creatures_stand_in_rows() {
+        let places = |n: u32, span: f32, scale: f32| -> Vec<(f32, f32)> {
+            (0..n).map(|i| call_place(i, n, span, scale)).collect()
+        };
+        // Up to 30 dogs.
+        for n in [1, 2, 5, 10, 30] {
+            let p = places(n, 0.6, 1.0);
+            assert_eq!(p.len() as u32, n);
+            for (front, right) in &p {
+                assert!((6.0..13.5).contains(front), "{n}: {front} m ahead");
+                assert!(right.abs() < 6.0, "{n}: {right} m aside");
+            }
+            for (i, a) in p.iter().enumerate() {
+                for b in &p[i + 1..] {
+                    let apart = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+                    assert!(apart >= CALL_GAP - 1e-3, "{n}: {apart} m apart");
+                }
+            }
+            // Every row is centred.
+            let first: f32 = p.iter().filter(|q| q.0 == p[0].0).map(|q| q.1).sum();
+            assert!(first.abs() < 1e-3, "{n}: first row off centre by {first}");
+        }
+        assert_eq!(call_place(0, 1, 0.6, 1.0), (6.6, 0.0));
+        // Nano: near and close together. Colossal: its whole span away, and apart by more than its span.
+        let nano = places(5, 0.6, 0.05);
+        assert!(
+            nano.iter().all(|p| p.0 < 3.5 && p.1.abs() < 1.5),
+            "{nano:?}"
+        );
+        let huge = places(2, 2.5, 30.0);
+        assert!(huge.iter().all(|p| p.0 >= 6.0 + 75.0), "{huge:?}");
+        assert!((huge[0].1 - huge[1].1).abs() >= 75.0, "{huge:?}");
+        // No size makes a wrong number.
+        for scale in [0.0, 0.05, 1.0, 30.0, 1e6] {
+            let (front, right) = call_place(0, 1, 1.0, scale);
+            assert!(front.is_finite() && right.is_finite(), "{scale}");
+        }
     }
 }

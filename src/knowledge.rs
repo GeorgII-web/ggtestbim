@@ -151,7 +151,14 @@ size, speed, bite, health, sight, leaps, smartness, barking, size, species, fur 
 and pets; strangers; run speed, jump, gravity, god mode, health regrowth; infinite ammo, pistol damage; the \
 speed and time of day, fog, light sticks, flashlight; the city (building height, number of buildings, \
 towers, pits and their depth, bridges, wings, hills); heal, give artifacts, tree colours and \"reset \
-everything\". Games are kept the same way: \"save game as lava world\", \"load game lava world\", \"list \
+everything\". Kinds of creatures by name: \"add giant spiders\" brings a kind next to the others, \"give the \
+spiders ten legs\", \"make the dogs metal\", \"make the spiders faster\" and \"more spiders than dogs\" change \
+one kind, \"turn the spiders into wolves\" makes it another, \"reset the spiders\" makes it as designed \
+again, \"remove the spiders\" takes it away, \"only spiders\" all the others; \"spawn five spiders\" or \
+\"give me five spiders\" puts them in front of the player now, \"kill all creatures\" drops the living ones, \
+\"give me a pet dragon\" makes the pets dragons. Several wishes fit in one line: \"make the dogs purple and \
+the spiders green\". A line that asks how or why is answered and never carried out. Games are kept \
+the same way: \"save game as lava world\", \"load game lava world\", \"list \
 games\", \"delete game lava world\" and \"new game\". Simple wishes act at once; the AI agent handles any \
 other wish, even several at once.",
     },
@@ -202,14 +209,44 @@ artifacts start over. Dogs reach roofs up to about 70 m high.",
             "lizard",
             "robot",
             "bird",
+            "snake",
+            "dragon",
+            "dinosaur",
+            "elephant",
+            "ghost",
+            "kind",
+            "kinds",
+            "body",
+            "legs",
+            "heads",
+            "wings",
             "species",
+            "spawn",
+            "summon",
             "help",
         ],
-        text: "The hunters need not be dogs: by voice they become wolves, cats, rats, spiders, bears, \
-lizards, robots or birds, any colour and size. Pets (\"give me a pet\") patrol in a ring around the player \
+        text: "The hunters need not be dogs, and several kinds of creatures live at once: each pack is one \
+kind, each kind has its name, its share among the packs and its own speed, bite, health, sight, smartness and \
+pack size. A kind's body starts from a preset (dog, wolf, cat, rat, spider, bear, lizard, robot, bird, snake, \
+centipede, ant, crab, scorpion, dragon, dinosaur, horse, giraffe, elephant, humanoid, ghost, worm, frog) and \
+every part of it is a number: up to 16 legs or none, up to 5 heads, a longer neck or tail, more body \
+segments, horns, spikes, arms, wings, an upright stance, a glow, a hover height, its colours. Sizes go from \
+0.05 (nano) to 30 (colossal): a big creature reaches farther, bites a player on a rope higher up and sounds \
+deep, a small one squeaks. A change shows on the living creatures at once, and a removed kind's creatures \
+become one of the kinds left. The watch takes it in plain words: a kind is named by its name, its plural or \
+a near word (\"hounds\", \"kittens\"), \"them\" or \"the creatures\" means all kinds; sizes are nano, tiny, \
+small, big, giant, huge, enormous, colossal, \"godzilla sized\", \"twice as big\" or \"size 5\"; parts are \
+asked for as \"ten legs\", \"two heads\", \"long necks\", \"no tails\", \"wings\", \"horns\", \"spikes\", \
+\"more eyes\", \"upright\", \"metal\", \"glowing\", \"flying\"; a colour before the name paints the kind, \
+\"with black legs\" its legs; \"mostly spiders\" or \"only a few bears\" changes the mix. \"Spawn five \
+spiders\" calls up to 30 at once: they appear about 6 m in front of the player (big ones farther, nano ones \
+at the feet), stand a moment and then behave as their kind does; a kind that was not there comes only when \
+called; at most 100 creatures live at once. A kind that is not there is not changed or removed: the watch \
+says there are none, and \"add\" brings it in. \"Kill all creatures\" drops the living ones, pets stay. Pets (\"give me a pet\") patrol in a ring around the player \
 at the player's pace, silent unless the player runs; when the player stops they stand guard and look around. \
 They attack creatures hunting the player within 20 m (any within 8 m) and bark only at a close hunter; they have green eyes and green radar dots, bullets pass them, and a \
-killed pet comes back after 15 s. Tame creatures (amber eyes and dots) never hunt the player.",
+killed pet comes back after 15 s. Pets can be of any kind. Tame creatures (amber eyes and dots) never hunt \
+the player.",
     },
     Card {
         topic: "how the dogs adapt to you",
@@ -332,11 +369,18 @@ mod tests {
         assert!(cards_for("night dogs pack attack rope artifacts").len() <= MAX_CARDS);
     }
 
-    /// What the card on voice commands quotes is a command the rules read: saving, loading, listing and
-    /// deleting a game and a new game among them.
+    /// What the card on voice commands quotes is a command the rules read whole (in a game with dogs and
+    /// spiders): saving, loading, listing and deleting a game and a new game among them, and what it says
+    /// about kinds of creatures.
     #[test]
     fn quoted_commands_are_commands() {
-        use crate::commands::{Command, GameOp, parse};
+        use crate::commands::{Action, Command, GameOp, read};
+        use crate::creatures::{Kind, Species};
+        let mut tuning = crate::tuning::Tuning::default();
+        tuning.set_kinds(vec![
+            Kind::named("dog", Species::Dog),
+            Kind::named("spider", Species::Spider),
+        ]);
         let card = CARDS
             .iter()
             .find(|c| c.topic == "voice commands")
@@ -346,8 +390,24 @@ mod tests {
             .split('"')
             .skip(1)
             .step_by(2)
-            .map(|line| parse(line).unwrap_or_else(|| panic!("\"{line}\" is no command")))
+            .flat_map(|line| {
+                let reading = read(line, &tuning);
+                assert!(
+                    reading.whole && !reading.commands.is_empty(),
+                    "\"{line}\" is no command: {:?}",
+                    reading.rest
+                );
+                reading.commands
+            })
             .collect();
+        let spawn = |c: &Command| matches!(c, Command::Act(Action::Spawn { count: 5, .. }));
+        let clear = |c: &Command| matches!(c, Command::Act(Action::ClearCreatures(None)));
+        assert!(said.iter().any(spawn) && said.iter().any(clear));
+        let patches = said
+            .iter()
+            .filter(|c| matches!(c, Command::Patch(_)))
+            .count();
+        assert!(patches >= 6, "only {patches} lines about kinds");
         let ops: Vec<&GameOp> = said
             .iter()
             .filter_map(|c| match c {

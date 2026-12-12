@@ -1,6 +1,8 @@
 //! Game settings the player can change by voice or text (`commands`, or the AI agent there for any wish):
 //! every `Knob` is a factor (1 = as designed), a switch, a share (0..1) or a count, read by the systems it
-//! concerns; `Tuning` also holds the creatures' look (`Species`, fur colour, eye colour).
+//! concerns; `Tuning` also holds the kinds of creatures (`creatures::Kind`: name, body, size, share, own
+//! factors; several live at once, as designed one kind, the dog) and the kind the pets are. The knobs of the
+//! creatures multiply every kind.
 //! Creatures (`dogs`): pack count and size, speed, bite, health, sight, leaps, smartness, persistence,
 //! barking, size, the tame share (wild creatures that never hunt the player) and pets (companions that follow
 //! and defend the player). Strangers (`watchers`): count. Player (`player`, `health`): run speed, jump height,
@@ -14,7 +16,7 @@
 
 use bevy::prelude::*;
 
-use crate::creatures::Species;
+use crate::creatures::{self, Kind, MAX_KINDS, Species};
 use crate::player::Player;
 
 pub struct TuningPlugin;
@@ -368,23 +370,21 @@ impl Knob {
     }
 }
 
-/// The settings: one value per knob, and the creatures' look (fur and eye colour: name and colour, None:
-/// natural).
+/// The settings: one value per knob, the kinds of creatures that live in the world (never none; as designed
+/// one kind, the dog) and the kind the pets are (None: the first kind).
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub(crate) struct Tuning {
     values: [f32; Knob::COUNT],
-    pub(crate) species: Species,
-    pub(crate) color: Option<(&'static str, Color)>,
-    pub(crate) eyes: Option<(&'static str, Color)>,
+    kinds: Vec<Kind>,
+    pet_kind: Option<String>,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
         Tuning {
             values: Knob::ALL.map(Knob::default_value),
-            species: Species::Dog,
-            color: None,
-            eyes: None,
+            kinds: vec![Kind::preset(Species::Dog)],
+            pet_kind: None,
         }
     }
 }
@@ -400,8 +400,12 @@ impl Tuning {
         self.get(k) > 0.5
     }
 
-    /// Sets a knob, kept in its range (a switch is on above 0.5, a count is whole).
+    /// Sets a knob, kept in its range (a switch is on above 0.5, a count is whole); a value that is not a
+    /// number changes nothing.
     pub(crate) fn set(&mut self, k: Knob, v: f32) {
+        if v.is_nan() {
+            return;
+        }
         let (lo, hi) = k.range();
         let v = v.clamp(lo, hi);
         self.values[k as usize] = match k.unit() {
@@ -411,6 +415,96 @@ impl Tuning {
         };
     }
 
+    /// The kinds of creatures, at least one.
+    pub(crate) fn kinds(&self) -> &[Kind] {
+        &self.kinds
+    }
+
+    /// Replaces the kinds: at most `MAX_KINDS`, one per name (the first of a name stays); none brings the
+    /// designed dog back. A pet kind that is gone is forgotten.
+    pub(crate) fn set_kinds(&mut self, kinds: Vec<Kind>) {
+        self.kinds.clear();
+        for kind in kinds {
+            if self.kinds.len() < MAX_KINDS && self.kinds.iter().all(|k| k.name != kind.name) {
+                self.kinds.push(kind);
+            }
+        }
+        if self.kinds.is_empty() {
+            self.kinds.push(Kind::preset(Species::Dog));
+        }
+        let pets = self.pet_kind.take();
+        self.set_pet_kind(pets);
+    }
+
+    /// The creatures are as designed: one kind, the dog.
+    pub(crate) fn designed_kinds(&self) -> bool {
+        self.kinds == [Kind::preset(Species::Dog)]
+    }
+
+    /// The kind most creatures are: the one with the largest share (the first of equals).
+    pub(crate) fn main_kind(&self) -> &Kind {
+        self.kinds
+            .iter()
+            .reduce(|best, k| if k.share > best.share { k } else { best })
+            .expect("at least one kind")
+    }
+
+    /// The kind spoken words mean (`creatures::find`).
+    pub(crate) fn find_kind(&self, words: &str) -> Option<usize> {
+        creatures::find(&self.kinds, words)
+    }
+
+    /// The kind the pets are: the chosen one, else the first.
+    pub(crate) fn pet_kind(&self) -> &Kind {
+        self.pet_kind
+            .as_ref()
+            .and_then(|name| self.kinds.iter().find(|k| k.name == *name))
+            .unwrap_or(&self.kinds[0])
+    }
+
+    /// The pet kind when one was chosen that is not the first kind anyway.
+    pub(crate) fn pet_choice(&self) -> Option<&str> {
+        self.pet_kind.as_deref()
+    }
+
+    /// Chooses the kind the pets are by its name; None, the first kind's name or a name no kind has: the
+    /// first kind.
+    pub(crate) fn set_pet_kind(&mut self, name: Option<String>) {
+        self.pet_kind = name.filter(|n| self.kinds.iter().skip(1).any(|k| k.name == *n));
+    }
+
+    /// Every creature becomes one kind of this preset, in the colours the creatures had (as the old single
+    /// species did); the settings stay.
+    pub(crate) fn set_species(&mut self, base: Species) {
+        let mut kind = Kind::preset(base);
+        let old = self.main_kind().body;
+        (kind.body.color, kind.body.eyes) = (old.color, old.eyes);
+        self.set_kinds(vec![kind]);
+    }
+
+    /// Paints the body of every kind (None: natural colours).
+    pub(crate) fn paint_creatures(&mut self, color: Option<Color>) {
+        for kind in &mut self.kinds {
+            kind.body.color = color;
+        }
+    }
+
+    /// Colours the eyes of every kind's hostile creatures (None: red as designed).
+    pub(crate) fn paint_eyes(&mut self, color: Option<Color>) {
+        for kind in &mut self.kinds {
+            kind.body.eyes = color;
+        }
+    }
+
+    /// The kinds in words: "dogs", "dogs and giant spiders", "dogs, wolves and bears".
+    pub(crate) fn kinds_text(&self) -> String {
+        let names: Vec<String> = self.kinds.iter().map(Kind::plural).collect();
+        match names.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => names.concat(),
+        }
+    }
+
     /// The settings that differ from the design, in words (empty when none).
     pub(crate) fn changes(&self) -> String {
         let mut list: Vec<String> = Knob::ALL
@@ -418,14 +512,17 @@ impl Tuning {
             .filter(|k| self.get(**k) != k.default_value())
             .map(|k| format!("{} {}", k.id(), value_text(*k, self.get(*k))))
             .collect();
-        if self.species != Species::Dog {
-            list.push(format!("species {}", self.species.name()));
+        if !self.designed_kinds() {
+            // A kind that is no plain preset under its own name was changed by the player.
+            let changed = self
+                .kinds
+                .iter()
+                .any(|k| *k != Kind::named(&k.name, k.body.base));
+            let note = if changed { " (changed)" } else { "" };
+            list.push(format!("creatures {}{note}", self.kinds_text()));
         }
-        if let Some((name, _)) = self.color {
-            list.push(format!("creature_color {name}"));
-        }
-        if let Some((name, _)) = self.eyes {
-            list.push(format!("eye_color {name}"));
+        if let Some(name) = &self.pet_kind {
+            list.push(format!("pet_kind {name}"));
         }
         list.join(", ")
     }
@@ -483,6 +580,10 @@ mod tests {
         t.set(Knob::Pets, 2.4);
         assert_eq!(t.get(Knob::Pets), 2.0);
         assert_eq!(t.changes(), "creature_packs 3, pets 2, gravity 0.15");
+        // Not a number: nothing changes.
+        t.set(Knob::Gravity, f32::NAN);
+        t.set(Knob::Pets, f32::NAN);
+        assert_eq!(t.changes(), "creature_packs 3, pets 2, gravity 0.15");
         for (i, k) in Knob::ALL.iter().enumerate() {
             assert_eq!(*k as usize, i, "{k:?} out of order");
             let (lo, hi) = k.range();
@@ -493,5 +594,83 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), Knob::COUNT);
+    }
+
+    /// The kinds are never none and one per name; the old single species and its colours still work on
+    /// them; the pet kind follows the kinds; the changes name the kinds.
+    #[test]
+    fn kinds_of_creatures() {
+        let mut t = Tuning::default();
+        assert!(t.designed_kinds());
+        assert_eq!((t.kinds().len(), t.kinds()[0].name.as_str()), (1, "dog"));
+        assert_eq!(t.kinds_text(), "dogs");
+        assert_eq!(t.pet_kind().name, "dog");
+        assert_eq!(t.changes(), "");
+
+        // The old way: one species, the colours of all.
+        let pink = Color::srgb(0.95, 0.45, 0.7);
+        t.paint_creatures(Some(pink));
+        t.paint_eyes(Some(Color::WHITE));
+        t.set_species(Species::Spider);
+        assert_eq!(t.kinds().len(), 1);
+        let spider = &t.kinds()[0];
+        assert_eq!(
+            (spider.name.as_str(), spider.body.base),
+            ("spider", Species::Spider)
+        );
+        assert_eq!(
+            (spider.body.color, spider.body.eyes),
+            (Some(pink), Some(Color::WHITE))
+        );
+        assert_eq!(t.changes(), "creatures spiders (changed)");
+        t.paint_creatures(None);
+        t.paint_eyes(None);
+        assert_eq!(t.changes(), "creatures spiders");
+
+        // Several kinds: one per name, at most `MAX_KINDS`, never none.
+        let mut giant = Kind::named("giant spider", Species::Spider);
+        giant.size = 3.0;
+        giant.share = 2.0;
+        t.set_kinds(vec![
+            Kind::preset(Species::Dog),
+            giant,
+            Kind::preset(Species::Dog),
+            Kind::preset(Species::Bear),
+        ]);
+        assert_eq!(t.kinds_text(), "dogs, giant spiders and bears");
+        assert_eq!(t.main_kind().name, "giant spider");
+        assert_eq!(t.find_kind("the bears"), Some(2));
+        assert_eq!(
+            t.changes(),
+            "creatures dogs, giant spiders and bears (changed)"
+        );
+        let mut even = t.kinds().to_vec();
+        even[1].share = 1.0;
+        t.set_kinds(even);
+        assert_eq!(t.main_kind().name, "dog");
+
+        // Pets are of the first kind until one is chosen; a removed pet kind is forgotten.
+        t.set_pet_kind(Some("bear".into()));
+        assert_eq!(
+            (t.pet_kind().name.as_str(), t.pet_choice()),
+            ("bear", Some("bear"))
+        );
+        assert!(t.changes().ends_with("pet_kind bear"));
+        t.set_pet_kind(Some("dog".into()));
+        assert_eq!((t.pet_kind().name.as_str(), t.pet_choice()), ("dog", None));
+        t.set_pet_kind(Some("unicorn".into()));
+        assert_eq!(t.pet_choice(), None);
+        t.set_pet_kind(Some("bear".into()));
+        t.set_kinds(vec![Kind::preset(Species::Dog), Kind::preset(Species::Cat)]);
+        assert_eq!((t.pet_kind().name.as_str(), t.pet_choice()), ("dog", None));
+        t.set_kinds(
+            (0..30)
+                .map(|i| Kind::named(&format!("kind {i}"), Species::Rat))
+                .collect(),
+        );
+        assert_eq!(t.kinds().len(), MAX_KINDS);
+        t.set_kinds(Vec::new());
+        assert!(t.designed_kinds());
+        assert_eq!(t, Tuning::default());
     }
 }

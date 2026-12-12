@@ -382,6 +382,7 @@ fn spawn_watcher(commands: &mut Commands, assets: &WatcherAssets, at: Vec3, watc
             Shootable {
                 kind: Kind::Stranger,
                 half: 0.25,
+                base: 0.0,
                 height: 2.6,
                 hp: STRANGER_HP(),
             },

@@ -17,7 +17,7 @@
 //! | `wait <seconds>` | lets the game run |
 //! | `expect <text>` | the watch's message, or its answer to the last `say` / `agent`, contains the text (any case) |
 //! | `expect-doc <json pointer> <json value>` | the full game document (with its `name`) has this value there; numbers may differ by a thousandth; a bare word is a string |
-//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`) against a number; op is one of `=` `<` `>` `<=` `>=` |
+//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`; `kind:spider` the living creatures of that kind, `kind` the kinds that live, `kinds` the kinds the game has, `bodies` the dead creatures still lying) against a number; op is one of `=` `<` `>` `<=` `>=` |
 //! | `expect-title <text>` | the watch's title line is exactly this |
 //! | `expect-pos <x> <y> <z> [<m>]` | the player's feet are within this many meters of the place (2 without a number) |
 //! | `dump` / `dump full` | the game document (what differs from the design, or everything), the counts and the player into the log |
@@ -59,6 +59,7 @@ use crate::ai::Ai;
 use crate::artifacts::{Artifact, Found};
 use crate::cars::Car;
 use crate::commands::agent_prompt;
+use crate::dogs::Dog;
 use crate::game::{self, GameState, Games, Parts};
 use crate::level::Level;
 use crate::player::Player;
@@ -199,7 +200,7 @@ impl Op {
 type Counter = fn(&mut World, &str) -> usize;
 
 /// The counts an `expect-count` can ask for. A new one is one line here.
-const COUNTERS: [(&str, Counter); 10] = [
+const COUNTERS: [(&str, Counter); 13] = [
     ("creatures", |w, _| blips(w, Kind::Dog)),
     ("pets", |w, _| blips(w, Kind::Pet)),
     ("strangers", |w, _| blips(w, Kind::Stranger)),
@@ -210,6 +211,11 @@ const COUNTERS: [(&str, Counter); 10] = [
     ("marks", |w, _| all::<With<Mark>>(w)),
     ("artifacts", |w, _| all::<With<Artifact>>(w)),
     ("carried", |w, _| w.resource::<Found>().0 as usize),
+    ("kind", kind_count),
+    ("kinds", |w, _| {
+        w.resource::<crate::tuning::Tuning>().kinds().len()
+    }),
+    ("bodies", |w, _| all::<(With<Dog>, With<Killed>)>(w)),
 ];
 
 /// The living things the radar shows as this kind.
@@ -219,6 +225,19 @@ fn blips(world: &mut World, kind: Kind) -> usize {
         .iter(world)
         .filter(|b| b.0 == kind)
         .count()
+}
+
+/// The living creatures of the kind with this name, pets too ("kind:spider"); without a name, how many
+/// kinds have a living creature.
+fn kind_count(world: &mut World, name: &str) -> usize {
+    let mut dogs = world.query_filtered::<&Dog, Without<Killed>>();
+    if name.is_empty() {
+        let mut kinds: Vec<&str> = dogs.iter(world).map(|d| d.kind()).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        return kinds.len();
+    }
+    dogs.iter(world).filter(|d| d.kind() == name).count()
 }
 
 /// How many entities pass a filter.
@@ -1300,6 +1319,8 @@ mod tests {
             "marks",
             "artifacts",
             "carried",
+            "kind",
+            "bodies",
         ] {
             assert!(counter(name).is_some(), "{name}");
         }

@@ -1,0 +1,622 @@
+# Step 1: creatures of any form. Several kinds at once, bodies made of numbers, pets of a kind, nano to
+# colossal, all of it in the game document. First the kinds are changed the way the AI agent does it (a
+# "creatures" list in its answer), then by typed lines the rules read without the AI (second half), at the
+# end the lines the review found read wrongly: questions and remarks, kinds that are not there, two wishes
+# in one line, a kind's own numbers, creatures asked for by number, pets sent away, the 100 creatures limit.
+
+# As designed there is one kind, the dog: the full document shows every number of it.
+expect-title WATCH
+expect-doc /creatures/replace true
+expect-doc /creatures/kinds/0/name dog
+expect-doc /creatures/kinds/0/base dog
+expect-doc /creatures/kinds/0/legs 4
+expect-doc /creatures/kinds/0/heads 1
+expect-doc /creatures/kinds/0/size 1
+expect-doc /creatures/kinds/0/share 1
+expect-doc /creatures/kinds/0/color natural
+expect-doc /pet_kind dog
+
+# Several kinds at once: new names join the dog (a preset by the name, or by "base"), packs of every kind
+# come. The packs come at once here (no quiet first half minute, one every half second) and only wander;
+# nobody shoots (no other players, god mode).
+say conjure a zoo
+agent {"params": {"dogs_grace": 0, "dogs_spawn_every": 0.5}, "settings": {"tame_share": 1, "god_mode": true, "rivals": 0}, "creatures": [{"name": "spider", "size": 2, "legs": 10, "color": "purple", "eye_color": "green"}, {"name": "hydra", "base": "dragon", "heads": 3, "neck_length": 1.2, "wings": 3, "glow": 0.6, "bite": 2, "health": 3, "pack_size": 0.5}], "say": "A zoo it is."}
+expect A zoo it is.
+expect-title WATCH *
+expect-doc /creatures/kinds/1/name spider
+expect-doc /creatures/kinds/1/base spider
+expect-doc /creatures/kinds/1/size 2
+expect-doc /creatures/kinds/1/legs 10
+expect-doc /creatures/kinds/1/color purple
+expect-doc /creatures/kinds/1/eye_color green
+expect-doc /creatures/kinds/2/name hydra
+expect-doc /creatures/kinds/2/base dragon
+expect-doc /creatures/kinds/2/heads 3
+expect-doc /creatures/kinds/2/neck_length 1.2
+expect-doc /creatures/kinds/2/wings 3
+expect-doc /creatures/kinds/2/bite 2
+expect-doc /creatures/kinds/2/health 3
+expect-doc /creatures/kinds/2/pack_size 0.5
+wait 4
+expect-count kind:dog > 0
+expect-count kind:spider > 0
+expect-count kind:hydra > 0
+expect-count kind = 3
+expect-count creatures >= 3
+
+# A known kind keeps what an answer does not name; numbers stay in their ranges; unknown fields are skipped.
+agent {"creatures": [{"name": "hydra", "heads": 9, "tentacles": 4, "horns": 2, "wing_flap": 2}], "say": "More heads."}
+expect More heads.
+expect-doc /creatures/kinds/2/heads 5
+expect-doc /creatures/kinds/2/horns 2
+expect-doc /creatures/kinds/2/wing_flap 2
+expect-doc /creatures/kinds/2/wings 3
+expect-doc /creatures/kinds/2/bite 2
+
+# Pets of a kind, next to the player on a street; a body part changes on the living creatures at once.
+tp 60 0.5 30
+look 90 0
+agent {"settings": {"pets": 6}, "pet_kind": "hydra", "say": "Hydras at your side."}
+expect Hydras at your side.
+expect-doc /pet_kind hydra
+wait 8
+expect-count pets = 6
+tp 44 0.5 30
+look 90 -4
+wait 0.4
+shot hydras
+tp 60 0.5 30
+agent {"pet_kind": "spider", "creatures": [{"name": "spider", "legs": 16, "segments": 3, "spikes": 6}], "say": "Spiders at your side."}
+expect Spiders at your side.
+expect-doc /pet_kind spider
+expect-doc /creatures/kinds/1/legs 16
+expect-doc /creatures/kinds/1/segments 3
+wait 2
+expect-count pets = 6
+tp 44 0.5 30
+look 90 -4
+wait 0.4
+shot spiders
+
+# Other bodies: no legs, an upright one with arms, a floating one; then nano and colossal ones. The game
+# keeps running whatever the size.
+tp 60 0.5 30
+agent {"creatures": [{"name": "walker", "base": "humanoid", "arms": 2, "horns": 2, "color": "orange", "share": 0}, {"name": "wisp", "base": "ghost", "hover": 2, "glow": 1, "size": 0.05, "share": 0}, {"name": "titan", "base": "elephant", "size": 30, "share": 0, "color": "blue"}], "pet_kind": "walker", "say": "Walkers."}
+expect Walkers.
+expect-doc /creatures/kinds/3/base humanoid
+expect-doc /creatures/kinds/3/arms 2
+expect-doc /creatures/kinds/4/size 0.05
+expect-doc /creatures/kinds/4/hover 2
+expect-doc /creatures/kinds/5/size 30
+wait 2
+tp 44 0.5 30
+look 90 -4
+wait 0.4
+shot walkers
+tp 60 0.5 30
+agent {"pet_kind": "wisp", "say": "Wisps."}
+expect-doc /pet_kind wisp
+wait 2
+expect-count pets = 6
+expect-count kind:wisp = 6
+look 90 8
+wait 0.3
+shot wisps
+agent {"pet_kind": "titan", "settings": {"pets": 2}, "say": "Titans."}
+expect-doc /pet_kind titan
+wait 3
+expect-count pets = 2
+expect-count kind:titan = 2
+tp 22 0.5 30
+look 90 40
+wait 0.4
+shot titans
+# A third of that size fits the picture.
+tp 60 0.5 30
+agent {"creatures": [{"name": "titan", "size": 10}], "say": "Smaller titans."}
+expect-doc /creatures/kinds/5/size 10
+wait 2
+tp 24 0.5 30
+look 90 14
+wait 0.4
+shot titans10
+agent {"creatures": [{"name": "titan", "size": 30}], "say": "Colossal again."}
+expect-doc /creatures/kinds/5/size 30
+tp 60 0.5 30
+expect-count kind:dog > 0
+expect-count kind:hydra > 0
+expect-count kind = 4
+
+# Saved and loaded: the kinds, their bodies and the pets' kind are in the saved game.
+say save game as zoo
+expect Saved as zoo
+expect-title WATCH - zoo
+say new game
+expect New game. Everything is as designed.
+expect-doc /creatures/kinds/0/name dog
+expect-doc /creatures/kinds/0/legs 4
+expect-doc /pet_kind dog
+expect-count kind:titan = 0
+expect-count kind:spider = 0
+say load game zoo
+expect Loaded zoo
+expect-doc /creatures/kinds/1/name spider
+expect-doc /creatures/kinds/1/legs 16
+expect-doc /creatures/kinds/2/heads 5
+expect-doc /creatures/kinds/3/name walker
+expect-doc /creatures/kinds/4/size 0.05
+expect-doc /creatures/kinds/5/name titan
+expect-doc /pet_kind titan
+expect-doc /settings/pets 2
+
+# A kind is removed: its creatures become one of the kinds left; the last kind gone brings the dog back.
+agent {"creatures": [{"name": "titan", "remove": true}, {"name": "wisp", "remove": true}, {"name": "walker", "remove": true}], "say": "Three kinds less."}
+expect Three kinds less.
+expect-doc /creatures/kinds/2/name hydra
+expect-doc /pet_kind dog
+wait 1
+expect-count kind:titan = 0
+
+# Hostile creatures of extreme sizes hunt a player nobody can hurt (god mode), in a new world so that every
+# kind comes with a fresh pack: nano mites that race, colossal two-headed dinosaurs, ghosts floating 12 m up.
+agent {"settings": {"tame_share": 0, "pets": 0}, "creatures": {"replace": true, "kinds": [{"name": "mite", "base": "ant", "size": 0.05, "speed": 3, "sight": 4}, {"name": "colossus", "base": "dinosaur", "size": 30, "sight": 4, "heads": 2}, {"name": "floater", "base": "ghost", "size": 3, "hover": 12, "sight": 4}]}, "say": "Extremes."}
+expect Extremes.
+expect-doc /creatures/kinds/0/name mite
+expect-doc /creatures/kinds/1/size 30
+expect-doc /creatures/kinds/2/hover 12
+key KeyN
+wait 10
+expect-count kind:mite > 0
+expect-count kind:colossus > 0
+expect-count kind:floater > 0
+expect-count kind = 3
+expect-pos 0 0 0
+dump
+look 90 15
+wait 0.3
+shot extremes
+agent {"settings": {"tame_share": 1, "pets": 2}, "creatures": {"replace": true, "kinds": []}, "say": "Only dogs."}
+expect Only dogs.
+expect-doc /creatures/kinds/0/name dog
+expect-doc /creatures/kinds/0/legs 4
+
+# The old commands keep their meaning: one kind of that species, a colour for every kind.
+say turn the dogs into spiders
+expect The creatures are spiders now
+expect-doc /creatures/kinds/0/name spider
+expect-doc /creatures/kinds/0/base spider
+say make the dogs pink
+expect-doc /creatures/kinds/0/color pink
+say make their eyes green
+expect-doc /creatures/kinds/0/eye_color green
+say make them dogs again
+expect-doc /creatures/kinds/0/base dog
+expect-doc /creatures/kinds/0/color pink
+wait 1
+expect-count kind:spider = 0
+expect-count kind = 1
+dump
+tp 60 0.5 30
+look 90 0
+wait 4
+tp 46 0.5 30
+look 90 -4
+wait 0.4
+shot step1
+
+# ---- The same by typed lines: the rules read them without the AI. ----
+
+# A kind next to the others: packs of both come. The stage as before: packs at once, tame, nobody shoots.
+say new game
+expect New game. Everything is as designed.
+agent {"params": {"dogs_grace": 0, "dogs_spawn_every": 0.5}, "settings": {"tame_share": 1, "god_mode": true, "rivals": 0}, "say": "Stage set."}
+expect Stage set.
+say add giant spiders
+expect Done. Spiders join the dogs.
+expect-doc /creatures/kinds/0/name dog
+expect-doc /creatures/kinds/1/name spider
+expect-doc /creatures/kinds/1/size 2
+expect-doc /creatures/kinds/1/share 1
+wait 4
+expect-count kind:dog > 0
+expect-count kind:spider > 0
+expect-count kind = 2
+
+# Bodies, colours, strength and the mix of a named kind, each confirmed in words.
+say give the spiders ten legs
+expect Done. The spiders have ten legs now.
+expect-doc /creatures/kinds/1/legs 10
+say make the spiders purple with black legs
+expect The spiders are purple, the legs of the spiders are black
+expect-doc /creatures/kinds/1/color purple
+expect-doc /creatures/kinds/1/second_color black
+say blue eyes for the spiders
+expect The eyes of the spiders glow blue
+expect-doc /creatures/kinds/1/eye_color blue
+expect-doc /creatures/kinds/0/eye_color natural
+say dogs with two heads
+expect Done. The dogs have two heads now.
+expect-doc /creatures/kinds/0/heads 2
+say give the dogs wings
+expect The dogs have wings
+expect-doc /creatures/kinds/0/wings 2.44
+say make the dogs metal
+expect Done. The dogs are metal now.
+expect-doc /creatures/kinds/0/metal true
+say no tails for the dogs
+expect Done. The dogs have no tails now.
+expect-doc /creatures/kinds/0/tail_length 0
+say make the spiders faster
+expect The speed of the spiders is 1.5 times normal
+expect-doc /creatures/kinds/1/speed 1.5
+expect-doc /settings/creature_speed 1
+say spiders bite harder
+expect-doc /creatures/kinds/1/bite 1.5
+say more spiders than dogs
+expect-doc /creatures/kinds/1/share 2
+say make the spiders huge
+expect The spiders are 3 times their normal size
+expect-doc /creatures/kinds/1/size 3
+say make the spiders giant
+expect-doc /creatures/kinds/1/size 2
+# What the rules do not understand is named; the rest of the line is done.
+say make the spiders tougher and teach them chess
+expect I did not understand: teach chess
+expect-doc /creatures/kinds/1/health 1.5
+# One kind only named by an old wording: no kind is meant, the setting of all creatures changes as before.
+say make the creatures giant
+expect-doc /settings/creature_size 2
+say set creatures size back to normal
+expect-doc /settings/creature_size 1
+
+# Spawned now, in front of the player, and cleared. No packs come by themselves from here on (the called
+# creatures stay, and stand for a moment where they appeared), so the pictures show what was called; the
+# dead lie for some seconds, the next ones are called when they are gone.
+say no creatures
+expect-doc /settings/creature_packs 0
+tp 60 0.5 30
+look 90 -3
+wait 0.5
+expect-count creatures = 0
+say spawn five giant spiders
+expect Done. Five spiders are in front of you.
+wait 0.7
+expect-count kind:spider = 5
+expect-count creatures = 5
+shot said-spiders
+say kill all creatures
+expect Done. Every creature around you drops dead.
+wait 0.3
+expect-count creatures = 0
+expect-count bodies = 5
+expect-count bodies = 0
+say spawn three dogs
+expect Done. Three dogs are in front of you.
+wait 0.7
+expect-count kind:dog = 3
+shot said-dogs
+# A body changes on the living creatures at once.
+say give the dogs six legs and long necks
+expect The dogs have six legs now
+say make the dogs glow orange
+expect-doc /creatures/kinds/0/glow 0.8
+expect-doc /creatures/kinds/0/color orange
+expect-count kind:dog = 3
+# A step nearer, to count legs and heads.
+tp 63 0.5 30
+wait 0.3
+shot said-dogs-changed
+tp 60 0.5 30
+say kill the dogs
+expect Done. The dogs around you drop dead.
+wait 0.3
+expect-count kind:dog = 0
+expect-count bodies = 0
+
+# More bodies by voice: upright, horns, spikes, eyes, segments, flying; a kind that is not there yet is made
+# by the spawn, to come only when called.
+say spawn three bears
+expect New kind: bears, they come only when called. Three bears are in front of you.
+expect-doc /creatures/kinds/2/name bear
+expect-doc /creatures/kinds/2/share 0
+say make the bears stand upright
+expect Done. The bears stand upright now.
+say bears with four horns and spikes
+expect-doc /creatures/kinds/2/horns 4
+expect-doc /creatures/kinds/2/spikes 6
+say give the bears six eyes and two pairs of arms
+expect-doc /creatures/kinds/2/eye_pairs 3
+expect-doc /creatures/kinds/2/arms 2
+say make the bears white with red horns
+expect the legs, snouts and horns of the bears are red
+expect-doc /creatures/kinds/2/color white
+expect-doc /creatures/kinds/2/second_color red
+wait 0.7
+expect-count kind:bear = 3
+shot said-bears
+say kill all creatures
+expect-count bodies = 0
+say spawn two flying snakes with wings
+expect Two snakes are in front of you
+expect-doc /creatures/kinds/3/name snake
+expect-doc /creatures/kinds/3/hover 2
+say give the snakes eight segments and three heads
+expect-doc /creatures/kinds/3/segments 8
+expect-doc /creatures/kinds/3/heads 3
+expect-count kind:snake = 2
+# Thin bodies: some steps nearer for the picture, looking up at them.
+tp 63 0.5 30
+look 90 8
+wait 0.3
+shot said-snakes
+tp 60 0.5 30
+look 90 -3
+say make the snakes walk on the ground again
+expect Done. The snakes walk on the ground now.
+expect-doc /creatures/kinds/3/hover 0
+say kill all creatures
+expect-count bodies = 0
+
+# Nano and colossal by voice: a colossal dragon towers over the street (it stands farther away, to be seen
+# whole), nano dogs are specks at one's feet (they come nearer).
+look 90 14
+say spawn a colossal dragon here
+expect A dragon is in front of you
+expect-doc /creatures/kinds/4/name dragon
+expect-doc /creatures/kinds/4/size 8
+wait 0.7
+expect-count kind:dragon = 1
+shot said-colossal
+say make the dragons godzilla sized
+expect-doc /creatures/kinds/4/size 15
+tp 34 0.5 30
+look 90 22
+wait 0.5
+shot said-godzilla
+tp 60 0.5 30
+say kill all creatures
+expect-count bodies = 0
+say make the dogs nano
+expect-doc /creatures/kinds/0/size 0.1
+look 90 -32
+say spawn five dogs
+wait 0.7
+expect-count kind:dog = 5
+shot said-nano
+look 90 -3
+say make the dogs twice as big
+expect-doc /creatures/kinds/0/size 0.2
+say make the dogs size 1
+expect-doc /creatures/kinds/0/size 1
+say kill all creatures
+wait 0.3
+expect-count creatures = 0
+expect-count bodies = 0
+
+# The AI agent's way for the same: a kind made and spawned in one answer, creatures cleared; its prompt
+# tells how (the log has it).
+say bring me something scary right here
+agent {"creatures": [{"name": "shredder", "base": "scorpion", "size": "3", "color": "red", "heads": 2, "spikes": 8, "lasers": true, "share": 0}], "do": [{"spawn": {"kind": "shredder", "count": 2}}], "say": "Two shredders, right in front of you."}
+expect Two shredders, right in front of you.
+expect-doc /creatures/kinds/5/name shredder
+expect-doc /creatures/kinds/5/base scorpion
+expect-doc /creatures/kinds/5/size 3
+wait 0.7
+expect-count kind:shredder = 2
+shot said-shredders
+agent {"do": ["clear_creatures", {"spawn": {"kind": "spiders", "count": 4}}], "say": "Spiders instead."}
+expect Spiders instead.
+wait 0.7
+expect-count kind:shredder = 0
+expect-count kind:spider = 4
+agent {"creatures": [{"name": "shredder", "remove": true}], "do": ["clear_creatures"], "say": "All gone."}
+expect All gone.
+expect-count creatures = 0
+prompt add purple spiders with ten legs
+
+# Pets of a kind by voice.
+say make the dragons size 1
+say give me a pet dragon
+expect A pet dragon is coming to you
+expect-doc /pet_kind dragon
+expect-doc /settings/pets 1
+wait 2.5
+expect-count pets = 1
+expect-count kind:dragon = 1
+say two pet spiders
+expect 2 pet spiders follow you
+expect-doc /pet_kind spider
+wait 3
+expect-count pets = 2
+expect-count kind:spider = 2
+# A step back, to see them whole.
+tp 51 0.5 30
+wait 0.15
+shot said-pets
+tp 60 0.5 30
+
+# Saved and loaded with the game; a kind removed by voice.
+say save game as spoken zoo
+expect Saved as spoken zoo
+say new game
+expect-doc /creatures/kinds/0/heads 1
+expect-doc /pet_kind dog
+say load game spoken zoo
+expect Loaded spoken zoo
+expect-doc /creatures/kinds/0/heads 2
+expect-doc /creatures/kinds/0/legs 6
+expect-doc /creatures/kinds/1/name spider
+expect-doc /creatures/kinds/1/legs 10
+expect-doc /creatures/kinds/2/name bear
+expect-doc /creatures/kinds/2/horns 4
+expect-doc /creatures/kinds/3/segments 8
+expect-doc /creatures/kinds/4/name dragon
+expect-doc /pet_kind spider
+say remove the bears
+expect Done. The bears are gone.
+say get rid of the snakes
+expect Done. The snakes are gone.
+expect-doc /creatures/kinds/2/name dragon
+say no pets
+say kill all creatures
+dump
+
+# ---- What the review found: each line here was read wrongly before. ----
+
+# Questions and remarks are never carried out (no AI in this run, so they get the fixed answer), whatever
+# command words they have. No packs come by themselves in this part: what lives was called.
+say new game
+expect New game. Everything is as designed.
+agent {"params": {"dogs_grace": 0}, "settings": {"creature_packs": 0, "tame_share": 1, "god_mode": true, "rivals": 0}, "say": "Stage set."}
+expect Stage set.
+tp 60 0.5 30
+look 90 -3
+say How do I add spiders?
+expect I cannot answer questions without the AI.
+say how do I add a kind of creature
+expect I cannot answer questions without the AI.
+say is there a way to remove the dogs
+expect I cannot answer questions without the AI.
+say can dogs have wings?
+expect I cannot answer questions without the AI.
+say there are spiders here
+expect I cannot answer questions without the AI.
+say the dogs are too fast
+expect I cannot answer questions without the AI.
+say I like cats
+expect I cannot answer questions without the AI.
+expect-count kinds = 1
+expect-doc /creatures/kinds/0/speed 1
+expect-doc /settings/tame_share 1
+expect-doc /settings/creature_packs 0
+
+# A kind that is not there is said so; no other kind is changed, no pack is switched off.
+say give the spiders ten legs
+expect There are no spiders.
+expect-doc /creatures/kinds/0/legs 4
+say remove the wolves
+expect There are no wolves.
+expect-count kinds = 1
+
+# Two wishes in one line: each kind gets its own.
+say add giant spiders and make the dogs tiny
+expect Spiders join the dogs
+expect-doc /creatures/kinds/0/size 0.3
+expect-doc /creatures/kinds/1/name spider
+expect-doc /creatures/kinds/1/size 2
+expect-doc /settings/creature_size 1
+say make the dogs purple and the spiders green
+expect Done. The dogs are purple. The spiders are green.
+expect-doc /creatures/kinds/0/color purple
+expect-doc /creatures/kinds/1/color green
+say give the dogs wings and the spiders horns
+expect-doc /creatures/kinds/0/horns 0
+expect-doc /creatures/kinds/1/horns 2
+expect-doc /creatures/kinds/1/wings 0
+
+# A kind named among several: its own numbers, not the setting of all creatures.
+say set the health of the spiders to 2
+expect Done. The health of the spiders is 2 times normal.
+expect-doc /creatures/kinds/1/health 2
+expect-doc /settings/creature_health 1
+say increase the size of the dogs
+expect-doc /creatures/kinds/0/size 0.45
+expect-doc /settings/creature_size 1
+say set the speed of the spiders to 3
+expect-doc /creatures/kinds/1/speed 3
+expect-doc /settings/creature_speed 1
+say reset the spiders
+expect Done. The spiders are as designed again.
+expect-doc /creatures/kinds/1/health 1
+expect-doc /creatures/kinds/1/color natural
+
+# Wings are the creatures' when a kind has some; the buildings keep theirs.
+say no wings
+expect The dogs have no wings now
+expect-doc /creatures/kinds/0/wings 0
+expect-doc /settings/building_wings 1
+
+# A verb the rules do not know does nothing, also without the AI; no kind is wiped.
+say stop the spiders
+expect I do not understand that wish without the AI.
+say let the dogs sleep
+expect I do not understand that wish without the AI.
+say don't add bears
+expect-count kinds = 2
+expect-doc /creatures/kinds/0/name dog
+expect-doc /creatures/kinds/1/name spider
+
+# One kind becomes another, several come at once, only one stays.
+say turn the spiders into wolves
+expect The spiders are gone, wolves join the dogs
+expect-count kinds = 2
+say add bears, rats and ants
+expect-doc /creatures/kinds/2/name bear
+expect-doc /creatures/kinds/3/name rat
+expect-doc /creatures/kinds/4/name ant
+say give the bears two horns
+say make the bears white with red horns
+expect the legs, snouts and horns of the bears are red
+say no dogs, only wolves
+expect Done. The creatures are wolves.
+expect-doc /creatures/kinds/0/name wolf
+expect-count kinds = 1
+expect-doc /settings/creature_packs 0
+
+# A number of creatures asked for in any way comes now; the number of packs stays.
+say give me five rats
+expect Five rats are in front of you
+wait 0.7
+expect-count kind:rat = 5
+expect-doc /settings/creature_packs 0
+say fourteen ants please
+expect Fourteen ants are in front of you
+wait 0.7
+expect-count kind:ant = 14
+shot fixed-counted
+say destroy all creatures
+expect Done. Every creature around you drops dead.
+expect-count bodies = 0
+
+# Pets: an unknown creature is no pet of another kind, and a pet sent away is no kind removed.
+say give me a pet rat
+expect-doc /pet_kind rat
+expect-doc /settings/pets 1
+say give me a pet unicorn
+expect I know no creature called unicorn.
+expect-doc /pet_kind rat
+expect-doc /settings/pets 1
+say get rid of my pet rat
+expect Done. No pets now.
+expect-doc /settings/pets 0
+expect-doc /creatures/kinds/1/name rat
+
+# What the agent's answer could not do is said after its sentence.
+say bring me a kraken
+agent {"do": [{"spawn": {"kind": "kraken", "count": 2}}], "say": "Two krakens are in front of you."}
+expect I know no creature called kraken.
+say my pet shall be a phoenix
+agent {"pet_kind": "phoenix", "say": "A phoenix."}
+expect no kind of creature is called phoenix
+expect-doc /pet_kind rat
+
+# No number that is none.
+say set gravity to nan
+expect-doc /settings/gravity 1
+
+# At most 100 creatures live: the watch says how many came.
+say spawn 30 rats
+expect Thirty rats are in front of you
+wait 0.3
+say spawn 30 rats
+wait 0.3
+say spawn 30 rats
+wait 0.3
+say spawn 30 rats
+expect No room for more
+expect-count creatures = 100
+say spawn 30 rats
+expect No room for more creatures: 100 live already.
+say kill all creatures
+expect Done. Every creature around you drops dead.
+dump

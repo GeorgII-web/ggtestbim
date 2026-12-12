@@ -8,11 +8,16 @@
 //! strangers that noticed, a rope) and the knowledge cards the question is about, so the player can ask how the
 //! dogs, strangers, night, artifacts and tools work, plus the player's pets and every setting changed from
 //! the design. A line that is a command changes the game and is confirmed instead: a simple one by the rules
-//! at once (`commands`: "make the trees red", "turn the dogs into spiders"), any other or compound wish ("make
-//! the dogs giant pink friendly bears") by the AI agent, which sees every setting and answers with the changes
-//! (`agent_prompt`, `agent_reply`; waits up to `ASK_WAIT` s). Commands are carried out by `carry_out` on the
-//! `GameState`: the old ones directly, a `Command::Patch` through `game::apply` (confirmed with its report), a
-//! `Command::Game` through `game::run` (save, load, list, delete, new game). The title shows the game: "WATCH"
+//! at once (`commands::read`, which knows the game's kinds of creatures: "make the trees red", "turn the dogs
+//! into spiders", "add giant spiders", "give the spiders ten legs", "spawn five spiders"), any other or
+//! compound wish ("make the dogs giant pink friendly bears") and a line the rules read only in part by the AI
+//! agent, which sees every setting and answers with the changes (`agent_prompt`, `agent_reply`; waits up to
+//! `ASK_WAIT` s); without the agent the rules' part is done and the watch names the words it did not
+//! understand (`carry_all`, `in_one`). Commands are carried out by `carry_out` on the `GameState`: the old
+//! ones directly, a `Command::Patch` through `game::apply` (confirmed with its report), a `Command::Game`
+//! through `game::run` (save, load, list, delete, new game), a `Command::Act` through the creatures' order
+//! queue (`dogs::Orders`: creatures called in front of the player, the living ones cleared). The facts name
+//! the kinds of creatures and, with several kinds, how many of each are near. The title shows the game: "WATCH"
 //! for the designed one, "WATCH - lava world" for a named one, with a star while it has unsaved changes.
 //! Every message is read aloud (`Voice`): an AI answer once it is complete, a fixed sentence once no AI takes
 //! the alert over; a typed question is not.
@@ -32,12 +37,12 @@ use bevy::prelude::*;
 use crate::ai::{Ai, MODELS, Status, missing_bytes};
 use crate::artifacts::Found;
 use crate::commands::{
-    AGENT_SYSTEM, Command, agent_prompt, agent_reply, changed, confirm, is_command_like,
-    is_compound, param_changed, parse,
+    AGENT_SYSTEM, Action, Command, Reading, SPAWN_MOST, agent_prompt, agent_reply, changed,
+    confirm, is_command_like, param_changed, read,
 };
 use crate::daylight::{DayTime, sun_height};
 use crate::director::{Director, Style};
-use crate::dogs::DogIntel;
+use crate::dogs::{DogIntel, MOST_LIVING};
 use crate::game::{GameState, Games};
 use crate::knowledge::{Card, Moment, TONES, cards_for, tip_card};
 use crate::level::{Level, Rng};
@@ -45,7 +50,7 @@ use crate::mic::Mic;
 use crate::player::{MAX_HEALTH, Player};
 use crate::rivals::RivalIntel;
 use crate::targets::{Blip, Killed, Kind};
-use crate::tuning::Tuning;
+use crate::tuning::{Knob, Tuning};
 use crate::voice::Voice;
 
 pub struct WatchPlugin;
@@ -275,7 +280,7 @@ fn facts(
         .count();
     let pets = blips.iter().filter(|(b, _)| b.0 == Kind::Pet).count();
     let pets = if pets > 0 {
-        format!(" My pets with me: {pets}.")
+        format!(" My pets with me: {pets} ({}).", tuning.pet_kind().plural())
     } else {
         String::new()
     };
@@ -321,14 +326,29 @@ fn facts(
         .seen_ago
         .map(|s| format!(" The dogs saw me {s:.0} s ago."))
         .unwrap_or_default();
+    // The hostile ones near by kind, when there are several kinds ("3 spiders, 2 dogs").
+    let by_kind = if tuning.kinds().len() > 1 && !intel.near.is_empty() {
+        let list: Vec<String> = intel
+            .near
+            .iter()
+            .map(|(name, n)| match n {
+                1 => format!("1 {name}"),
+                n => format!("{n} {}", crate::creatures::plural(name)),
+            })
+            .collect();
+        format!(" ({})", list.join(", "))
+    } else {
+        String::new()
+    };
     format!(
         "Time {:02}:{:02} ({night}, {next} in {until:.0} min). Health {:.0} of {MAX_HEALTH:.0}. Artifacts \
-         carried: {}. Hostile {} within {NEAR:.0} m: {dogs}. {packs}{seen} Strangers that noticed me:          {watching}.{pets}{}{}{settings} {}",
+         carried: {}. Hostile {} within {NEAR:.0} m: {dogs}{by_kind}. {packs}{seen} Strangers that noticed \
+         me: {watching}.{pets}{}{}{settings} {}",
         minutes / 60,
         minutes % 60,
         player.health,
         found.0,
-        tuning.species.plural(),
+        tuning.kinds_text(),
         if player.rope.is_some() {
             " I am hanging on a rope."
         } else {
@@ -340,12 +360,73 @@ fn facts(
 }
 
 /// Carries out a command and returns the watch's confirmation. A change of the game marks it as unsaved
-/// (`GameState::touch`).
-fn carry_out(cmd: &Command, game: &mut GameState, player: &mut Player) -> String {
+/// (`GameState::touch`). What could not be done (an unknown creature, a value skipped, no room for more
+/// creatures) is also added to `trouble`, for an answer that is not the confirmation (`agent_answer`).
+fn carry_out(
+    cmd: &Command,
+    game: &mut GameState,
+    player: &mut Player,
+    trouble: &mut Vec<String>,
+) -> String {
     let mut value = 0.0;
+    // An answer that says what was not done.
+    let mut refused = |text: String| {
+        trouble.push(text.clone());
+        text
+    };
     match cmd {
-        Command::Patch(doc) => return game.patch(doc).confirm(),
+        Command::Patch(doc) => {
+            let report = game.patch(doc);
+            if !report.skipped.is_empty() {
+                trouble.push(format!("I skipped: {}.", report.skipped.join("; ")));
+            }
+            return report.confirm();
+        }
         Command::Game(op) => return game.run(op),
+        Command::Say(text) => return text.clone(),
+        Command::Act(Action::Spawn { kind, count }) => {
+            // The kind by its name as spoken; one that is not there yet but names a preset is made, to
+            // come only when called.
+            if game.tuning.find_kind(kind).is_none() && crate::creatures::base_of(kind).is_some() {
+                game.patch(&serde_json::json!({"creatures": [{"name": kind, "share": 0}]}));
+            }
+            let Some(at) = game.tuning.find_kind(kind) else {
+                return refused(format!("I know no creature called {kind}."));
+            };
+            let name = game.tuning.kinds()[at].name.clone();
+            let count = (*count).clamp(1, SPAWN_MOST);
+            // As many as there is room for.
+            let came = game.orders.spawn(&name, count);
+            if came == 0 {
+                return refused(format!(
+                    "No room for more creatures: {MOST_LIVING} live already."
+                ));
+            }
+            let said = confirm(
+                &Command::Act(Action::Spawn {
+                    kind: name,
+                    count: came,
+                }),
+                0.0,
+            );
+            if came < count {
+                return refused(format!(
+                    "{said} No room for more: {MOST_LIVING} creatures live."
+                ));
+            }
+            return said;
+        }
+        Command::Act(Action::ClearCreatures(kind)) => {
+            let name = match kind {
+                None => None,
+                Some(kind) => match game.tuning.find_kind(kind) {
+                    Some(at) => Some(game.tuning.kinds()[at].name.clone()),
+                    None => return refused(format!("I know no creature called {kind}.")),
+                },
+            };
+            game.orders.clear(name.as_deref());
+            return confirm(&Command::Act(Action::ClearCreatures(name)), 0.0);
+        }
         Command::TreeColor(c) => {
             game.look.color = c.map(|(_, color)| color);
             game.look.haunted = true;
@@ -364,26 +445,87 @@ fn carry_out(cmd: &Command, game: &mut GameState, player: &mut Player) -> String
         Command::Heal => player.health = MAX_HEALTH,
         Command::GiveArtifacts(n) => game.found.0 += n,
         Command::ResetAll => game.reset(),
-        Command::Species(s) => game.tuning.species = *s,
-        Command::CreatureColor(c) => game.tuning.color = *c,
-        Command::EyeColor(c) => game.tuning.eyes = *c,
+        Command::Species(s) => game.tuning.set_species(*s),
+        Command::CreatureColor(c) => game.tuning.paint_creatures(c.map(|c| c.1)),
+        Command::EyeColor(c) => game.tuning.paint_eyes(c.map(|c| c.1)),
     }
     game.touch();
+    // Pets of a chosen kind are named by it.
+    if let (Command::Tune(Knob::Pets, _), Some(_)) = (cmd, game.tuning.pet_choice())
+        && value >= 1.0
+    {
+        let kind = game.tuning.pet_kind();
+        return if value == 1.0 {
+            format!(
+                "Done. A pet {} is coming to you: it fights for you.",
+                kind.name
+            )
+        } else {
+            format!(
+                "Done. {value:.0} pet {} follow you and fight for you.",
+                kind.plural()
+            )
+        };
+    }
     confirm(cmd, value)
 }
 
+/// Carries out what the rules read in a line, in order, and returns the watch's answer: the confirmations
+/// in one go ("Done. New kind: spiders, they come only when called. Five spiders are in front of you."), and
+/// the words the rules did not understand, when there are any (the AI agent was not there to read them).
+fn carry_all(reading: &Reading, game: &mut GameState, player: &mut Player) -> String {
+    let said: Vec<String> = reading
+        .commands
+        .iter()
+        .map(|cmd| carry_out(cmd, game, player, &mut Vec::new()))
+        .collect();
+    in_one(&said, &reading.rest)
+}
+
+/// Several confirmations as one answer: "Done." only once, a part that changed nothing ("spawn five giant
+/// spiders" when the spiders are giant already) left out next to one that did something, and the words nobody
+/// understood at the end.
+fn in_one(said: &[String], rest: &[String]) -> String {
+    let did: Vec<&String> = said
+        .iter()
+        .filter(|s| !s.starts_with("Nothing to change"))
+        .collect();
+    let said: Vec<&String> = match did.is_empty() {
+        true => said.iter().take(1).collect(),
+        false => did,
+    };
+    let mut text = String::new();
+    for said in said {
+        let said = match text.is_empty() {
+            true => said.as_str(),
+            false => said.strip_prefix("Done. ").unwrap_or(said),
+        };
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(said);
+    }
+    if !rest.is_empty() {
+        text.push_str(&format!(" I did not understand: {}.", rest.join(" ")));
+    }
+    text
+}
+
 /// Carries out the AI agent's answer to a wish. The message for the player: the agent's sentence, with the
-/// result of a game operation after it (the agent cannot know whether a game was found); without a sentence
-/// the confirmations.
+/// result of a game operation after it (the agent cannot know whether a game was found) and what could not
+/// be done (an unknown creature, a skipped value: the agent's sentence does not know of it); without a
+/// sentence the confirmations.
 fn agent_answer(answer: &str, game: &mut GameState, player: &mut Player) -> String {
     let (cmds, say) = agent_reply(answer);
     let mut done = Vec::new();
     let mut results = Vec::new();
     for cmd in &cmds {
-        let text = carry_out(cmd, game, player);
+        let mut trouble = Vec::new();
+        let text = carry_out(cmd, game, player, &mut trouble);
         if matches!(cmd, Command::Game(_)) {
             results.push(text.clone());
         }
+        results.append(&mut trouble);
         done.push(text);
     }
     match (say, done.is_empty()) {
@@ -520,10 +662,10 @@ fn keys(
     if let Some(q) = w.submitted.take() {
         // A simple command changes the game at once by the rules; any other command and every compound wish
         // goes to the AI agent (the rules too when the AI is busy); anything else is a question.
-        let rule = parse(&q);
-        // A game operation is never a compound wish: the name of a game may hold any words.
-        let compound = is_compound(&q) && !matches!(rule, Some(Command::Game(_)));
-        let for_agent = compound || (rule.is_none() && is_command_like(&q));
+        let rule = read(&q, &game.tuning);
+        // What the rules did not read whole is the agent's: a compound wish, a command they do not know.
+        let for_agent = !rule.whole
+            && (!rule.commands.is_empty() || !rule.rest.is_empty() || is_command_like(&q));
         if for_agent && ai.status == Status::Ready {
             let (parts, games) = game.split();
             if ai.ask(AGENT_SYSTEM, &agent_prompt(&parts, games, &q)) {
@@ -533,14 +675,21 @@ fn keys(
                 return;
             }
         }
-        if let Some(cmd) = rule {
-            w.message = carry_out(&cmd, &mut game, player);
+        if !rule.commands.is_empty() {
+            w.message = carry_all(&rule, &mut game, player);
             w.follow_ai = false;
             return;
         }
-        // With the AI off (a scripted run) nobody else takes the line: the watch says so at once.
+        // With the AI off (a scripted run) nobody else takes the line: the watch says so at once, with
+        // the words the rules did not know when they read the rest.
         if ai.status == Status::Off {
-            w.message = if for_agent { NO_AGENT } else { NO_ANSWER }.into();
+            w.message = match (for_agent, rule.rest.is_empty()) {
+                (true, false) => {
+                    format!("{NO_AGENT} I did not understand: {}.", rule.rest.join(" "))
+                }
+                (true, true) => NO_AGENT.into(),
+                (false, _) => NO_ANSWER.into(),
+            };
             w.follow_ai = false;
             return;
         }
@@ -786,5 +935,53 @@ fn show_title(games: Res<Games>, mut title: Single<&mut Text, With<WatchTitle>>)
     let text = games.title();
     if title.0 != text {
         title.0 = text;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The confirmations of one line read as one answer.
+    #[test]
+    fn confirmations_in_one_answer() {
+        let said = |texts: &[&str], rest: &[&str]| {
+            let texts: Vec<String> = texts.iter().map(|t| t.to_string()).collect();
+            let rest: Vec<String> = rest.iter().map(|t| t.to_string()).collect();
+            in_one(&texts, &rest)
+        };
+        assert_eq!(
+            said(
+                &[
+                    "Done. New kind: bears, they come only when called.",
+                    "Done. Three bears are in front of you."
+                ],
+                &[]
+            ),
+            "Done. New kind: bears, they come only when called. Three bears are in front of you."
+        );
+        // A part that changed nothing is left out next to one that did something; alone it is the answer.
+        assert_eq!(
+            said(
+                &[
+                    "Nothing to change: it is already so.",
+                    "Done. Five spiders are in front of you."
+                ],
+                &[]
+            ),
+            "Done. Five spiders are in front of you."
+        );
+        assert_eq!(
+            said(&["Nothing to change: it is already so."], &[]),
+            "Nothing to change: it is already so."
+        );
+        assert_eq!(
+            said(
+                &["Done. The health of the spiders is 1.5 times normal."],
+                &["teach", "chess"]
+            ),
+            "Done. The health of the spiders is 1.5 times normal. I did not understand: teach chess."
+        );
+        assert_eq!(said(&[], &[]), "");
     }
 }

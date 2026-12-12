@@ -24,11 +24,11 @@ say stop the trees changing
 expect-doc /trees/still true
 say turn the dogs into spiders
 expect The creatures are spiders now
-expect-doc /creatures_look/species spider
+expect-doc /creatures/kinds/0/base spider
 say make the dogs pink
-expect-doc /creatures_look/creature_color pink
+expect-doc /creatures/kinds/0/color pink
 say make their eyes green
-expect-doc /creatures_look/eye_color green
+expect-doc /creatures/kinds/0/eye_color green
 
 # A6: the title marks unsaved changes and shows the name. A2: save, new game, load, list, delete.
 expect-title WATCH *
@@ -54,8 +54,8 @@ expect-doc /settings/time_speed 1
 expect-doc /params/dogs_chase_speed 9.5
 expect-doc /trees/color natural
 expect-doc /trees/still false
-expect-doc /creatures_look/species dog
-expect-doc /creatures_look/creature_color natural
+expect-doc /creatures/kinds/0/base dog
+expect-doc /creatures/kinds/0/color natural
 say which games do I have
 expect Your games: lava world.
 say load game lava world
@@ -67,9 +67,9 @@ expect-doc /settings/time_speed 0
 expect-doc /params/dogs_chase_speed 12
 expect-doc /trees/color red
 expect-doc /trees/still true
-expect-doc /creatures_look/species spider
-expect-doc /creatures_look/creature_color pink
-expect-doc /creatures_look/eye_color green
+expect-doc /creatures/kinds/0/base spider
+expect-doc /creatures/kinds/0/color pink
+expect-doc /creatures/kinds/0/eye_color green
 say new game
 say open the Lava World game
 expect Loaded lava world
@@ -89,7 +89,7 @@ expect No game called lava world
 
 # A4: an agent's answer goes the same way; a wish the rules do not know is answered at once without the AI.
 say new game
-say make it rain frogs
+say make it rain marbles
 expect I do not understand that wish without the AI
 agent {"set": {"gravity": 2}, "say": "Heavy now."}
 expect Heavy now.
