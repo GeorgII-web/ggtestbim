@@ -414,6 +414,8 @@ pub(crate) struct Rival {
     seen_for: f32,
     react: f32,
     fire_in: f32,
+    /// Seconds until it may fire an artifact again.
+    blast_in: f32,
     ammo: u32,
     reload: Option<f32>,
     crouch: bool,
@@ -725,6 +727,7 @@ fn new_rival(rng: &mut Rng, at: Vec3) -> Rival {
         seen_for: 0.0,
         react: rng.range(REACT().0, REACT().1),
         fire_in: 0.0,
+        blast_in: 0.0,
         ammo: MAGAZINE,
         reload: None,
         crouch: false,
@@ -1195,6 +1198,33 @@ struct Seen {
     open: bool,
     hunts: bool,
     bonus: f32,
+    /// A creature taller than `BIG_BODY`: worth an artifact.
+    big: bool,
+}
+
+/// A creature at least this tall is worth an artifact (m); so are `CROWD` foes within the blast's reach.
+const BIG_BODY: f32 = 2.0;
+const CROWD: usize = 3;
+/// Seconds between one player's artifact shots.
+const BLAST_GAP: f32 = 8.0;
+/// An enemy blasts the wall the player hides behind within this many metres, while its sighting is this
+/// many seconds old at most.
+const WALL_RANGE: f32 = 35.0;
+const WALL_FRESH: f32 = 10.0;
+/// A blast's reach in radii (`destruction`: no damage beyond twice the radius).
+const BLAST_REACH: f32 = 2.0;
+/// An artifact that hits a creature or a player kills it, like the artifact gun.
+const ARTIFACT_KILL: f32 = 1.0e6;
+
+/// Whether a foe is worth an artifact: a big creature, or `crowd` foes within the blast's reach.
+fn worth_artifact(big: bool, crowd: usize) -> bool {
+    big || crowd >= CROWD
+}
+
+/// Whether a blast at `at` with reach `reach` spares the shooter at `me` and the player at `feet` (an enemy
+/// may hit the player).
+fn blast_safe(at: Vec3, me: Vec3, feet: Vec3, reach: f32, may_hit_player: bool) -> bool {
+    at.distance(me) > reach && (may_hit_player || at.distance(feet) > reach)
 }
 
 /// A rival's side from its rolls and the shares: neutral below the neutral share, else an enemy below the
@@ -1358,6 +1388,7 @@ fn think(
             open: player.since_spawn > GRACE(),
             hunts: false,
             bonus: 8.0,
+            big: false,
         });
     }
     for (e, tf, s, b, sided) in &others {
@@ -1377,6 +1408,7 @@ fn think(
             open: true,
             hunts: sided.hunts,
             bonus,
+            big: b.0 == Kind::Dog && s.height >= BIG_BODY,
         });
     }
     // Sides from the shares, live; rivals of the other side are targets too.
@@ -1403,6 +1435,7 @@ fn think(
             open: true,
             hunts: false,
             bonus: 0.0,
+            big: false,
         });
     }
     let arts: Vec<(Entity, Vec3)> = artifacts
@@ -1810,6 +1843,61 @@ fn think(
         tf.rotation = Quat::from_rotation_y(r.yaw);
         tf.scale = Vec3::new(1.0, if r.crouch { LOW() / TALL() } else { 1.0 }, 1.0) * size;
 
+        // An artifact it carries, fired as a blast: at a big creature or a crowd of foes, by an enemy also at
+        // the wall the player hides behind; never with itself in the blast, nor the player unless an enemy
+        // fires. A hit kills, like the artifact gun.
+        r.blast_in = (r.blast_in - dt).max(0.0);
+        if r.artifacts > 0
+            && r.blast_in <= 0.0
+            && r.reload.is_none()
+            && r.moving.is_none()
+            && !player.dead
+        {
+            let radius = tuning.get(Knob::ArtifactBlast).max(1.0) * tuning.get(Knob::BlastSize);
+            let reach = radius * BLAST_REACH + 1.0;
+            let muzzle = p + Vec3::Y * 1.36 * size;
+            let at_foe = foe.filter(|_| r.seen_for >= r.react).and_then(|(tgt, at)| {
+                let big = seen.iter().find(|s| s.tgt == tgt)?.big;
+                let crowd = seen
+                    .iter()
+                    .filter(|o| o.tgt != Tgt::Ent(me) && o.at.distance(at) < reach)
+                    .filter(|o| crate::targets::foe((Group::Player, side), (o.group, o.side)))
+                    .count();
+                worth_artifact(big, crowd).then_some((Some(tgt), at))
+            });
+            let at_wall = || {
+                let (place, t) = r.knows.filter(|_| enemy && foe.is_none())?;
+                if now - t > WALL_FRESH || place.distance(p) > WALL_RANGE {
+                    return None;
+                }
+                let to = place + Vec3::Y * 1.0;
+                let dir = (to - muzzle).normalize_or_zero();
+                let (hit, _) = level.raycast(muzzle, dir, to.distance(muzzle))?;
+                Some((None, muzzle + dir * hit))
+            };
+            if let Some((tgt, at)) = at_foe.or_else(at_wall)
+                && blast_safe(at, p, player.feet(), reach, enemy)
+            {
+                r.artifacts -= 1;
+                r.blast_in = BLAST_GAP;
+                r.fire_in = r.fire_in.max(1.0);
+                sound.play_pitched(Sfx::Shot, Some(muzzle), 1.0, 0.6);
+                noises.make(p, HEAR_SHOT());
+                spawn_tracer(&mut commands, &assets, muzzle, at);
+                blasts.push(crate::destruction::Blast {
+                    center: at,
+                    radius,
+                    power: crate::arsenal::ARTIFACT_POWER,
+                    by_player: false,
+                });
+                if let Some(t @ Tgt::Ent(_)) = tgt
+                    && r.rng.chance((r.aim * aim_k + 0.3).min(0.95))
+                {
+                    damage.push((t, ARTIFACT_KILL, me));
+                }
+            }
+        }
+
         // Shoot.
         r.fire_in -= dt;
         if let Some(t) = r.reload.as_mut() {
@@ -2086,6 +2174,36 @@ fn die(
 mod tests {
     use super::*;
     use crate::level::test_building;
+
+    /// An artifact goes at a big creature or a crowd, never into a blast that reaches the shooter, nor the
+    /// player unless an enemy fires.
+    #[test]
+    fn artifacts_fired() {
+        assert!(worth_artifact(true, 1));
+        assert!(worth_artifact(false, CROWD));
+        assert!(!worth_artifact(false, CROWD - 1));
+        let (me, feet, reach) = (Vec3::ZERO, Vec3::new(0.0, 0.0, 30.0), 6.0);
+        assert!(blast_safe(
+            Vec3::new(20.0, 0.0, 0.0),
+            me,
+            feet,
+            reach,
+            false
+        ));
+        assert!(
+            !blast_safe(Vec3::new(4.0, 0.0, 0.0), me, feet, reach, true),
+            "itself"
+        );
+        let near_player = Vec3::new(0.0, 0.0, 27.0);
+        assert!(
+            !blast_safe(near_player, me, feet, reach, false),
+            "a friend spares the player"
+        );
+        assert!(
+            blast_safe(near_player, me, feet, reach, true),
+            "an enemy does not"
+        );
+    }
 
     /// As designed the other players shoot their own pistol as before; another weapon scales damage, rate,
     /// aim and range against the player's pistol and brings its blast; the pistol itself changes nothing.

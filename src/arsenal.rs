@@ -42,7 +42,7 @@ const SETTLE: f32 = 3.0;
 const BLAST_HP: f32 = 120.0;
 /// The blast power of an explosive bullet (the bullet blast setting) and of an artifact.
 const BULLET_POWER: f32 = 0.4;
-const ARTIFACT_POWER: f32 = 1.5;
+pub(crate) const ARTIFACT_POWER: f32 = 1.5;
 
 /// What a weapon shoots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
