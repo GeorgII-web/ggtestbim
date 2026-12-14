@@ -410,8 +410,9 @@ pack size. A kind's body starts from a preset (dog, wolf, cat, rat, spider, bear
 centipede, ant, crab, scorpion, dragon, dinosaur, horse, giraffe, elephant, humanoid, ghost, worm, frog) and \
 every part of it is a number: up to 16 legs or none, up to 5 heads, a longer neck or tail, more body \
 segments, horns, spikes, arms, wings, an upright stance, a glow, a hover height, its colours. Sizes go from \
-0.05 (nano) to 30 (colossal): a big creature reaches farther, bites a player on a rope higher up and sounds \
-deep, a small one squeaks. A change shows on the living creatures at once, and a removed kind's creatures \
+0.05 (nano) to 30 (colossal): a big creature bites harder, has more health, is slower, reaches farther, \
+bites a player on a rope higher up and sounds deep; one twice a dog's size, and the biggest kind, comes \
+alone. A small one is very fast but weak in everything else, and squeaks. A change shows on the living creatures at once, and a removed kind's creatures \
 become one of the kinds left. The watch takes it in plain words: a kind is named by its name, its plural or \
 a near word (\"hounds\", \"kittens\"), \"them\" or \"the creatures\" means all kinds; sizes are nano, tiny, \
 small, big, giant, huge, enormous, colossal, \"godzilla sized\", \"twice as big\" or \"size 5\"; parts are \

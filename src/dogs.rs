@@ -1123,6 +1123,10 @@ struct Form {
     /// How hard its bites hit other creatures, players and strangers: its body's real size against a dog
     /// (`Extent::bulk`: a bear of size 1 bites harder than a rat of size 1; big ones kill small ones fast).
     fight: f32,
+    /// How hard its bites and leaps hit the player for its size (`by_size`).
+    harm: f32,
+    /// Big enough to live alone (`solo`): it never joins a pack and attacks by itself.
+    solo: bool,
 }
 
 impl Default for Form {
@@ -1141,8 +1145,86 @@ impl Default for Form {
             paws: true,
             hover: 0.0,
             fight: 1.0,
+            harm: 1.0,
+            solo: false,
         }
     }
+}
+
+#[allow(non_snake_case)]
+#[inline]
+fn SIZE_BITE() -> f32 {
+    crate::params::get(crate::params::DOGS_SIZE_BITE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn SIZE_HEALTH() -> f32 {
+    crate::params::get(crate::params::DOGS_SIZE_HEALTH)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn SIZE_SPEED() -> f32 {
+    crate::params::get(crate::params::DOGS_SIZE_SPEED)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn SOLO_BULK() -> f32 {
+    crate::params::get(crate::params::DOGS_SOLO_BULK)
+}
+
+/// What size makes of a creature, as factors on its kind and the settings: bigger ones bite harder, have
+/// more health and are slower; small ones are fast and weaker in everything else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BySize {
+    bite: f32,
+    health: f32,
+    speed: f32,
+}
+
+/// The factors of a creature of this `bulk` (its body against a designed dog of size 1, `Extent::bulk`).
+fn by_size(bulk: f32) -> BySize {
+    let bulk = bulk.max(0.01);
+    BySize {
+        bite: bulk.clamp(0.2, 8.0).powf(SIZE_BITE()),
+        health: bulk.powf(SIZE_HEALTH()).clamp(0.1, 10.0),
+        speed: bulk.powf(-SIZE_SPEED()).clamp(0.35, 3.0),
+    }
+}
+
+/// Whether kind `i` comes alone, from every kind's bulk: one at least `SOLO_BULK` big, or the biggest of
+/// several kinds (`SOLO_BULK` 0: none).
+fn solo(bulks: &[f32], i: usize) -> bool {
+    let at = SOLO_BULK();
+    at > 0.0
+        && (bulks[i] >= at
+            || (bulks.len() > 1
+                && bulks
+                    .iter()
+                    .enumerate()
+                    .all(|(j, &b)| j == i || b < bulks[i])))
+}
+
+/// A pack of `n` for a kind this big: one when it comes alone, fewer by its bulk when bigger than a dog.
+fn pack_by_size(n: u32, bulk: f32, alone: bool) -> u32 {
+    if alone {
+        1
+    } else if bulk > 1.0 && SOLO_BULK() > 0.0 {
+        ((n as f32 / bulk).round() as u32).max(1)
+    } else {
+        n
+    }
+}
+
+/// Every kind's bulk at its own size and the size setting (its creatures' own sizes aside).
+fn kind_bulks(kinds: &[creatures::Kind], tuning: &Tuning) -> Vec<f32> {
+    kinds
+        .iter()
+        .map(|k| {
+            k.body
+                .extent()
+                .bulk((k.size * tuning.get(Knob::Size)).clamp(SCALE.0, SCALE.1))
+        })
+        .collect()
 }
 
 /// The scale a creature is drawn and measured in stays in here, whatever its own size, its kind's and the
@@ -1689,10 +1771,11 @@ fn spawn_dogs(
         .filter(|d| !d.2.pet && !d.3)
         .map(|d| d.2.kind.as_str())
         .collect();
-    let Some(kind) = creatures::pick(kinds, &living, rng.unit()) else {
+    let Some(i) = creatures::pick(kinds, &living, rng.unit()) else {
         return;
     };
-    let kind = &kinds[kind];
+    let kind = &kinds[i];
+    let bulks = kind_bulks(kinds, &tuning);
     let kind_roll = rng.unit();
     let side_roll = rng.unit();
     if let Some((p, along_z)) = street_spot(&level, eye, rng, SPAWN_DIST()) {
@@ -1716,6 +1799,8 @@ fn spawn_dogs(
             * kind.pack)
             .round() as u32)
             .max(1);
+        // Big ones come in smaller packs, the biggest alone.
+        let n = pack_by_size(n, bulks[i], solo(&bulks, i));
         let heading = rng.range(0.0, std::f32::consts::TAU);
         for i in 0..n {
             let off = (i as f32 - n as f32 / 2.0) * 1.6;
@@ -1967,9 +2052,21 @@ fn dress_dogs(
         Without<Killed>,
     >,
     mut orders: ResMut<Orders>,
+    mut bulks: Local<(Vec<creatures::Body>, Vec<f32>)>,
 ) {
     let kinds = tuning.kinds();
     let tame = tuning.get(Knob::Tame);
+    // Every kind's bulk at a scale of 1 (bulk grows with the scale), measured again only when a body changed.
+    if bulks.0.len() != kinds.len() || bulks.0.iter().zip(kinds).any(|(b, k)| *b != k.body) {
+        bulks.0 = kinds.iter().map(|k| k.body).collect();
+        bulks.1 = kinds.iter().map(|k| k.body.extent().bulk(1.0)).collect();
+    }
+    let size_knob = tuning.get(Knob::Size);
+    let kind_bulks: Vec<f32> = kinds
+        .iter()
+        .zip(&bulks.1)
+        .map(|(k, b)| b * (k.size * size_knob).clamp(SCALE.0, SCALE.1))
+        .collect();
     // The kinds a side wish was about: their creatures drop the side they were called as.
     let turned = std::mem::take(&mut orders.bypass_change_detection().turned);
     for (e, mut dog, mut tf, mut body, mut blip, mut sided) in &mut dogs {
@@ -1999,11 +2096,18 @@ fn dress_dogs(
         sided.hunts =
             role == Role::Enemy && matches!(dog.mode, Mode::Chase { .. }) && dog.foe.is_none();
         let scale = (dog.size * kind.size * tuning.get(Knob::Size)).clamp(SCALE.0, SCALE.1);
+        let at = kinds.iter().position(|k| k.name == kind.name);
+        let unit = match at {
+            Some(i) => bulks.1[i],
+            None => kind.body.extent().bulk(1.0),
+        };
+        let bulk = unit * scale;
+        let size = by_size(bulk);
         let look = Look {
             body: kind.body,
             role,
             scale,
-            health: tuning.get(Knob::DogHealth) * kind.health,
+            health: tuning.get(Knob::DogHealth) * kind.health * size.health,
         };
         if dog.dressed != Some(look) {
             dog.dressed = Some(look);
@@ -2078,7 +2182,7 @@ fn dress_dogs(
         // tall it stands and how it sounds against a designed dog of size 1.
         let tall = dog.extent.top * scale;
         dog.form = Form {
-            speed: kind.speed,
+            speed: kind.speed * size.speed,
             bite: kind.bite,
             sight: kind.sight,
             smart: kind.smart,
@@ -2089,7 +2193,9 @@ fn dress_dogs(
             pitch: kind.pitch(tall),
             paws: look.body.get(BodyField::Legs) > 0.0 && look.body.get(BodyField::Hover) == 0.0,
             hover: look.body.get(BodyField::Hover),
-            fight: dog.extent.bulk(scale).clamp(0.2, 8.0),
+            fight: bulk.clamp(0.2, 8.0),
+            harm: size.bite,
+            solo: at.is_some_and(|i| solo(&kind_bulks, i)),
         };
     }
 }
@@ -2860,7 +2966,8 @@ fn run_dogs(
                         * traits.bite()
                         * LEAP_DAMAGE()
                         * tuning.get(Knob::DogBite)
-                        * form.bite,
+                        * form.bite
+                        * form.harm,
                 );
                 sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
                 dog.bite_in = BITE_EVERY();
@@ -2944,8 +3051,10 @@ fn run_dogs(
             dog.path.clear();
         }
 
-        // A lone dog joins the nearest other pack, else it stays alone (and does not attack).
-        let mut alone = role == Role::Enemy && packs.get(&dog.pack).is_some_and(|p| p.1 == 1);
+        // A lone dog joins the nearest other pack, else it stays alone (and does not attack); a creature big
+        // enough to live alone (`Form::solo`) does neither.
+        let mut alone =
+            role == Role::Enemy && !form.solo && packs.get(&dog.pack).is_some_and(|p| p.1 == 1);
         if alone
             && let Some((&other, o)) = packs
                 .iter()
@@ -3508,7 +3617,7 @@ fn run_dogs(
             let bite = BITE_DAMAGE() * traits.bite() * tuning.get(Knob::DogBite) * form.bite;
             if !alone && !player.dead && flat < bite_range && rise < up && rise > -down {
                 dog.bite_in = BITE_EVERY();
-                player.hurt(bite);
+                player.hurt(bite * form.harm);
                 sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
             } else if let Some(&(it, _, group, _, _)) = beings.iter().find(|b| {
                 b.0 != me
@@ -3756,6 +3865,52 @@ fn dog_death(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Size as designed: a dog of size 1 is as designed; bigger ones bite harder, have more health and are
+    /// slower, small ones are fast and weak; the biggest kind and any twice a dog's size come alone, a bigger
+    /// one in a smaller pack.
+    #[test]
+    fn size_makes_strong_or_fast() {
+        let dog = by_size(1.0);
+        assert_eq!(
+            dog,
+            BySize {
+                bite: 1.0,
+                health: 1.0,
+                speed: 1.0
+            }
+        );
+        let (big, small) = (by_size(4.0), by_size(0.25));
+        assert!(
+            big.bite > 3.0 && big.health > 3.0 && big.speed < 0.6,
+            "{big:?}"
+        );
+        assert!(
+            small.bite < 0.3 && small.health < 0.3 && small.speed > 1.9,
+            "{small:?}"
+        );
+        let (huge, nano) = (by_size(1000.0), by_size(0.0));
+        assert!(
+            huge.bite <= 8.0 && huge.health <= 10.0 && huge.speed >= 0.35,
+            "{huge:?}"
+        );
+        assert!(
+            nano.bite >= 0.2 && nano.health >= 0.1 && nano.speed <= 3.0,
+            "{nano:?}"
+        );
+        // One kind of dogs: packs; a rat and a bear: the bear alone; a giant of one kind: alone.
+        assert!(!solo(&[1.0], 0));
+        assert!(solo(&[0.5, 1.4], 1) && !solo(&[0.5, 1.4], 0));
+        assert!(
+            !solo(&[1.4, 1.4], 0),
+            "two of one size: none is the biggest"
+        );
+        assert!(solo(&[2.5], 0));
+        assert_eq!(pack_by_size(4, 1.0, false), 4);
+        assert_eq!(pack_by_size(4, 0.3, false), 4);
+        assert_eq!(pack_by_size(4, 1.6, false), 3);
+        assert_eq!(pack_by_size(4, 1.6, true), 1);
+    }
 
     /// Crumbs are found by id after old ones are dropped from the front.
     #[test]
