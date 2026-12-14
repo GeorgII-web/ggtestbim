@@ -202,6 +202,8 @@ pub(crate) enum GameOp {
     List,
     /// Everything back to the design, the name forgotten.
     New,
+    /// A new game rolled at random in a new world (`start`), the name forgotten.
+    Random,
     /// The game as it was before the last line that changed it (`game::Games::record`).
     Undo,
     /// What the last undo took back, again.
@@ -1174,6 +1176,17 @@ fn game_op(line: &str) -> Option<GameOp> {
                 && has(&["have", "saved", "there", "are", "exist", "got"])))
     {
         return Some(GameOp::List);
+    }
+    // "new random game", "a random new game", "start a random game".
+    let random = |i: usize| {
+        (is(i, &["new", "fresh"]) && is(i + 1, &["random"]) && is(i + 2, &["game"]))
+            || (is(i, &["random"]) && is(i + 1, &["new", "fresh"]) && is(i + 2, &["game"]))
+            || (is(i, &["random"]) && is(i + 1, &["game"]))
+    };
+    if let Some(i) = (verb..w.len()).find(|i| random(*i))
+        && (verb..i).all(|j| is(j, &BEFORE_NEW))
+    {
+        return Some(GameOp::Random);
     }
     if let Some(i) = (verb..w.len()).find(|i| is(*i, &["new", "fresh"]) && is(i + 1, &["game"]))
         && (verb..i).all(|j| is(j, &BEFORE_NEW))
@@ -11765,7 +11778,9 @@ pub(crate) fn agent_reply(text: &str) -> (Vec<Command>, Option<String>) {
     }
     commands.sort_by_key(|c| match c {
         Command::ResetAll
-        | Command::Game(GameOp::New | GameOp::Load(_) | GameOp::Undo | GameOp::Redo) => 0,
+        | Command::Game(
+            GameOp::New | GameOp::Random | GameOp::Load(_) | GameOp::Undo | GameOp::Redo,
+        ) => 0,
         Command::Act(_) => 2,
         Command::Game(GameOp::Save(_)) => 3,
         _ => 1,
@@ -13133,6 +13148,9 @@ mod tests {
         assert_eq!(op("start a new game"), Some(GameOp::New));
         assert_eq!(op("Let's start a new game!"), Some(GameOp::New));
         assert_eq!(op("I want a new game"), Some(GameOp::New));
+        assert_eq!(op("new random game"), Some(GameOp::Random));
+        assert_eq!(op("start a random new game"), Some(GameOp::Random));
+        assert_eq!(op("play a random game"), Some(GameOp::Random));
         for line in [
             "save game as lava world",
             "open lava world",

@@ -533,14 +533,18 @@ packs hunters\", \"give me a break\", \"let the dogs decide again\".",
         topic: "saving games",
         keywords: &[
             "save", "saved", "saving", "load", "loading", "open", "game", "games", "delete",
-            "list", "name", "keep", "store", "star", "title",
+            "list", "name", "keep", "store", "star", "title", "random", "start",
         ],
         text: "The game as the player changed it (settings, creatures, trees, city) is saved by voice or text: \
 \"save game as lava world\" stores every change under that name, \"save the game\" saves again under the same \
 name. \"load game lava world\" or \"open lava world\" brings a saved game back (the name may be said loosely; going back to it by its exact name works too), \
 \"list games\" or \"which games do I have\" names them, \"delete game lava world\" removes one, and \"new game\" \
-puts everything back to the design. The game saved or loaded last comes back at the next start. The watch's \
-title shows the game's name, with a star while changes are unsaved.",
+puts everything back to the design. N or \"new random game\" starts a new world with a random game: the \
+weather, the creatures (kinds nobody designed, with random bodies), how many pets and of which kind, the other \
+players and the strangers and their sides, and the weapons carried (the pistol, the artifact gun and one to \
+three random ones); the hour is random too, and the watch tells what came out. The start of the game rolls one \
+too, unless the game saved or loaded last comes back (it does at the next start). \"random start off\" keeps \
+everything on N. The watch's title shows the game's name, with a star while changes are unsaved.",
     },
     Card {
         topic: "your body, flying and teleports",

@@ -37,6 +37,7 @@ mod ropes;
 mod rules;
 mod script;
 mod sound;
+mod start;
 mod targets;
 mod teleport;
 mod textures;
@@ -126,6 +127,7 @@ fn main() -> AppExit {
             deeds::DeedsPlugin,
             loot::LootPlugin,
             bands::BandsPlugin,
+            start::StartPlugin,
         ))
         // Shadows only near the player (one cascade to 40 m, 1024 map): every cascade draws the world again.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })

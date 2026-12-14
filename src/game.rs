@@ -98,6 +98,8 @@ pub(crate) struct GameState<'w> {
     pub(crate) round: ResMut<'w, crate::rules::Round>,
     /// Whether the flashlight is on (`Action::Flashlight`): no part of the document, as the F key.
     pub(crate) flashlight: ResMut<'w, crate::flashlight::Flashlight>,
+    /// A random new game asked for (`GameOp::Random`): rolled by `start` with its new world.
+    pub(crate) start: ResMut<'w, crate::start::Start>,
 }
 
 impl GameState<'_> {
@@ -170,6 +172,12 @@ impl GameState<'_> {
 
     /// Carries out a game operation; the watch's answer.
     pub(crate) fn run(&mut self, op: &GameOp) -> String {
+        if matches!(op, GameOp::Random) {
+            // A new world (N, as the rules press it) that `start` rolls a game for.
+            self.start.ask();
+            self.round.restart();
+            return "A new random game.".into();
+        }
         let (mut parts, games) = self.split();
         let said = run(op, &mut parts, games);
         // A loaded game with rules of its own starts its round, also when they equal the rules before.
@@ -2401,7 +2409,16 @@ impl Games {
         match (&self.name, self.dirty) {
             (Some(name), false) => format!("This game is saved as \"{name}\"."),
             (Some(name), true) => format!("This game is \"{name}\", with unsaved changes."),
-            (None, false) => "This game is the designed one, not saved under a name.".into(),
+            // Only the version (and fine parameters) left: the design; else a random start's game.
+            (None, false)
+                if self.saved.as_object().is_none_or(|m| {
+                    m.keys()
+                        .all(|k| META.contains(&k.as_str()) || k == "params")
+                }) =>
+            {
+                "This game is the designed one, not saved under a name.".into()
+            }
+            (None, false) => "This game is a new one, not saved under a name.".into(),
             (None, true) => "This game has changes and is not saved under a name.".into(),
         }
     }
@@ -2504,6 +2521,8 @@ pub(crate) fn run(op: &GameOp, p: &mut Parts, games: &mut Games) -> String {
         GameOp::List => games.list_text(),
         GameOp::Undo => games.undo(p),
         GameOp::Redo => games.redo(p),
+        // Carried out by `GameState::run` (a new world and `start`).
+        GameOp::Random => "A new random game.".into(),
         GameOp::New => {
             reset(p);
             games.forget();

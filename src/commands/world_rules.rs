@@ -568,7 +568,7 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
     {
         return None;
     }
-    let readers: [Reader; 3] = [rules_part, director_part, me_part];
+    let readers: [Reader; 4] = [start_part, rules_part, director_part, me_part];
     for read in readers {
         let mut p = Words::new(part, t);
         if let Some(cmds) = read(&mut p) {
@@ -602,6 +602,26 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
         }
     }
     None
+}
+
+/// The random start of a new game (`Knob::RandomStart`): "random start off", "no random start", "turn on
+/// the random start", "a random start on every new game".
+fn start_part(p: &mut Words) -> Option<Vec<Command>> {
+    if !(p.has(&["random"]) && p.has(&["start", "starts"])) {
+        return None;
+    }
+    let off = p
+        .take(&[
+            "stop", "no", "off", "without", "never", "disable", "disabled", "skip",
+        ])
+        .is_some();
+    p.take_all(&[
+        "random", "start", "starts", "the", "a", "on", "turn", "enable", "of", "new", "game",
+        "games", "at", "every", "each", "let", "make", "with", "back", "again",
+    ]);
+    let mut patch = Patch::default();
+    patch.knob(Knob::RandomStart, if off { 0.0 } else { 1.0 });
+    Some(patch.commands())
 }
 
 /// Minutes in a number said with its unit ("three minutes", "90 seconds", "an hour"), the words taken.
@@ -2148,6 +2168,13 @@ mod tests {
     fn world_by_rules() {
         for (line, place, want) in [
             ("more clouds", "/settings/clouds", json!(68)),
+            ("random start off", "/settings/random_start", json!(false)),
+            ("no random start", "/settings/random_start", json!(false)),
+            (
+                "turn off the random start of new games",
+                "/settings/random_start",
+                json!(false),
+            ),
             ("no clouds", "/settings/clouds", json!(0)),
             ("a clear sky", "/settings/clouds", json!(0)),
             ("bigger clouds", "/settings/cloud_size", json!(1.5)),
@@ -2280,6 +2307,7 @@ mod tests {
             ("hide the hud", "show everything"),
             ("make the packs hunters", "let the dogs decide again"),
             ("giant red strangers", "normal strangers"),
+            ("random start off", "turn on the random start"),
         ] {
             // The parameters are shared by every test of a run, so other tests may have changed some.
             let (mut doc, _) = after(&[first, back]);

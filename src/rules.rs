@@ -486,6 +486,11 @@ impl Round {
         self.new_world = true;
     }
 
+    /// The rules press N now for their new round (a new round, not a new game).
+    pub(crate) fn pressing_n(&self) -> bool {
+        self.n_down
+    }
+
     /// A game was loaded: its round starts from its start, in the world as it is (progress is never saved).
     pub(crate) fn start_over(&mut self) {
         self.seen = None;

@@ -1,0 +1,31 @@
+# Step 12, a random new game: "new random game" presses N and rolls the weather, the creatures (made-up kinds
+# with random bodies), the pets, the other players, the strangers and the weapons; the watch tells it, the game
+# has no name and nothing unsaved. A scripted run's own N rolls nothing.
+say save game as step twelve
+expect-title WATCH - step twelve
+say new random game
+expect A new random game
+wait 1
+expect A new game
+expect-title WATCH
+expect-count weapons >= 3
+dump
+key KeyN
+wait 1
+expect-title WATCH
+dump
+wait 35
+expect-count kind >= 1
+look 0 5
+shot rolled-1
+say random start off
+expect-doc /settings/random_start false
+say turn on the random start
+expect-doc /settings/random_start true
+say new random game
+wait 1
+expect A new game
+dump
+wait 35
+expect-count kind >= 1
+shot rolled-2

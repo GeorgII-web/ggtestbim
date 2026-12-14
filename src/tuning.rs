@@ -101,6 +101,7 @@ pub(crate) enum Knob {
     CloudHeight,
     Wind,
     Weathers,
+    RandomStart,
     StrangerSize,
     StrangerSpeed,
     StrangerHealth,
@@ -146,7 +147,7 @@ pub(crate) enum Unit {
 }
 
 impl Knob {
-    pub(crate) const COUNT: usize = 90;
+    pub(crate) const COUNT: usize = 91;
     pub(crate) const ALL: [Knob; Knob::COUNT] = [
         Knob::Dogs,
         Knob::PackSize,
@@ -211,6 +212,7 @@ impl Knob {
         Knob::CloudHeight,
         Knob::Wind,
         Knob::Weathers,
+        Knob::RandomStart,
         Knob::StrangerSize,
         Knob::StrangerSpeed,
         Knob::StrangerHealth,
@@ -306,6 +308,7 @@ impl Knob {
             Knob::CloudHeight => "cloud_height",
             Knob::Wind => "wind",
             Knob::Weathers => "changing_weather",
+            Knob::RandomStart => "random_start",
             Knob::StrangerSize => "stranger_size",
             Knob::StrangerSpeed => "stranger_speed",
             Knob::StrangerHealth => "stranger_health",
@@ -402,6 +405,7 @@ impl Knob {
             Knob::CloudHeight => "cloud height",
             Knob::Wind => "the wind",
             Knob::Weathers => "changing weather",
+            Knob::RandomStart => "the random start of a new game",
             Knob::StrangerSize => "stranger size",
             Knob::StrangerSpeed => "stranger speed",
             Knob::StrangerHealth => "stranger health",
@@ -504,6 +508,9 @@ impl Knob {
             Knob::CloudHeight => "how high the clouds float",
             Knob::Wind => "how fast the wind drives clouds, rain and snow",
             Knob::Weathers => "weather changes by itself",
+            Knob::RandomStart => {
+                "a new game (the start, N) rolls the weather, creatures, pets, other players, strangers and weapons"
+            }
             Knob::StrangerSize => "body size of the strangers (model and hit box)",
             Knob::StrangerSpeed => "how fast the strangers creep and run",
             Knob::StrangerHealth => "how many hits a stranger takes",
@@ -551,6 +558,7 @@ impl Knob {
             | Knob::FallDamage
             | Knob::Fly
             | Knob::Weathers
+            | Knob::RandomStart
             | Knob::Quakes
             | Knob::Ghost => Unit::Switch,
             Knob::SmashSize
@@ -628,6 +636,7 @@ impl Knob {
             | Knob::VoiceRate
             | Knob::Jumps
             | Knob::Weathers
+            | Knob::RandomStart
             | Knob::Quakes
             | Knob::FallDamage => return 1.0,
             Knob::SmashSize => return 5.0,
@@ -709,7 +718,7 @@ impl Knob {
             Knob::CloudSize => (0.3, 4.0),
             Knob::CloudHeight => (0.3, 3.0),
             Knob::Wind => (0.0, 5.0),
-            Knob::Weathers | Knob::Quakes => (0.0, 1.0),
+            Knob::Weathers | Knob::RandomStart | Knob::Quakes => (0.0, 1.0),
             Knob::StrangerSpeed => (0.3, 3.0),
             Knob::StrangerHealth => (0.1, 10.0),
             Knob::FlashBright | Knob::StickBright => (0.1, 5.0),

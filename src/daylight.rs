@@ -154,7 +154,8 @@ fn setup_discs(
     }
 }
 
-fn advance(
+/// The clock runs; N rolls a new hour.
+pub(crate) fn advance(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     tuning: Res<crate::tuning::Tuning>,
