@@ -126,8 +126,9 @@ fn GRACE() -> f32 {
 }
 /// Pets: a missing pet joins every `PET_EVERY` s, one killed comes back after `PET_RESPAWN` s. A pet fights
 /// hostile creatures that hunt the player within `PET_GUARD` m, or any closer than `PET_CLOSE` m, and barks
-/// only at a hunting one within `PET_BARK` m. Otherwise it patrols: its post on a ring `PET_RING` m around
-/// the player (pets spread round it, the ring turning `PET_PATROL` rad/s while the player moves), at the
+/// only at a hunting one within `PET_BARK` m. Above all it hunts the enemy the escort sends it at (`escort`:
+/// search and destroy, in pairs). Otherwise it keeps the post the escort gives it, at a distance round the
+/// player and ahead of its moves (nearer along the line when the player cannot see the post), at the
 /// player's pace (silent paws unless the player runs); when the player stands, it stands at its post and
 /// looks around for threats (within `PET_NEAR` m of the player when its post is behind a wall). It runs at most
 /// `PET_PACE` times as fast as a dog, bites `PET_BITE` times as hard, and is brought back next to the player
@@ -161,16 +162,6 @@ fn PET_BARK() -> f32 {
 #[inline]
 fn PET_NEAR() -> f32 {
     crate::params::get(crate::params::DOGS_PET_NEAR)
-}
-#[allow(non_snake_case)]
-#[inline]
-fn PET_RING() -> f32 {
-    crate::params::get(crate::params::DOGS_PET_RING)
-}
-#[allow(non_snake_case)]
-#[inline]
-fn PET_PATROL() -> f32 {
-    crate::params::get(crate::params::DOGS_PET_PATROL)
 }
 #[allow(non_snake_case)]
 #[inline]
@@ -910,8 +901,6 @@ pub(crate) struct DogIntel {
     pub(crate) living: Vec<String>,
     /// The kinds of the packs the player provoked lately (the watch tells it once and takes them).
     pub(crate) angry: Vec<String>,
-    /// How far the pets' patrol ring has turned (radians).
-    patrol: f32,
 }
 
 /// What the watch orders of the creatures now (`watch::carry_out`); `spawn_dogs` carries the orders out, so
@@ -2793,12 +2782,13 @@ fn run_dogs(
     ),
     mut pack_text: Single<&mut Text, With<PackText>>,
     mut commands: Commands,
-    (others, mut hits, help, mut rally, mut answered): (
+    (others, mut hits, help, mut rally, mut answered, escort): (
         Query<(Entity, &Transform, &Sided), (Without<Dog>, Without<Killed>, Without<Player>)>,
         ResMut<Hits>,
         Res<StrangerHelp>,
         ResMut<Rally>,
         Local<u32>,
+        Res<crate::escort::Escort>,
     ),
 ) {
     let dt = time.delta_secs();
@@ -3055,12 +3045,7 @@ fn run_dogs(
         .collect::<Vec<_>>()
         .join("\n");
 
-    // The pets' patrol ring turns while the player moves.
     let player_speed = player.ground_speed();
-    if player_speed > 0.5 {
-        intel.patrol = (intel.patrol + dt * PET_PATROL()).rem_euclid(std::f32::consts::TAU);
-    }
-    let patrol = intel.patrol;
     let player_runs = player.motion() == crate::player::Motion::Run;
     let mut searches = 0;
     for (me, mut dog, mut tf, children, _) in &mut dogs {
@@ -3202,28 +3187,33 @@ fn run_dogs(
             dog.idle_from = tf.translation;
             continue;
         }
-        // A pet's post on the patrol ring, spread round the player by its place among the pets, on the ground.
-        let pet_post = pet
-            .then(|| {
-                let f = camera.forward();
-                let a = f.z.atan2(f.x)
-                    + patrol
-                    + std::f32::consts::TAU * (dog.slot.0 as f32 + 0.5) / dog.slot.1.max(1) as f32;
-                let p = feet + Vec3::new(a.cos(), 0.0, a.sin()) * PET_RING();
-                ground(&level, Vec3::new(p.x, feet.y, p.z), 1.5).map(|g| Vec3::new(p.x, g, p.z))
+        // A pet's post from the escort's plan (`escort`): at a distance round the player, ahead of its moves;
+        // nearer along the same line when the player cannot see it, on the ground.
+        let pet_post = pet.then(|| escort.posts.get(&me)).flatten().and_then(|&p| {
+            [1.0, 0.6, 0.3].into_iter().find_map(|k| {
+                let q = feet.lerp(Vec3::new(p.x, feet.y, p.z), k);
+                ground(&level, q, 1.5)
+                    .map(|g| Vec3::new(q.x, g, q.z))
+                    .filter(|q| !level.blocked(feet + Vec3::Y * 0.8, *q + Vec3::Y * 0.8))
             })
-            .flatten();
-        // The threat a pet takes on: hunting the player within reach, or anything very close; any other
-        // creature's foe.
+        });
+        // The threat a pet takes on: the enemy the escort sent it at (search and destroy), else one hunting
+        // the player within reach or anything very close; any other creature's foe.
         let enemy = if pet {
-            hostiles
-                .iter()
-                .filter(|(_, p, hunting)| {
-                    let d = p.distance(feet);
-                    (*hunting && d < PET_GUARD()) || d < PET_CLOSE()
+            escort
+                .prey
+                .get(&me)
+                .and_then(|f| where_is.get(f).map(|w| (*f, w.0, true)))
+                .or_else(|| {
+                    hostiles
+                        .iter()
+                        .filter(|(_, p, hunting)| {
+                            let d = p.distance(feet);
+                            (*hunting && d < PET_GUARD()) || d < PET_CLOSE()
+                        })
+                        .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
+                        .map(|(e, p, hunting)| (*e, *p, *hunting))
                 })
-                .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
-                .map(|(e, p, hunting)| (*e, *p, *hunting))
         } else {
             dog.foe
                 .and_then(|f| where_is.get(&f).map(|w| (f, w.0, true)))
@@ -3382,9 +3372,7 @@ fn run_dogs(
                     spot
                 } else if pet {
                     dog.crumb = None;
-                    pet_post
-                        .filter(|p| !level.blocked(feet + Vec3::Y * 0.8, *p + Vec3::Y * 0.8))
-                        .unwrap_or(feet)
+                    pet_post.unwrap_or(feet)
                 } else if rallied {
                     // Called: to a place `RALLY_NEAR` m from the player on its own side, else the player.
                     dog.crumb = None;

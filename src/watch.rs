@@ -1456,8 +1456,10 @@ mod tests {
         t.set_strangers(Sides::pure(Side::Friend));
         t.set_players(Sides::pure(Side::Friend));
         t.set(Knob::Pets, 2.0);
-        let mut intel = DogIntel::default();
-        intel.friends = vec![("spider".into(), 3)];
+        let intel = DogIntel {
+            friends: vec![("spider".into(), 3)],
+            ..Default::default()
+        };
         let rivals = RivalIntel {
             friends: 1,
             ..default()
@@ -1476,8 +1478,10 @@ mod tests {
         wolf.share = 0.0;
         t.set_kinds(vec![bear, wolf]);
         t.set_players(Sides::ENEMY);
-        let mut intel = DogIntel::default();
-        intel.friends = vec![("bear".into(), 4)];
+        let mut intel = DogIntel {
+            friends: vec![("bear".into(), 4)],
+            ..Default::default()
+        };
         assert_eq!(
             sides_answer(&t, &intel, &RivalIntel::default()),
             "Against you: the strangers and the other players. Friends near you: 4 bears."
@@ -1491,9 +1495,11 @@ mod tests {
         // nobody living is on no side.
         let mut t = Tuning::default();
         t.set(Knob::Dogs, 0.0);
-        let mut intel = DogIntel::default();
-        intel.friends = vec![("wolf".into(), 3)];
-        intel.near = vec![("rat".into(), 3)];
+        let intel = DogIntel {
+            friends: vec![("wolf".into(), 3)],
+            near: vec![("rat".into(), 3)],
+            ..Default::default()
+        };
         let rivals = RivalIntel {
             enemies_near: 1,
             ..default()

@@ -424,9 +424,9 @@ asked for as \"ten legs\", \"two heads\", \"long necks\", \"no tails\", \"wings\
 spiders\" calls up to 30 at once: they appear about 6 m in front of the player (big ones farther, nano ones \
 at the feet), stand a moment and then behave as their kind does; a kind that was not there comes only when \
 called; at most 100 creatures live at once. A kind that is not there is not changed or removed: the watch \
-says there are none, and \"add\" brings it in. \"Kill all creatures\" drops the living ones, pets stay. Pets (\"give me a pet\") patrol in a ring around the player \
-at the player's pace, silent unless the player runs; when the player stops they stand guard and look around. \
-They attack creatures hunting the player within 20 m (any within 8 m) and bark only at a close hunter; they have green eyes and green radar dots, bullets pass them, and a \
+says there are none, and \"add\" brings it in. \"Kill all creatures\" drops the living ones, pets stay. Pets (\"give me a pet\") and friendly players escort the \
+player at a distance (pets 11-19 m, players 16-28 m), ahead of its moves and sweeping the streets; they hunt \
+every enemy within 45 m in pairs, the most dangerous first, one staying on guard; pets bark only at a close hunter; they have green eyes and green radar dots, bullets pass them, and a \
 killed pet comes back after 15 s. Pets can be of any kind. Tame creatures (amber eyes and dots) never hunt \
 the player.",
     },

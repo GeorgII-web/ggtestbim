@@ -14,6 +14,7 @@ mod daylight;
 mod destruction;
 mod director;
 mod dogs;
+mod escort;
 mod flashlight;
 mod form;
 mod game;
@@ -116,7 +117,12 @@ fn main() -> AppExit {
             destruction::DestructionPlugin,
             weather::WeatherPlugin,
         ))
-        .add_plugins((rules::RulesPlugin, calls::CallsPlugin, wilds::WildsPlugin))
+        .add_plugins((
+            rules::RulesPlugin,
+            calls::CallsPlugin,
+            wilds::WildsPlugin,
+            escort::EscortPlugin,
+        ))
         // Shadows only near the player (2 cascades to 50 m, 1024 map): cheap enough for an integrated GPU.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })
         .add_systems(Startup, setup)

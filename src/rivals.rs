@@ -245,6 +245,8 @@ fn GRACE() -> f32 {
 /// How long a neutral player shoots at what attacked it, how far the neutral players near one the player shot
 /// turn against the player too, how long one runs for cover when provoking is off, and how far friendly
 /// players come when a friendly stranger calls them.
+/// A friend picks up an artifact this near it (and near the player).
+const FRIEND_PICKUP: f32 = 20.0;
 const GRUDGE: f32 = 20.0;
 const PROVOKE_NEAR: f32 = 40.0;
 const SCARED: f32 = 8.0;
@@ -1071,12 +1073,13 @@ fn think(
     mut commands: Commands,
     time: Res<Time>,
     level: Res<Level>,
-    (tuning, day, exposure, spots, squad): (
+    (tuning, day, exposure, spots, squad, escort): (
         Res<Tuning>,
         Res<DayTime>,
         Res<Exposure>,
         Res<RivalSpots>,
         Res<Squad>,
+        Res<crate::escort::Escort>,
     ),
     (mut sound, mut noises, mut intel, help, mut rally): (
         ResMut<SoundQueue>,
@@ -1433,9 +1436,34 @@ fn think(
             {
                 // On the way to the enemy a stranger showed.
                 Goal::Hunt(p)
-            } else if side == Side::Friend && player.feet().distance(pos) > 14.0 && !player.dead {
-                let back = flat(pos - player.feet()).normalize_or(Vec3::X);
-                Goal::Follow(on_ground(&level, player.feet() + back * 7.0))
+            } else if let Some(p) = (side == Side::Friend && !player.dead)
+                .then(|| escort.prey.get(&me))
+                .flatten()
+                .and_then(|f| escort.known.iter().find(|k| k.0 == *f))
+                .map(|k| k.1)
+            {
+                // Sent at an enemy by the escort (`escort`): search and destroy.
+                Goal::Hunt(on_ground(&level, p))
+            } else if let Some((e, p)) = (side == Side::Friend && !player.dead)
+                .then(|| {
+                    arts.iter()
+                        .filter(|(e, p)| {
+                            p.distance(pos) < FRIEND_PICKUP
+                                && p.distance(player.feet()) < crate::escort::HUNT
+                                && !taken_artifacts.contains(e)
+                        })
+                        .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
+                })
+                .flatten()
+            {
+                // A friend picks up an artifact near it, not far from the player.
+                Goal::Artifact(*e, on_ground(&level, *p))
+            } else if let Some(&post) = (side == Side::Friend && !player.dead)
+                .then(|| escort.posts.get(&me))
+                .flatten()
+            {
+                // Its post round the player, ahead of its moves (`escort`).
+                Goal::Follow(on_ground(&level, post))
             } else if let Some((e, p)) = arts
                 .iter()
                 .filter(|(e, p)| p.distance(pos) < 120.0 && !taken_artifacts.contains(e))
