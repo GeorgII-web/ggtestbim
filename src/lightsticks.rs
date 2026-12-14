@@ -1,6 +1,7 @@
 //! Light sticks: 4 throws a glowing stick along the view (a little upward); it flies under gravity, bounces
 //! off walls, comes to rest on the first floor it hits and lights the area around it in green for
-//! `LIFE` seconds (fading over the last `FADE`). At most `MAX` lie around; the oldest goes first.
+//! `LIFE` seconds (fading over the last `FADE`). At most `MAX` lie around; the oldest goes first. Only the
+//! `LIT` nearest the player cast light; the others only glow (every light costs every pixel it reaches).
 //! The settings: how many may lie (`Knob::StickCount`, 10 as designed, times `MAX` / 10), how bright they
 //! glow (`Knob::StickBright`) and their colour (`world::WorldLook::sticks`, green as designed): the glow
 //! material changes in place on a change, the lights of the lying sticks follow at once.
@@ -26,6 +27,8 @@ impl Plugin for LightSticksPlugin {
     }
 }
 
+/// The sticks nearest the player that cast light.
+const LIT: usize = 4;
 const SPEED: f32 = 13.0;
 const UP: f32 = 3.0;
 #[allow(non_snake_case)]
@@ -236,7 +239,8 @@ fn fly(
     time: Res<Time>,
     level: Res<Level>,
     mut sticks: Query<(Entity, &mut Stick, &mut Transform, &Children)>,
-    mut lights: Query<&mut PointLight>,
+    mut lights: Query<(&mut PointLight, &mut Visibility)>,
+    player: Single<&Player>,
     tuning: Res<crate::tuning::Tuning>,
     mut cuts: MessageReader<WorldCut>,
     assets: Res<StickAssets>,
@@ -255,6 +259,13 @@ fn fly(
         m.emissive = glow;
     }
     let cuts: Vec<WorldCut> = cuts.read().copied().collect();
+    let feet = player.feet();
+    let mut near: Vec<(f32, Entity)> = sticks
+        .iter()
+        .map(|(e, _, tf, _)| (tf.translation.distance_squared(feet), e))
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let lit: Vec<Entity> = near.iter().take(LIT).map(|n| n.1).collect();
     // The player can make sticks last longer or shorter.
     let life = LIFE() * tuning.get(crate::tuning::Knob::Sticks);
     for (e, mut s, mut tf, children) in &mut sticks {
@@ -264,8 +275,14 @@ fn fly(
             continue;
         }
         let fade = ((life - s.age) / FADE()).min(1.0);
+        let shown = if lit.contains(&e) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
         for c in children.iter() {
-            if let Ok(mut l) = lights.get_mut(c) {
+            if let Ok((mut l, mut vis)) = lights.get_mut(c) {
+                vis.set_if_neq(shown);
                 l.intensity = LUMENS() * bright * fade;
                 if l.color != light {
                     l.color = light;

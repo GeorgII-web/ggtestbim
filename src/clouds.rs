@@ -1,5 +1,5 @@
-//! Clouds: random clumps of flattened spheres high above the city, drifting with the wind and casting
-//! moving shadows. A cloud that drifts or is left too far from the player comes back on the opposite
+//! Clouds: flat boxes high above the city (a slab and up to two smaller ones on or beside it), drifting with
+//! the wind and casting moving shadows. A cloud that drifts or is left too far from the player comes back on the opposite
 //! side with a new random shape. Their color follows the time of day: white by day, orange at dawn and
 //! dusk, dark slate at night; or the colour the city's look gives them (`look`); the weather greys them.
 //! The settings (`tuning`): how many (`Knob::Clouds`, 45 as designed, 0-200: clouds are added or taken away
@@ -37,7 +37,7 @@ pub(crate) struct Cloud {
 
 #[derive(Resource)]
 struct CloudAssets {
-    sphere: Handle<Mesh>,
+    cube: Handle<Mesh>,
     white: Handle<StandardMaterial>,
     /// Draws the clouds added by the setting (the level's own draws stay those of the design).
     rng: Rng,
@@ -50,7 +50,7 @@ fn setup_clouds(
     mut level: ResMut<Level>,
 ) {
     let assets = CloudAssets {
-        sphere: meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap()),
+        cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         white: materials.add(StandardMaterial {
             base_color: Color::srgb(0.97, 0.97, 1.0),
             unlit: true,
@@ -76,25 +76,40 @@ fn setup_clouds(
     commands.insert_resource(assets);
 }
 
-/// 4 to 9 flattened spheres around the cloud center.
+/// A flat slab round the cloud center and up to two smaller boxes on it or beside it.
 fn shape(commands: &mut Commands, a: &CloudAssets, root: Entity, rng: &mut Rng) {
     commands.entity(root).despawn_related::<Children>();
     let size = rng.range(0.6, 1.6);
-    for _ in 0..(4 + rng.below(6)) {
-        let r = rng.range(6.0, 14.0) * size;
-        let offset = Vec3::new(
-            rng.range(-14.0, 14.0),
-            rng.range(-2.0, 3.0),
-            rng.range(-9.0, 9.0),
-        ) * size;
-        let puff = commands
+    let slab = Vec3::new(
+        rng.range(24.0, 44.0),
+        rng.range(4.0, 7.0),
+        rng.range(16.0, 30.0),
+    ) * size;
+    let mut boxes = vec![(Vec3::ZERO, slab)];
+    for _ in 0..rng.below(3) {
+        let s = slab
+            * Vec3::new(
+                rng.range(0.3, 0.6),
+                rng.range(0.6, 1.0),
+                rng.range(0.3, 0.6),
+            );
+        let offset = slab
+            * Vec3::new(
+                rng.range(-0.5, 0.5),
+                rng.range(-0.2, 0.6),
+                rng.range(-0.5, 0.5),
+            );
+        boxes.push((offset, s));
+    }
+    for (offset, s) in boxes {
+        let part = commands
             .spawn((
-                Mesh3d(a.sphere.clone()),
+                Mesh3d(a.cube.clone()),
                 MeshMaterial3d(a.white.clone()),
-                Transform::from_translation(offset).with_scale(Vec3::new(r, r * 0.45, r * 0.8)),
+                Transform::from_translation(offset).with_scale(s),
             ))
             .id();
-        commands.entity(root).add_child(puff);
+        commands.entity(root).add_child(part);
     }
 }
 

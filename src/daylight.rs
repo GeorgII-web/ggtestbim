@@ -139,7 +139,8 @@ fn setup_discs(
         (Disc::Moon, MOON_RADIUS(), Color::srgb(0.8, 0.84, 0.92)),
     ] {
         commands.spawn((
-            Mesh3d(meshes.add(Sphere::new(radius).mesh().ico(3).expect("ico sphere"))),
+            // A flat square turned to the player (`place_discs`).
+            Mesh3d(meshes.add(Cuboid::new(radius * 1.8, radius * 1.8, radius * 0.01))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: color,
                 unlit: true,
@@ -316,6 +317,8 @@ fn place_discs(
             Disc::Moon => (moon_dir, moon_dir.y > -0.05 && h < 0.15),
         };
         tf.translation = eye + d * DISC_DISTANCE();
+        let up = if d.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+        tf.look_to(-d, up);
         // A heavy overcast hides them.
         *vis = if shown && tuning.weather.gloom() < 0.4 {
             Visibility::Inherited

@@ -78,8 +78,8 @@ fn setup_artifacts(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     commands.insert_resource(ArtifactAssets {
-        // An octahedron: a sphere with no subdivision.
-        mesh: meshes.add(Sphere::new(0.25).mesh().ico(0).expect("ico sphere")),
+        // A cube.
+        mesh: meshes.add(Cuboid::new(0.36, 0.36, 0.36)),
         mat: materials.add(StandardMaterial {
             base_color: Color::srgb(0.75, 0.5, 1.0),
             emissive: LinearRgba::rgb(6.0, 2.0, 14.0),

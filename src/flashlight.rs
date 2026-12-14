@@ -12,6 +12,9 @@ use crate::sound::{Sfx, SoundQueue};
 
 pub struct FlashlightPlugin;
 
+/// How far the beam reaches as designed (m; times `Knob::Flashlight`): a light costs every pixel it reaches.
+pub(crate) const BEAM: f32 = 45.0;
+
 impl Plugin for FlashlightPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Exposure(DAY_RANGE()))
@@ -87,7 +90,7 @@ fn setup_flashlight(mut commands: Commands, camera: Single<Entity, With<Player>>
         .spawn((
             SpotLight {
                 intensity: 0.0,
-                range: 90.0,
+                range: BEAM,
                 color: WHITE,
                 inner_angle: 0.25,
                 outer_angle: 0.45,

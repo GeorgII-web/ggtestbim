@@ -1157,7 +1157,7 @@ pub(crate) fn value_text(k: Knob, v: f32) -> String {
     }
 }
 
-/// Fog distance (45-115 m as designed) and flashlight range (90 m) follow their factors.
+/// Fog distance (45-115 m as designed) and flashlight range (`flashlight::BEAM`, 45 m) follow their factors.
 fn apply(
     tuning: Res<Tuning>,
     mut fog: Query<&mut DistanceFog, With<Player>>,
@@ -1174,7 +1174,7 @@ fn apply(
         };
     }
     for mut lamp in &mut lamps {
-        lamp.range = 90.0 * l;
+        lamp.range = crate::flashlight::BEAM * l;
     }
 }
 

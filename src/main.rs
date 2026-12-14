@@ -127,7 +127,7 @@ fn main() -> AppExit {
             deeds::DeedsPlugin,
             bands::BandsPlugin,
         ))
-        // Shadows only near the player (2 cascades to 50 m, 1024 map): cheap enough for an integrated GPU.
+        // Shadows only near the player (one cascade to 40 m, 1024 map): every cascade draws the world again.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })
         .add_systems(Startup, setup)
         .add_systems(Update, toggle_shadows)
@@ -142,12 +142,10 @@ fn setup(mut commands: Commands) {
             ..default()
         },
         Transform::from_xyz(30.0, 60.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
+        // One cascade: blocky shadow edges up close fit the boxes, and the world is drawn once for them.
         CascadeShadowConfigBuilder {
-            num_cascades: 2,
-            // A short first cascade: up close (stairwells, rooms) one shadow texel covered many screen pixels
-            // and shadow edges showed as large saw teeth; 6 m gives about 2.5x the texel density there.
-            first_cascade_far_bound: 6.0,
-            maximum_distance: 50.0,
+            num_cascades: 1,
+            maximum_distance: 40.0,
             ..default()
         }
         .build(),
