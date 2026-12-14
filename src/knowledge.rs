@@ -467,7 +467,8 @@ Mixing your style keeps them guessing. You can also fix one style for good, or l
             "voice",
             "view",
         ],
-        text: "The weather can be clear, rain, snow or a storm, each up to three times as strong: rain and \
+        text: "The weather can be clear, rain, snow or a storm, each up to three times as strong, changing by \
+itself every few minutes (\"keep the weather\" stops that): rain and \
 snow fall only where the sky is open, a storm darkens the day, flashes lightning with thunder seconds later \
 (three seconds is about a kilometre) and blows the clouds fast. Clouds can be more, fewer, bigger, lower or \
 gone. Cars can be up to five times as many, faster, trucks three times their size, painted in colours that \

@@ -8,6 +8,10 @@
 //! flashes lightning at random times (`Flash`, a short ambient flash in `daylight`) with thunder after a delay
 //! by its distance. `Shelter` says whether a roof is over the camera (the rain and wind loops of `sound`
 //! play quieter under it).
+//! The weather changes by itself (`change_weather`, `Knob::Weathers`, on as designed, never in a scripted
+//! run): after a spell of `SPELL` s a random weather (`next_weather`: clear most often, rain, a storm, snow),
+//! the old one fading out over `TURN` s and the new one in; a weather the player sets (or a loaded game's)
+//! holds for a whole spell.
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
@@ -28,7 +32,10 @@ impl Plugin for WeatherPlugin {
             .insert_resource(Shelter(false))
             .insert_resource(Pool::default())
             .add_systems(Startup, setup_weather)
-            .add_systems(Update, (fall, storm).after(PlayerSet));
+            .add_systems(
+                Update,
+                (change_weather, fall, storm).chain().after(PlayerSet),
+            );
     }
 }
 
@@ -43,6 +50,11 @@ const KEEP: f32 = 34.0;
 const PLACE_PER_FRAME: usize = 40;
 /// Pool entities made per frame at most while the pool grows.
 const GROW_PER_FRAME: usize = 100;
+
+/// How long a weather lasts before it changes by itself (s, random in the range), and how long its strength
+/// takes to fade out or in.
+const SPELL: (f32, f32) = (180.0, 480.0);
+const TURN: f32 = 20.0;
 
 /// What falls from the sky.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -184,6 +196,107 @@ pub(crate) fn wind(t: &Tuning) -> Vec3 {
         1.0
     };
     WIND * t.get(Knob::Wind) * storm
+}
+
+/// A random weather: clear about half the time, else rain, a storm or snow, of a random strength (a storm
+/// at least 1); never `now`'s kind again unless it is clear.
+pub(crate) fn next_weather(now: Kind, rng: &mut Rng) -> Weather {
+    loop {
+        let roll = rng.unit();
+        let kind = if roll < 0.45 {
+            Kind::Clear
+        } else if roll < 0.72 {
+            Kind::Rain
+        } else if roll < 0.88 {
+            Kind::Storm
+        } else {
+            Kind::Snow
+        };
+        if kind == now && kind != Kind::Clear {
+            continue;
+        }
+        let strength = match kind {
+            Kind::Clear => 1.0,
+            Kind::Storm => rng.range(1.0, 3.0),
+            _ => rng.range(0.5, 2.5),
+        };
+        return Weather { kind, strength };
+    }
+}
+
+/// One step of a change from `now` toward `goal` over `dt` s: the strength fades out (to 0 over `TURN` s
+/// from the top) before the kind changes, then in.
+pub(crate) fn toward(now: Weather, goal: Weather, dt: f32) -> Weather {
+    let rate = STRENGTH.1 / TURN * dt;
+    if now.kind == goal.kind || !now.active() {
+        let strength = if now.kind == goal.kind {
+            now.strength
+        } else {
+            0.0
+        };
+        let s = if strength < goal.strength {
+            (strength + rate).min(goal.strength)
+        } else {
+            (strength - rate).max(goal.strength)
+        };
+        return Weather {
+            kind: goal.kind,
+            strength: s,
+        };
+    }
+    Weather {
+        kind: now.kind,
+        strength: (now.strength - rate).max(0.0),
+    }
+}
+
+/// The weather's own changes: what it is heading for, the seconds until the next change, the weather it
+/// wrote last (anything else was set by the player and holds for a spell).
+#[derive(Default)]
+struct Spell {
+    goal: Option<Weather>,
+    left: f32,
+    wrote: Option<Weather>,
+    rng: Option<Rng>,
+}
+
+/// Changes the weather by itself (`Knob::Weathers`): a random one after every spell, faded in.
+fn change_weather(time: Res<Time>, mut tuning: ResMut<Tuning>, mut spell: Local<Spell>) {
+    if crate::script::on() || !tuning.on(Knob::Weathers) {
+        spell.goal = None;
+        spell.wrote = None;
+        return;
+    }
+    let dt = time.delta_secs();
+    let spell = &mut *spell;
+    let rng = spell.rng.get_or_insert_with(|| {
+        Rng(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(7, |d| d.as_nanos() as u64))
+    });
+    let now = tuning.weather;
+    if spell.wrote != Some(now) {
+        // The player's (or a loaded game's) weather, or the first frame: it holds for a whole spell.
+        spell.goal = None;
+        spell.left = rng.range(SPELL.0, SPELL.1);
+        spell.wrote = Some(now);
+        return;
+    }
+    spell.left -= dt;
+    if spell.left <= 0.0 && spell.goal.is_none() {
+        spell.goal = Some(next_weather(now.kind, rng));
+        spell.left = rng.range(SPELL.0, SPELL.1);
+    }
+    if let Some(goal) = spell.goal {
+        let next = toward(now, goal, dt);
+        if next == goal {
+            spell.goal = None;
+        }
+        if next != now {
+            tuning.bypass_change_detection().weather = next;
+        }
+        spell.wrote = Some(next);
+    }
 }
 
 /// A lightning flash now (1 at the strike, fading in a fraction of a second); `daylight` brightens the
@@ -674,5 +787,44 @@ mod tests {
             strength: 2.0,
         };
         assert!(wind(&t).length() > WIND.length() * 2.0 * 2.0);
+    }
+
+    /// The weather changes by itself to another random one, faded: the old one fades out, then the new one
+    /// fades in; never the same rain, snow or storm again.
+    #[test]
+    fn weather_changes_by_itself() {
+        let mut rng = Rng(3);
+        let mut kinds = std::collections::HashSet::new();
+        for _ in 0..400 {
+            let now = Kind::ALL[rng.below(4) as usize];
+            let w = next_weather(now, &mut rng);
+            assert!(w.kind == Kind::Clear || w.kind != now, "{now:?} again");
+            assert!((STRENGTH.0..=STRENGTH.1).contains(&w.strength), "{w:?}");
+            assert!(w.kind != Kind::Storm || w.strength >= 1.0, "{w:?}");
+            kinds.insert(w.kind.name());
+        }
+        assert_eq!(kinds.len(), 4, "every kind comes");
+        let rain = Weather {
+            kind: Kind::Rain,
+            strength: 2.0,
+        };
+        let snow = Weather {
+            kind: Kind::Snow,
+            strength: 1.0,
+        };
+        let mut w = rain;
+        let mut seen_zero = false;
+        for _ in 0..(3.0 * TURN / 0.1) as usize {
+            let next = toward(w, snow, 0.1);
+            assert!(
+                next.kind == w.kind || !w.active(),
+                "a kind changes only when faded out"
+            );
+            seen_zero |= next.strength == 0.0;
+            w = next;
+        }
+        assert!(seen_zero);
+        assert_eq!(w, snow);
+        assert_eq!(toward(snow, snow, 0.1), snow);
     }
 }

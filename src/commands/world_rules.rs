@@ -1452,6 +1452,22 @@ fn weather_part(p: &mut Words) -> Option<Vec<Command>> {
     ];
     let t = p.t;
     let mut patch = Patch::default();
+    // The weather changing by itself: "random weather", "changing weather", "turn off weather changes",
+    // "keep the weather", "fixed weather".
+    if p.has(&["weather"]) && p.has(&["random", "changing", "changes", "variable", "keep", "fixed"])
+    {
+        let off = p
+            .take(&[
+                "stop", "no", "off", "without", "keep", "fixed", "never", "disable",
+            ])
+            .is_some();
+        p.take_all(&[
+            "weather", "random", "changing", "changes", "change", "variable", "the", "by",
+            "itself", "on", "more", "let", "make", "turn", "a", "it", "enable",
+        ]);
+        patch.knob(Knob::Weathers, if off { 0.0 } else { 1.0 });
+        return Some(patch.commands());
+    }
     // The wind.
     if p.at(&["wind", "windy", "winds", "breeze", "gusts"])
         .is_some()
@@ -2228,6 +2244,16 @@ mod tests {
             ("low clouds", "/settings/cloud_height", json!(0.5)),
             ("more wind", "/settings/wind", json!(1.5)),
             ("make it rain", "/weather/kind", json!("rain")),
+            (
+                "turn off weather changes",
+                "/settings/changing_weather",
+                json!(false),
+            ),
+            (
+                "keep the weather",
+                "/settings/changing_weather",
+                json!(false),
+            ),
             ("rain", "/weather/kind", json!("rain")),
             ("heavy rain", "/weather/strength", json!(2.5)),
             ("let it snow", "/weather/kind", json!("snow")),
