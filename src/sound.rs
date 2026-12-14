@@ -5,8 +5,8 @@
 //! Spatial sounds use `SPATIAL_SCALE`: rodio's gain falls as 1 / (scaled distance)^2, so at 0.12 a sound is
 //! full up to about 8 m and a ninth as loud at 25 m.
 //! `Noises` carries the player's steps and shots to dogs and strangers (how far each one carries).
-//! The weather (`weather`) has two loops that always play, silent in clear weather: a rain hiss (rain and
-//! storm) and a wind (snow and storm), each as loud as the weather is strong and quieter under a roof
+//! The weather (`weather`) has two loops that always play, silent in clear weather: a rain hiss (rain, hail
+//! and storm) and a wind (snow, meteors and storm), each as loud as the weather is strong and quieter under a roof
 //! (`weather::Shelter`); a storm's thunder is a one-shot (`Sfx::Thunder`). The volume setting
 //! (`Knob::Volume`, 1 = the designed half volume) sets the global volume for new sounds and the loops' volume
 //! at once; a scripted run stays silent whatever it says.
@@ -218,14 +218,16 @@ pub(crate) fn global_volume(setting: f32) -> f32 {
 }
 
 /// How loud a weather loop plays (before the global volume): by the strength of the weather it belongs to
-/// (rain: rain and storm; wind: snow and storm), a third under a roof.
+/// (rain: rain, hail and storm; wind: snow, meteors and storm), a third under a roof.
 pub(crate) fn loop_volume(rain: bool, w: &crate::weather::Weather, covered: bool) -> f32 {
     use crate::weather::Kind;
     let fits = match w.kind {
         Kind::Rain => rain,
         Kind::Snow => !rain,
         Kind::Storm => true,
-        Kind::Clear | Kind::Fog => false,
+        Kind::Hail => rain,
+        Kind::Meteors => !rain,
+        Kind::Clear | Kind::Fog | Kind::Smog => false,
     };
     if !fits {
         return 0.0;
@@ -765,7 +767,8 @@ fn wind_loop() -> Vec<f32> {
 mod tests {
     use super::*;
 
-    /// The weather loops: silent in clear weather, the rain for rain and storm, the wind for snow and storm,
+    /// The weather loops: silent in clear weather and smog, the rain for rain, hail and storm, the wind for
+    /// snow, meteors and storm,
     /// louder the stronger, a third under a roof; the volume setting halves as designed.
     #[test]
     fn weather_loops_follow_the_weather() {
@@ -777,6 +780,10 @@ mod tests {
         assert_eq!(loop_volume(false, &w(Kind::Rain, 1.0), false), 0.0);
         assert_eq!(loop_volume(true, &w(Kind::Snow, 1.0), false), 0.0);
         assert!(loop_volume(false, &w(Kind::Snow, 1.0), false) > 0.0);
+        assert!(loop_volume(true, &w(Kind::Hail, 1.0), false) > 0.0);
+        assert!(loop_volume(false, &w(Kind::Meteors, 1.0), false) > 0.0);
+        assert_eq!(loop_volume(true, &w(Kind::Smog, 2.0), false), 0.0);
+        assert_eq!(loop_volume(false, &w(Kind::Smog, 2.0), false), 0.0);
         let storm = w(Kind::Storm, 3.0);
         assert!(loop_volume(true, &storm, false) > loop_volume(true, &w(Kind::Storm, 1.0), false));
         let inside = loop_volume(true, &storm, true);

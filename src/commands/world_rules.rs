@@ -544,9 +544,13 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
         return None;
     }
     // The destruction's words ("rain meteors", "a meteor storm", "buildings fall"); a fall that hurts is
-    // the player's.
+    // the player's; meteors as the weather are the weather's ("meteor weather").
+    let weather = w.iter().any(|x| x == "weather");
     let havoc = |i: usize| {
         let x = w[i].as_str();
+        if weather && METEOR.contains(&x) {
+            return false;
+        }
         METEOR.contains(&x)
             || QUAKE.contains(&x)
             || BOOM.contains(&x)
@@ -1298,11 +1302,12 @@ fn clear_part(p: &mut Words) -> Option<Vec<Command>> {
 }
 
 /// The weather: "make it rain", "rain", "heavy rain", "stop the rain", "let it snow", "a snow storm", "a
-/// thunderstorm", "a storm", "light snow", "make it foggy", "misty weather" ("fog" alone is the fog's colour and distance), "clear weather" / "nice weather" / "sunny" (sunny halves the
+/// thunderstorm", "a storm", "light snow", "make it foggy", "misty weather" ("fog" alone is the fog's colour and distance), "make it hail", "a hail storm", "smog",
+/// "meteor weather" (meteors without "weather" are the destruction's), "clear weather" / "nice weather" / "sunny" (sunny halves the
 /// clouds too); the wind: "more wind", "no wind", "strong wind". A snow city is the city's look ("snow
 /// city", "a ruined city in the snow").
 fn weather_part(p: &mut Words) -> Option<Vec<Command>> {
-    const KINDS: [(&[&str], &str, &str); 5] = [
+    const KINDS: [(&[&str], &str, &str); 7] = [
         (
             &[
                 "rain", "raining", "rainy", "drizzle", "showers", "shower", "rains",
@@ -1314,6 +1319,11 @@ fn weather_part(p: &mut Words) -> Option<Vec<Command>> {
             &["snow", "snowing", "snowy", "snowfall", "blizzard", "snows"],
             "snow",
             "snowing",
+        ),
+        (
+            &["hail", "hailing", "hailstorm", "hailstones", "sleet"],
+            "hail",
+            "hailing",
         ),
         (
             &[
@@ -1329,7 +1339,13 @@ fn weather_part(p: &mut Words) -> Option<Vec<Command>> {
         ),
         (&["sunny", "sunshine", "clear"], "clear", ""),
         (&["foggy", "mist", "misty", "hazy"], "fog", "foggy"),
+        (
+            &["smog", "smoggy", "polluted", "pollution"],
+            "smog",
+            "smoggy",
+        ),
     ];
+    const METEORS: (&[&str], &str, &str) = (&["meteor", "meteors"], "meteors", "raining meteors");
     let t = p.t;
     let mut patch = Patch::default();
     // The weather changing by itself: "random weather", "changing weather", "turn off weather changes",
@@ -1383,7 +1399,17 @@ fn weather_part(p: &mut Words) -> Option<Vec<Command>> {
     if p.w.iter().any(city) {
         return None;
     }
-    let found = KINDS.iter().find(|k| p.has(k.0));
+    // Meteors are weather only said with the weather ("meteor weather", "make the weather meteors"); else
+    // they are the destruction's ("meteor shower", "a meteor storm", "rain meteors").
+    let meteors = p.has(METEORS.0);
+    if meteors && !p.has(&["weather"]) {
+        return None;
+    }
+    let found = if meteors {
+        Some(&METEORS)
+    } else {
+        KINDS.iter().find(|k| p.has(k.0))
+    };
     let weather = p.has(&["weather"]);
     let (words_of, kind, ing) = match found {
         Some(k) if k.1 != "clear" || weather || p.has(&["sunny", "sunshine"]) => (k.0, k.1, k.2),
@@ -1436,14 +1462,15 @@ fn weather_part(p: &mut Words) -> Option<Vec<Command>> {
         "stops",
         "off",
     ];
-    if ["rain", "snow"].contains(&kind) {
+    if ["rain", "snow", "hail"].contains(&kind) {
         let at = p.w.iter().position(|x| words_of.contains(&x.as_str()));
         let next = at.and_then(|i| p.w.get(i + 1));
         if next.is_some_and(|x| !AFTER_FALL.contains(&x.as_str()) && !FILL.contains(&x.as_str())) {
             return None;
         }
     }
-    let snowstorm = kind == "snow" && p.has(&["storm", "storms"]) || p.has(&["blizzard"]);
+    let snowstorm =
+        ["snow", "hail"].contains(&kind) && p.has(&["storm", "storms"]) || p.has(&["blizzard"]);
     p.take_all(words_of);
     if snowstorm {
         p.take_all(&["storm", "storms"]);
@@ -1471,7 +1498,8 @@ fn weather_part(p: &mut Words) -> Option<Vec<Command>> {
         None
     } else if snowstorm
         || p.take(&[
-            "heavy", "hard", "strong", "big", "huge", "violent", "massive", "wild",
+            "heavy", "hard", "strong", "big", "huge", "violent", "massive", "wild", "thick",
+            "dense", "choking",
         ])
         .is_some()
     {
@@ -2140,6 +2168,16 @@ mod tests {
             ("heavy rain", "/weather/strength", json!(2.5)),
             ("let it snow", "/weather/kind", json!("snow")),
             ("a snow storm", "/weather/strength", json!(2.5)),
+            ("make it hail", "/weather/kind", json!("hail")),
+            ("a hail storm", "/weather/kind", json!("hail")),
+            ("smog", "/weather/kind", json!("smog")),
+            ("thick smog", "/weather/kind", json!("smog")),
+            ("meteor weather", "/weather/kind", json!("meteors")),
+            (
+                "make the weather meteors",
+                "/weather/kind",
+                json!("meteors"),
+            ),
             ("a thunderstorm", "/weather/kind", json!("storm")),
             ("a storm", "/weather/kind", json!("storm")),
             ("light snow", "/weather/strength", json!(0.5)),

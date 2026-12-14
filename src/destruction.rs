@@ -254,6 +254,8 @@ struct Meteor {
     pos: Vec3,
     vel: Vec3,
     trail: f32,
+    /// The player's wish sent it (its blast counts as the player's); the weather's do not.
+    by_player: bool,
 }
 
 /// Marks a meteor's entity.
@@ -272,8 +274,8 @@ pub(crate) struct Havoc {
     quake: (f32, f32),
     /// Seconds until the next earthquake that comes by itself (None: none planned).
     next_quake: Option<f32>,
-    /// Meteors waiting to fall (seconds, target) and those in the air.
-    waiting: Vec<(f32, Vec3)>,
+    /// Meteors waiting to fall (seconds, target, the player's) and those in the air.
+    waiting: Vec<(f32, Vec3, bool)>,
     flying: Vec<Meteor>,
     /// The player asked for the city rebuilt.
     rebuild: bool,
@@ -461,14 +463,25 @@ impl Havoc {
         };
         for i in 0..count {
             if count == 1 {
-                self.waiting.push((0.0, target));
+                self.waiting.push((0.0, target, true));
                 break;
             }
             let a = self.rng.range(0.0, std::f32::consts::TAU);
             let d = spread * self.rng.unit().sqrt();
             let at = target + Vec3::new(a.cos() * d, 0.0, a.sin() * d);
-            self.waiting.push((time * i as f32 / count as f32, at));
+            self.waiting
+                .push((time * i as f32 / count as f32, at, true));
         }
+    }
+
+    /// One meteor falls on `at` now, unless `MOST_METEORS` are waiting or in the air (the weather's, with
+    /// `by_player` false); whether it comes.
+    pub(crate) fn meteor_at(&mut self, at: Vec3, by_player: bool) -> bool {
+        let room = self.waiting.len() + self.flying.len() < MOST_METEORS as usize;
+        if room {
+            self.waiting.push((0.0, at, by_player));
+        }
+        room
     }
 
     /// The loaded city is generated again as its settings have it: every damage is gone.
@@ -1456,7 +1469,7 @@ fn havoc(
     }
     // Meteors: launched from high above, falling at the target; a trail of fire; a blast where they hit.
     let cube = palette.cube();
-    havoc.waiting.retain_mut(|(wait, target)| {
+    havoc.waiting.retain_mut(|(wait, target, by_player)| {
         *wait -= dt;
         if *wait > 0.0 {
             return true;
@@ -1479,6 +1492,7 @@ fn havoc(
             pos: from,
             vel,
             trail: 0.0,
+            by_player: *by_player,
         });
         false
     });
@@ -1494,7 +1508,7 @@ fn havoc(
                 center: hit.unwrap_or(m.pos),
                 radius,
                 power: 1.5,
-                by_player: true,
+                by_player: m.by_player,
             });
             if let Ok(mut ec) = commands.get_entity(m.entity) {
                 ec.despawn();

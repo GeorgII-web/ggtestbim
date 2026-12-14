@@ -1,0 +1,30 @@
+# Step 11, more weather: hail falls as small ice cubes, smog tints the sky and the fog brown and closes the
+# view in, meteor weather drops meteors around the player (not the player's blasts) under drifting embers.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+tp 60 0.5 30
+look 90 4
+wait 1
+say make it hail
+expect-doc /weather/kind hail
+expect-count weather:hail = 1
+wait 2
+expect-count particles >= 50
+shot w-hail
+say thick smog
+expect-doc /weather/kind smog
+wait 3
+expect-count particles = 0
+shot w-smog
+say meteor weather
+expect-doc /weather/kind meteors
+wait 2
+expect-count particles >= 10
+expect-count blasts >= 1
+wait 0.5
+shot w-meteors
+wait 6
+expect-count blasts >= 2
+shot w-meteors-later
+say clear weather
+expect-doc /weather/kind clear

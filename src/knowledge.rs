@@ -496,6 +496,8 @@ Mixing your style keeps them guessing. You can also fix one style for good, or l
             "storm",
             "thunder",
             "lightning",
+            "hail",
+            "smog",
             "cloud",
             "clouds",
             "wind",
@@ -509,9 +511,11 @@ Mixing your style keeps them guessing. You can also fix one style for good, or l
             "voice",
             "view",
         ],
-        text: "The weather can be clear, rain, snow, a storm or fog (the view closes in to about 20-45 m; rain and snow \
-thin it a little), each up to three times as strong, changing by \
-itself every few minutes (\"keep the weather\" stops that): rain and \
+        text: "The weather can be clear, rain, snow, a storm, fog (the view closes in to about 20-45 m; rain and snow \
+thin it a little), hail, smog (a brown haze that hides the far city) or meteors (they strike every few \
+seconds 20 to 90 m around you and break buildings; stay out of the open and away from tall walls), each up \
+to three times as strong, changing by itself every few minutes (\"keep the weather\" stops that; say \
+\"make it hail\", \"smog\" or \"meteor weather\"): rain, hail and \
 snow fall only where the sky is open, a storm darkens the day, flashes lightning with thunder seconds later \
 (three seconds is about a kilometre) and blows the clouds fast. Clouds can be more, fewer, bigger, lower or \
 gone. Strangers and \

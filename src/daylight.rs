@@ -5,8 +5,8 @@
 //! (`look`) may give the sky, fog, sun, moon their own colours and the light its own brightness. A sun disc and a moon
 //! disc sit far away in the sky along the light directions (unlit, no fog, behind clouds and buildings). The
 //! hour is shown under the fps. The weather (`weather`) darkens the sun or moon, the ambient light and the
-//! sky toward grey by its gloom (a heavy one hides the discs), and a storm's lightning flashes the ambient
-//! light and the sky.
+//! sky toward grey by its gloom (a heavy one hides the discs), smog and meteors tint the sky and the fog
+//! (`Weather::tint`), and a storm's lightning flashes the ambient light and the sky.
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
@@ -253,9 +253,12 @@ fn apply(
     let sky = base.lerp(dusk_sky, dusk * 0.6);
     // Overcast: toward a grey as bright as the sky's light; a lightning flash lights it up.
     let grey = Vec3::splat(0.5 * daylight + 0.03);
-    let sky = sky
-        .lerp(grey, gloom * 0.8)
-        .lerp(Vec3::new(0.85, 0.87, 1.0), flash * 0.7);
+    let sky = sky.lerp(grey, gloom * 0.8);
+    // Smog and meteors tint it (darker at night).
+    let sky = tuning.weather.tint().map_or(sky, |(c, share)| {
+        sky.lerp(c * (0.08 + 0.92 * daylight), share)
+    });
+    let sky = sky.lerp(Vec3::new(0.85, 0.87, 1.0), flash * 0.7);
     let color = Color::srgb(sky.x, sky.y, sky.z);
     clear.0 = color;
     // A fog colour of its own darkens at night like the sky.
