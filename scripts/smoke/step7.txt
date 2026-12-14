@@ -1,0 +1,85 @@
+# Step 7 (sizes, friends, weather): size tiers (thirty mini ants, one colossal titan), random creatures,
+# spiders after the player on a roof, the escort of pets, deeds (neutral horses saved from rats become
+# friends), other players in bands with artifacts, the weather switch.
+say quiet streets
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet streets."}
+tp 60 0.5 30
+look 90 0
+wait 1
+expect-count creatures = 0
+
+# Size tiers: thirty mini ants and one colossal titan come when called.
+say make the kinds
+agent {"creatures": [{"name": "ant", "share": 0, "size": 0.2}, {"name": "titan", "base": "bear", "share": 0, "size": 5}], "say": "Ants and a titan."}
+expect Ants and a titan.
+say spawn 30 ants
+expect-count kind:ant = 30
+say spawn a titan
+expect-count kind:titan = 1
+wait 3
+shot sizes
+say kill all creatures
+expect-count creatures = 0
+
+# Random creatures: a made-up kind joins the kinds, five of it come.
+say spawn five random creatures
+expect-count kinds = 4
+expect-count creatures = 5
+wait 2
+shot random-kind
+say kill all creatures
+expect-count creatures = 0
+
+# Spiders climb: hostile spiders on the street, the player on a roof.
+say spawn five spiders
+expect-count kind:spider = 5
+tp-to style:blocks top
+wait 12
+shot spiders-climb
+say kill all creatures
+
+# Deeds: neutral horses watch the player bomb hostile rats near them and join the player.
+tp 60 0.5 30
+look 90 0
+wait 0.5
+say make the kinds
+agent {"creatures": [{"name": "horse", "share": 0, "side": "neutral", "health": 6}, {"name": "rat", "share": 0, "health": 0.5}], "say": "Horses and rats."}
+say spawn three horses
+expect-count neutrals:horse = 3
+look 270 0
+key KeyW 0.6
+wait 0.5
+say spawn eight rats
+expect-count enemies:rat = 8
+wait 0.5
+say blow up the rats
+expect A bomb falls on the rats.
+wait 2
+expect-count enemies:rat < 8
+expect-count enemies:horse = 0
+expect-count friends:horse = 3
+shot horses-saved
+say kill all creatures
+
+# The escort: two pets, the player walks.
+say set the scene
+agent {"set": {"pets": 2}, "say": "Two pets."}
+wait 2
+expect-count pets = 2
+key KeyW 3
+wait 2
+shot escort
+
+# Other players: neutral ones band up, all with artifacts lying around; nothing breaks.
+say set the scene
+agent {"settings": {"rivals": 6, "rival_neutral_share": 0.5, "rival_enemy_share": 0.5}, "say": "Players."}
+wait 20
+expect-count rivals >= 4
+shot players
+
+# The weather changes by itself unless the player keeps it.
+expect-doc /settings/changing_weather true
+say keep the weather
+expect-doc /settings/changing_weather false
+say random weather
+expect-doc /settings/changing_weather true
