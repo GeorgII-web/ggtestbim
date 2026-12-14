@@ -24,12 +24,19 @@
 //! The watch also speaks up by itself (at most every `ALERT_GAP` s): at nightfall, when the player is badly hurt
 //! with dogs near, when several dogs search nearby while the player hides, when a stranger notices the player,
 //! and when the director changes the dogs' style. The AI words alerts when it is free, else a fixed sentence.
+//! It also advises from what it sees (`observe` every `OBSERVE_EVERY` s into `Notes`, `advice`): a pet under
+//! attack and an earthquake coming (`QUAKE_WARN` s ahead) at once, then low health with nobody hunting, a
+//! building with too little support around the player, a neutral being attacked near (save it to win it) and
+//! friends to team up with when outnumbered, each once while it lasts and after a message stood `HOLD` s.
+//! With nothing to warn of for `CALM_GAP` s and the AI free, the AI says one useful or interesting thing.
 //! The first time a friendly stranger whistles the hunters away it says "A stranger is drawing them off." once.
 //! A question waits up to `ASK_WAIT` s while the AI is busy.
 //! A scripted run (`script`) drives the watch without a keyboard and with the AI off: `Watch::send` is a typed
 //! and sent line, `Watch::agent_says` an answer of the AI agent, `Watch::take_reply` the watch's answer to
 //! either; a wish the rules do not understand and a question get a fixed answer at once (`NO_AGENT`,
 //! `NO_ANSWER`).
+
+use std::collections::HashMap;
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::{ButtonState, InputSystems};
@@ -43,15 +50,16 @@ use crate::commands::{
     as_typed, asks_goal, asks_sides, changed, confirm, param_changed, read, wish_like,
 };
 use crate::daylight::{DayTime, sun_height};
+use crate::destruction::{Havoc, QUAKE_WARN, QUAKE_WEAK};
 use crate::director::{Director, Style};
-use crate::dogs::{DogIntel, MOST_LIVING};
+use crate::dogs::{Dog, DogIntel, MOST_LIVING, Pet};
 use crate::game::{GameState, Games, Snap};
 use crate::knowledge::{Card, Moment, TONES, cards_for, tip_card};
 use crate::level::{Level, Rng};
 use crate::mic::Mic;
 use crate::player::Player;
 use crate::rivals::RivalIntel;
-use crate::targets::{Blip, Killed, Kind, Side, Sides};
+use crate::targets::{Blip, Killed, Kind, Shootable, Side, Sided, Sides};
 use crate::tuning::{Knob, Tuning};
 use crate::voice::Voice;
 use crate::watchers::StrangerHelp;
@@ -63,11 +71,12 @@ impl Plugin for WatchPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Watch::default())
             .init_resource::<News>()
+            .init_resource::<Notes>()
             .add_systems(Startup, setup_watch)
             .add_systems(PreUpdate, typing.after(InputSystems))
             .add_systems(
                 Update,
-                (keys, keep_reply, alerts, ask, show, show_title).chain(),
+                (keys, keep_reply, observe, alerts, ask, show, show_title).chain(),
             );
     }
 }
@@ -84,6 +93,23 @@ pub(crate) const MAX_INPUT: usize = 120;
 /// Seconds between two alerts at least; how long a question waits for a busy AI.
 const ALERT_GAP: f32 = 120.0;
 const ASK_WAIT: f32 = 60.0;
+/// What the watch notices (`observe`): looked at every `OBSERVE_EVERY` s; a pet with an enemy within
+/// `PET_DANGER` m is under attack, a neutral one losing hit points with an enemy within `ATTACK_NEAR` m is
+/// attacked; friends (not pets) between `TEAM_NEAR` and `TEAM_FAR` m are worth teaming up with when
+/// `OUTNUMBERED` hostile ones or more are near; health under `LOW_SHARE` of the full is low; an earthquake
+/// is in the facts from `QUAKE_TELL` s before it.
+const OBSERVE_EVERY: f32 = 0.5;
+const PET_DANGER: f32 = 8.0;
+const ATTACK_NEAR: f32 = 5.0;
+const TEAM_NEAR: f32 = 25.0;
+const TEAM_FAR: f32 = 200.0;
+const OUTNUMBERED: usize = 3;
+const LOW_SHARE: f32 = 0.35;
+const QUAKE_TELL: f32 = 60.0;
+/// A new alert of what the watch notices waits until the message shown has stood `HOLD` s; after
+/// `CALM_GAP` s of the same message the AI (only the AI) says something useful or interesting.
+const HOLD: f32 = 8.0;
+const CALM_GAP: f32 = 150.0;
 const SYSTEM: &str = "You are the smartwatch of a player in a survival game: a dark endless city, packs of \
 stray dogs, silent strangers. Apply the game facts to this very moment: pick what matters now, never list \
 everything. Be specific and vary your words. Reply with one or two short sentences, plain text, no lists, no \
@@ -113,6 +139,8 @@ pub(crate) struct Watch {
     submitted: Option<String>,
     last_question: Option<String>,
     cooldown: f32,
+    /// What it told of what it notices (`advice`).
+    told: Told,
     was_night: Option<bool>,
     noticed: bool,
     hurt: bool,
@@ -389,7 +417,7 @@ fn sides_answer(tuning: &Tuning, intel: &DogIntel, rivals: &RivalIntel) -> Strin
 /// What the watch knows about the moment, in words.
 fn facts(
     (day, found, intel, tuning, games): (&DayTime, &Found, &DogIntel, &Tuning, &Games),
-    (rivals, gun): (&RivalIntel, Option<&Gun>),
+    (rivals, gun, notes): (&RivalIntel, Option<&Gun>, &Notes),
     player: &Player,
     eye: Vec3,
     blips: &Query<(&Blip, &GlobalTransform), Without<Killed>>,
@@ -485,13 +513,14 @@ fn facts(
     format!(
         "Time {:02}:{:02} ({night}, {next} in {until:.0} min). Health {:.0} of {:.0}. Artifacts \
          carried: {}. Hostile {} within {NEAR:.0} m: {dogs}{by_kind}. {packs}{seen} Strangers that noticed \
-         me: {watching}.{pets}{sides}{}{}{settings} {} {}",
+         me: {watching}.{pets}{}{sides}{}{}{settings} {} {}",
         minutes / 60,
         minutes % 60,
         player.health,
         player.max_health(),
         found.0,
         tuning.kinds_text(),
+        notes.text(),
         if player.rope.is_some() {
             " I am hanging on a rope."
         } else {
@@ -917,7 +946,7 @@ fn keys(
     mut mic: ResMut<Mic>,
     mut watch: ResMut<Watch>,
     mut game: GameState,
-    (intel, rivals, gun): (Res<DogIntel>, Res<RivalIntel>, Option<Res<Gun>>),
+    (intel, rivals, gun, notes): (Res<DogIntel>, Res<RivalIntel>, Option<Res<Gun>>, Res<Notes>),
     player: Single<(&mut Player, &Transform)>,
     blips: Query<(&Blip, &GlobalTransform), Without<Killed>>,
     mut rng: Local<Option<Rng>>,
@@ -937,7 +966,7 @@ fn keys(
     let player = &mut *player;
     let facts = facts(
         (&game.day, &game.found, &intel, &game.tuning, &game.games),
-        (&rivals, gun.as_deref()),
+        (&rivals, gun.as_deref(), &notes),
         player,
         camera.translation,
         &blips,
@@ -1142,8 +1171,270 @@ fn fine_list(q: &str) -> String {
 #[derive(Resource, Default)]
 pub(crate) struct News(pub(crate) Vec<String>);
 
+/// What the watch notices around the player (`observe`), for its alerts (`advice`) and every prompt's
+/// facts.
+#[derive(Resource, Default)]
+pub(crate) struct Notes {
+    /// Seconds until an earthquake that comes by itself.
+    quake_in: Option<f32>,
+    /// A pet under attack: its kind, how many enemies, how far and which way.
+    pet: Option<(String, usize, f32, &'static str)>,
+    /// The nearest neutral one being attacked: what it is, how far and which way.
+    neutral: Option<(String, f32, &'static str)>,
+    /// The nearest friends (not pets) when none is near: what they are, how far and which way.
+    friends: Option<(String, f32, &'static str)>,
+    /// The share of its walls the building over the player stands on.
+    shelter: Option<f32>,
+}
+
+impl Notes {
+    /// In words, for the facts.
+    fn text(&self) -> String {
+        let mut out = String::new();
+        if let Some(s) = self.quake_in.filter(|s| *s <= QUAKE_TELL) {
+            out += &format!(" An earthquake comes in about {s:.0} s.");
+        }
+        if let Some((kind, n, d, dir)) = &self.pet {
+            out += &format!(" My pet {kind} is attacked by {n} enemies {d:.0} m to the {dir}.");
+        }
+        if let Some((what, d, dir)) = &self.neutral {
+            out += &format!(
+                " A neutral {what} is being attacked {d:.0} m to the {dir}; saving it wins it over."
+            );
+        }
+        if let Some((what, d, dir)) = &self.friends {
+            out += &format!(" Nearest friends: {what}, {d:.0} m to the {dir}.");
+        }
+        if let Some(s) = self.shelter.filter(|s| *s < 0.95) {
+            out += &format!(
+                " The building I am in stands on {:.0} % of its walls.",
+                s * 100.0
+            );
+        }
+        out
+    }
+}
+
+/// The compass direction from `from` to `to` in words (north is -z, east +x).
+fn compass(from: Vec3, to: Vec3) -> &'static str {
+    const WORDS: [&str; 8] = [
+        "north",
+        "north-east",
+        "east",
+        "south-east",
+        "south",
+        "south-west",
+        "west",
+        "north-west",
+    ];
+    let d = to - from;
+    let deg = d.x.atan2(-d.z).to_degrees().rem_euclid(360.0);
+    WORDS[((deg + 22.5) / 45.0) as usize % 8]
+}
+
+/// Looks around every `OBSERVE_EVERY` s (`Notes`): the next earthquake, the pet under attack with the most
+/// enemies on it, the nearest neutral one losing hit points with an enemy at it, the nearest friends when
+/// none is near, the building over the player.
+#[allow(clippy::type_complexity)]
+fn observe(
+    time: Res<Time>,
+    mut notes: ResMut<Notes>,
+    (havoc, level): (Res<Havoc>, Res<Level>),
+    player: Single<&Transform, With<Player>>,
+    living: Query<
+        (
+            Entity,
+            &GlobalTransform,
+            &Sided,
+            &Shootable,
+            &Blip,
+            Option<&Dog>,
+            Has<Pet>,
+        ),
+        (Without<Killed>, Without<Player>),
+    >,
+    (mut every, mut was_hp): (Local<f32>, Local<HashMap<Entity, f32>>),
+) {
+    *every -= time.delta_secs();
+    if *every > 0.0 {
+        return;
+    }
+    *every = OBSERVE_EVERY;
+    let eye = player.translation;
+    let name = |blip: &Blip, dog: Option<&Dog>| match (blip.0, dog) {
+        (Kind::Rival, _) => "other player".to_string(),
+        (Kind::Stranger, _) => "stranger".to_string(),
+        (_, Some(d)) => d.kind().to_string(),
+        (_, None) => "creature".to_string(),
+    };
+    let mut hp = HashMap::new();
+    let all: Vec<(Vec3, Side, String, bool, bool)> = living
+        .iter()
+        .map(|(e, tf, sided, s, blip, dog, pet)| {
+            let hurt = was_hp.get(&e).is_some_and(|h| s.hp < h - 0.01);
+            hp.insert(e, s.hp);
+            (tf.translation(), sided.side, name(blip, dog), pet, hurt)
+        })
+        .collect();
+    *was_hp = hp;
+    let enemies: Vec<Vec3> = all
+        .iter()
+        .filter(|a| a.1 == Side::Enemy)
+        .map(|a| a.0)
+        .collect();
+    let attackers = |p: Vec3, r: f32| enemies.iter().filter(|e| e.distance(p) < r).count();
+    let away = |p: Vec3| (p.distance(eye), compass(eye, p));
+    notes.quake_in = havoc.quake_in();
+    notes.pet = all
+        .iter()
+        .filter(|a| a.3)
+        .filter_map(|a| {
+            let n = attackers(a.0, PET_DANGER);
+            let (d, dir) = away(a.0);
+            (n > 0).then(|| (a.2.clone(), n, d, dir))
+        })
+        .max_by_key(|p| p.1);
+    let nearest = |list: Vec<&(Vec3, Side, String, bool, bool)>| {
+        list.into_iter()
+            .min_by(|a, b| a.0.distance(eye).total_cmp(&b.0.distance(eye)))
+            .map(|a| {
+                let (d, dir) = away(a.0);
+                (a.2.clone(), d, dir)
+            })
+    };
+    notes.neutral = nearest(
+        all.iter()
+            .filter(|a| {
+                a.1 == Side::Neutral
+                    && a.4
+                    && a.0.distance(eye) < NEAR
+                    && attackers(a.0, ATTACK_NEAR) > 0
+            })
+            .collect(),
+    );
+    notes.friends = nearest(all.iter().filter(|a| a.1 == Side::Friend && !a.3).collect())
+        .filter(|f| (TEAM_NEAR..TEAM_FAR).contains(&f.1));
+    notes.shelter = level
+        .raycast(eye, Vec3::Y, 40.0)
+        .and_then(|_| level.support_at(eye));
+}
+
+/// What the watch told of what it notices: each is told once when it starts.
+#[derive(Default)]
+struct Told {
+    pet: bool,
+    quake: bool,
+    low: bool,
+    shaky: bool,
+    neutral: bool,
+    friends: bool,
+}
+
+/// An alert: the situation to give the AI (in the player's words) and the sentence shown without it.
+#[derive(Debug)]
+struct Alert {
+    ai: String,
+    plain: String,
+}
+
+/// The newest thing worth telling of what the watch notices (`Notes`), most urgent first: a pet under
+/// attack, an earthquake about to hit (both urgent), low health with nothing hunting (`hunted` hostile ones
+/// near), the building over the player about to come down, a neutral one being attacked (save it, it
+/// becomes a friend), friends to team up with when outnumbered. Each once when it starts (`told`); the
+/// ones that are not urgent only when the alerts' gap is over (`ready`).
+fn advice(notes: &Notes, low: bool, hunted: usize, ready: bool, told: &mut Told) -> Option<Alert> {
+    let outnumbered = hunted >= OUTNUMBERED;
+    // What is over may be told again when it comes back.
+    told.pet &= notes.pet.is_some();
+    told.quake &= notes.quake_in.is_some_and(|s| s <= QUAKE_WARN + 1.0);
+    told.low &= low;
+    told.shaky &= notes.shelter.is_some_and(|s| s < QUAKE_WEAK);
+    told.neutral &= notes.neutral.is_some();
+    told.friends &= notes.friends.is_some() && outnumbered;
+    if let Some((kind, n, d, dir)) = &notes.pet
+        && !told.pet
+    {
+        told.pet = true;
+        let who = if *n == 1 { "an enemy" } else { "enemies" };
+        return Some(Alert {
+            ai: format!("My pet {kind} is under attack by {who} ({n}), {d:.0} m to the {dir}."),
+            plain: format!("Your {kind} is under attack {d:.0} m to the {dir}. Help it!"),
+        });
+    }
+    if let Some(s) = notes.quake_in
+        && s <= QUAKE_WARN + 0.5
+        && !told.quake
+    {
+        told.quake = true;
+        let inside = notes.shelter.map_or(String::new(), |sh| {
+            format!(
+                " I am in a building that stands on {:.0} % of its walls.",
+                sh * 100.0
+            )
+        });
+        return Some(Alert {
+            ai: format!("An earthquake will hit in about {s:.0} seconds.{inside}"),
+            plain: format!(
+                "An earthquake is coming in about {s:.0} s. Get out into the open, away from \
+                 damaged buildings."
+            ),
+        });
+    }
+    if !ready {
+        return None;
+    }
+    if low && hunted == 0 && !told.low {
+        told.low = true;
+        return Some(Alert {
+            ai: "My health is low and nothing is hunting me right now.".into(),
+            plain: "Your health is low. Hide somewhere quiet and let it come back.".into(),
+        });
+    }
+    if let Some(sh) = notes.shelter
+        && sh < QUAKE_WEAK
+        && !told.shaky
+    {
+        told.shaky = true;
+        return Some(Alert {
+            ai: format!(
+                "The building I am in stands on only {:.0} % of its walls; it may come down.",
+                sh * 100.0
+            ),
+            plain: "This building has lost most of its walls. Get out before it comes down.".into(),
+        });
+    }
+    if let Some((what, d, dir)) = &notes.neutral
+        && !told.neutral
+    {
+        told.neutral = true;
+        return Some(Alert {
+            ai: format!(
+                "A neutral {what} is being attacked {d:.0} m to the {dir}; if I save it, it becomes my \
+                 friend."
+            ),
+            plain: format!(
+                "A {what} is being attacked {d:.0} m to the {dir}. Save it and it will be your friend."
+            ),
+        });
+    }
+    if let Some((what, d, dir)) = &notes.friends
+        && outnumbered
+        && !told.friends
+    {
+        told.friends = true;
+        return Some(Alert {
+            ai: format!("I am outnumbered; friendly {what}s are {d:.0} m to the {dir}."),
+            plain: format!("Friends are {d:.0} m to the {dir}: team up with them."),
+        });
+    }
+    None
+}
+
 /// The watch speaks up by itself: nightfall, badly hurt with dogs near, dogs searching while the player hides,
-/// noticed by a stranger, a new dog style; once a friendly stranger drawing the hunters off.
+/// noticed by a stranger, a new dog style; once a friendly stranger drawing the hunters off; what it notices
+/// (`advice`: a pet under attack, an earthquake coming, low health, a building about to fall, a neutral one
+/// to save, friends to team up with), once the shown message stood `HOLD` s; and with the AI free and
+/// nothing said for `CALM_GAP` s, something useful or interesting the AI picks from the facts.
 #[allow(clippy::too_many_arguments)]
 fn alerts(
     time: Res<Time>,
@@ -1157,9 +1448,16 @@ fn alerts(
     blips: Query<(&Blip, &GlobalTransform), Without<Killed>>,
     mut squad_was: Local<bool>,
     (mut help, mut told_help, mut news): (ResMut<StrangerHelp>, Local<bool>, ResMut<News>),
+    (notes, ai, mut shown): (Res<Notes>, Res<Ai>, Local<(String, f32)>),
 ) {
     let w = &mut *watch;
     w.cooldown -= time.delta_secs();
+    // How long the message shown has stood.
+    if shown.0 != w.message {
+        *shown = (w.message.clone(), 0.0);
+    } else {
+        shown.1 += time.delta_secs();
+    }
     let (player, camera) = *player;
     let eye = camera.translation;
     let night = sun_height(day.hour) < 0.0;
@@ -1229,7 +1527,40 @@ fn alerts(
         w.cooldown = ALERT_GAP;
         return;
     }
-    if w.cooldown > 0.0 || w.pending.is_some() {
+    if w.pending.is_some() {
+        return;
+    }
+    let ready = w.cooldown <= 0.0;
+    let facts_now = || {
+        facts(
+            (&day, &found, &intel, &tuning, &games),
+            (&rivals, gun.as_deref(), &notes),
+            player,
+            eye,
+            &blips,
+        )
+    };
+    // What the watch notices, once the message shown has stood a while (badly hurt with dogs near first).
+    let low = !player.dead && player.health < LOW_SHARE * player.max_health();
+    if !(ready && new_hurt)
+        && shown.1 >= HOLD
+        && let Some(alert) = advice(&notes, low, dogs_within(NEAR), ready, &mut w.told)
+    {
+        w.cooldown = ALERT_GAP;
+        let cards = knowledge(&cards_for(&alert.ai));
+        w.pending = Some((
+            format!(
+                "Alert: {} {}{cards} Warn me in one sentence with a concrete move.",
+                alert.ai,
+                facts_now()
+            ),
+            ASK_WAIT - 1.0,
+        ));
+        w.message = alert.plain;
+        w.follow_ai = false;
+        return;
+    }
+    if !ready {
         return;
     }
     let situation = if new_hurt {
@@ -1243,16 +1574,23 @@ fn alerts(
     } else if nightfall {
         "Night is falling; the packs get bigger and meaner."
     } else {
+        // Calm for a while: the AI (only the AI) says something useful or interesting.
+        if shown.1 >= CALM_GAP && matches!(ai.status, Status::Ready) {
+            w.cooldown = ALERT_GAP;
+            shown.1 = 0.0;
+            w.pending = Some((
+                format!(
+                    "Nothing urgent right now. {} Tell me one useful or interesting thing for this very \
+                     moment: a chance, a risk or something worth trying nearby, with a concrete move.",
+                    facts_now()
+                ),
+                ASK_WAIT - 1.0,
+            ));
+        }
         return;
     };
     w.cooldown = ALERT_GAP;
-    let facts = facts(
-        (&day, &found, &intel, &tuning, &games),
-        (&rivals, gun.as_deref()),
-        player,
-        eye,
-        &blips,
-    );
+    let facts = facts_now();
     let cards = knowledge(&cards_for(situation));
     // Without a free AI the situation itself is the alert.
     w.message = situation.to_string();
@@ -1371,6 +1709,79 @@ fn show_title(games: Res<Games>, mut title: Single<&mut Text, With<WatchTitle>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Directions read as on the compass: north is -z, east +x.
+    #[test]
+    fn compass_words() {
+        let o = Vec3::ZERO;
+        assert_eq!(compass(o, Vec3::new(0.0, 0.0, -10.0)), "north");
+        assert_eq!(compass(o, Vec3::new(10.0, 3.0, 0.0)), "east");
+        assert_eq!(compass(o, Vec3::new(-5.0, 0.0, 5.0)), "south-west");
+        assert_eq!(compass(o, Vec3::new(7.0, 0.0, -7.0)), "north-east");
+    }
+
+    /// What the watch notices is told most urgent first, each once while it lasts and again when it comes
+    /// back; low health, a weak building, a neutral to save and friends wait for the alerts' gap; friends
+    /// only when outnumbered.
+    #[test]
+    fn advice_tells_the_urgent_first_and_once() {
+        let mut told = Told::default();
+        let mut notes = Notes {
+            quake_in: Some(18.0),
+            pet: Some(("wolf".into(), 2, 30.0, "north")),
+            neutral: Some(("horse".into(), 40.0, "east")),
+            friends: Some(("bear".into(), 90.0, "south")),
+            shelter: Some(0.4),
+        };
+        let next = |notes: &Notes, told: &mut Told, low, hunted, ready| {
+            advice(notes, low, hunted, ready, told).map(|a| a.plain)
+        };
+        let pet = next(&notes, &mut told, true, 0, false).unwrap();
+        assert!(pet.contains("wolf") && pet.contains("north"), "{pet}");
+        let quake = next(&notes, &mut told, true, 0, false).unwrap();
+        assert!(quake.contains("earthquake"), "{quake}");
+        // The rest waits for the gap.
+        assert_eq!(next(&notes, &mut told, true, 0, false), None);
+        assert!(
+            next(&notes, &mut told, true, 0, true)
+                .unwrap()
+                .contains("health")
+        );
+        assert!(
+            next(&notes, &mut told, true, 0, true)
+                .unwrap()
+                .contains("building")
+        );
+        assert!(
+            next(&notes, &mut told, true, 0, true)
+                .unwrap()
+                .contains("horse")
+        );
+        // Friends only when outnumbered.
+        assert_eq!(next(&notes, &mut told, true, 0, true), None);
+        assert!(
+            next(&notes, &mut told, true, 3, true)
+                .unwrap()
+                .contains("team up")
+        );
+        assert_eq!(next(&notes, &mut told, true, 3, true), None);
+        // A pet attacked again after it was safe is told again.
+        notes.pet = None;
+        assert_eq!(next(&notes, &mut told, true, 3, true), None);
+        notes.pet = Some(("wolf".into(), 1, 12.0, "west"));
+        assert!(
+            next(&notes, &mut told, true, 3, true)
+                .unwrap()
+                .contains("west")
+        );
+        // An earthquake far off is in the facts, not an alert.
+        let far = Notes {
+            quake_in: Some(45.0),
+            ..Notes::default()
+        };
+        assert_eq!(next(&far, &mut Told::default(), false, 0, true), None);
+        assert!(far.text().contains("earthquake comes in about 45 s"));
+    }
 
     /// A saved game named after a going-back verb is loaded; other lines and other names are not.
     #[test]

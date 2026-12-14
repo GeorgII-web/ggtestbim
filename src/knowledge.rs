@@ -120,7 +120,9 @@ only; \"make the bears hostile\" turns it too), \"give me a friendly dragon\", \
 kind on that side), \"make the bears friendly and everyone else neutral\", \"friendly fire on\", \
 \"neutrals never fight back\"; \"kill the enemies\" kills only the hostile ones. \"Friends, to me\", \
 \"protect me\" or \"everybody help me\" calls every \
-friend within 150 m to stay near you for 30 s. \"Who is on my side?\" names every group's side; \"undo\" \
+friend within 150 m to stay near you for 30 s. The watch tells you when your pet is \
+attacked, when a neutral near you is (kill its attacker and it joins you) and, when enemies outnumber you, \
+where your nearest friends are. \"Who is on my side?\" names every group's side; \"undo\" \
 or \"cancel that\" takes a wrong change back.",
     },
     Card {
@@ -233,7 +235,7 @@ flying debris knocks them, and whoever stands where the ground is blown away fal
 building\" brings the building you look at down, \"start an earthquake\" shakes the ground and breaks \
 buildings within 100 m (weak, normal or strong); a building that stands on less than 60 % of its walls \
 comes down in any earthquake, the others crack. Earthquakes also come by themselves every few minutes \
-(\"no earthquakes\" stops that). \"meteor shower\" drops 12 meteors around you, \"drop a \
+(\"no earthquakes\" stops that); the ground trembles and the watch warns about 20 s before one. \"meteor shower\" drops 12 meteors around you, \"drop a \
 meteor on that building\" one there, \"blow up the dogs\" bombs the nearest group of them in view, \"level \
 the city\" destroys every building near you, \"rebuild the city\" repairs everything. Settings: \"make \
 buildings indestructible\", \"nothing collapses\" (buildings are blasted storey by storey instead), \"weak \

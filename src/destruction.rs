@@ -42,7 +42,8 @@
 //! where they hit; a shower is `SHOWER` over `SHOWER_TIME` s), the whole city levelled (one building every
 //! `LEVEL_GAP` s, nearest first) and a rebuild (`Level::repair`). A new world drops what still waits.
 //! Earthquakes also come by themselves (`random_quakes`, `Knob::Quakes`, on as designed, never in a scripted
-//! run): the first after `QUAKE_FIRST` s, then every `QUAKE_EVERY` s, weak or normal, told on the watch.
+//! run): the first after `QUAKE_FIRST` s, then every `QUAKE_EVERY` s, weak or normal; `QUAKE_WARN` s before a
+//! light tremor (`FORESHOCK`) and a warning on the watch (`Havoc::quake_in`), after it the news of what it did.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -213,6 +214,10 @@ pub(crate) const QUAKE_WEAK: f32 = 0.6;
 const QUAKE_FIRST: (f32, f32) = (240.0, 600.0);
 const QUAKE_EVERY: (f32, f32) = (300.0, 720.0);
 const QUAKE_WEAK_SHARE: f32 = 0.6;
+/// A quake that comes by itself is foretold this many s before (the watch warns), with a light tremor (s,
+/// camera shake).
+pub(crate) const QUAKE_WARN: f32 = 20.0;
+const FORESHOCK: (f32, f32) = (2.0, 0.03);
 /// A meteor shower: this many over `SHOWER_TIME` s within `SHOWER_SPREAD` m of the target; an air strike
 /// `STRIKE` over 2 s within 8 m. Meteors fall at `METEOR_SPEED` m/s from `METEOR_HEIGHT` m above and blast
 /// `METEOR_RADIUS` m where they land (times the blast size setting).
@@ -265,6 +270,8 @@ pub(crate) struct Havoc {
     jobs: Vec<Job>,
     /// The earthquake: seconds left and how hard it shakes the camera.
     quake: (f32, f32),
+    /// Seconds until the next earthquake that comes by itself (None: none planned).
+    next_quake: Option<f32>,
     /// Meteors waiting to fall (seconds, target) and those in the air.
     waiting: Vec<(f32, Vec3)>,
     flying: Vec<Meteor>,
@@ -282,6 +289,7 @@ impl Default for Havoc {
             creatures: Vec::new(),
             jobs: Vec::new(),
             quake: (0.0, 0.0),
+            next_quake: None,
             waiting: Vec::new(),
             flying: Vec::new(),
             rebuild: false,
@@ -360,6 +368,12 @@ impl Havoc {
             self.jobs.push(job(s, tuning, i as f32 * LEVEL_GAP, true));
         }
         standing.len()
+    }
+
+    /// Seconds until the next earthquake that comes by itself (`random_quakes`; None: none planned, as in a
+    /// scripted run or with them off).
+    pub(crate) fn quake_in(&self) -> Option<f32> {
+        self.next_quake
     }
 
     /// An earthquake of a strength (0 weak, 1 normal, 2 strong): for `QUAKE_TIME` s the camera shakes and
@@ -1332,37 +1346,36 @@ fn show(commands: &mut Commands, look: &mut Look, cube: &Handle<Mesh>, b: &Blast
     }
 }
 
-/// When the next earthquake comes by itself (s; None: not planned) and the dice for it.
-#[derive(Default)]
-struct QuakeClock {
-    left: Option<f32>,
-    rng: Option<Rng>,
-}
-
 /// Earthquakes by themselves (`Knob::Quakes`, never in a scripted run): the first `QUAKE_FIRST` s in, then
-/// every `QUAKE_EVERY` s, weak (`QUAKE_WEAK_SHARE`) or normal, never while one shakes; the watch tells it.
+/// every `QUAKE_EVERY` s (`Havoc::quake_in`), weak (`QUAKE_WEAK_SHARE`) or normal, never while one shakes;
+/// `QUAKE_WARN` s before, the ground trembles lightly (`FORESHOCK`) and the watch warns; after it the watch
+/// tells what it did.
 fn random_quakes(
     time: Res<Time>,
     mut havoc: ResMut<Havoc>,
     level: Res<Level>,
     tuning: Res<Tuning>,
     mut news: ResMut<crate::watch::News>,
-    mut clock: Local<QuakeClock>,
+    mut dice: Local<Option<Rng>>,
 ) {
     if crate::script::on() || !tuning.on(Knob::Quakes) {
-        clock.left = None;
+        havoc.next_quake = None;
         return;
     }
-    let clock = &mut *clock;
-    let rng = clock.rng.get_or_insert_with(|| {
+    let rng = dice.get_or_insert_with(|| {
         Rng(std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(13, |d| d.as_nanos() as u64))
     });
-    let left = clock
-        .left
+    let havoc = &mut *havoc;
+    let left = havoc
+        .next_quake
         .get_or_insert_with(|| rng.range(QUAKE_FIRST.0, QUAKE_FIRST.1));
+    let was = *left;
     *left -= time.delta_secs();
+    if was > QUAKE_WARN && *left <= QUAKE_WARN {
+        havoc.quake = FORESHOCK;
+    }
     if *left > 0.0 || havoc.quake.0 > 0.0 {
         return;
     }

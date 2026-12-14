@@ -2019,6 +2019,20 @@ impl Level {
         out
     }
 
+    /// The share of its walls the building on whose block `p` lies still stands on (`Standing::support`;
+    /// None: no building there).
+    pub(crate) fn support_at(&self, p: Vec3) -> Option<f32> {
+        let ch = self.chunks.get(&chunk_of(p))?;
+        let (i, block) = ch.buildings.iter().enumerate().find_map(|(i, b)| {
+            let block = b.2;
+            ((block.x..=block.x + BLOCK).contains(&p.x)
+                && (block.z..=block.z + BLOCK).contains(&p.z))
+            .then_some((i, block))
+        })?;
+        let base = ch.bases.get(i)?;
+        Some(neck(&sections(&ch.parts, block, base.len()), base).1)
+    }
+
     /// Every loaded building: its block's low corner (x, terrace height, z) and its far corner on the ground
     /// plan (a teleport's roof).
     pub(crate) fn buildings(&self) -> Vec<(Vec3, Vec2)> {
