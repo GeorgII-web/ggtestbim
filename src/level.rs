@@ -440,11 +440,12 @@ pub(crate) struct Crumbled {
 
 /// Most parts a chunk keeps: at the cap a carve removes whole parts instead of splitting them.
 const PART_CAP: usize = 4000;
-/// Terrain is never cut below this height (bedrock), so a hole never opens to the void; pits go deeper as
-/// they are.
-const BEDROCK: f32 = -6.0;
-/// The earth under the streets is made down to this where a cut reaches below the street slab.
-const EARTH: f32 = -7.0;
+/// Terrain is never cut below this height (bedrock), so a hole never opens to the void; blast after blast
+/// digs a crater this deep.
+pub(crate) const BEDROCK: f32 = -200.0;
+/// The earth under the streets is made down to this where a cut reaches below the street slab (one box a
+/// dig, however deep).
+const EARTH: f32 = -201.0;
 /// The street slab's underside.
 const STREET_BOTTOM: f32 = -1.0;
 /// Most bodies falling at once; beyond it a group drops to its landing place at once.
@@ -5758,14 +5759,14 @@ mod tests {
         assert!(make(2) < 1.0);
     }
 
-    /// A big blast at the street opens a crater down to the bedrock and no deeper; the earth under the street
-    /// is made where it digs.
+    /// A big blast at the street opens a crater as deep as the blast; the earth under the street is made where
+    /// it digs. A blast deep down cuts to the bedrock and no deeper.
     #[test]
-    fn craters_stop_at_the_bedrock() {
+    fn craters_go_deep_down_to_the_bedrock() {
         let mut level = level_of(vec![street()], Vec::new());
         level.carve_ball(Vec3::new(30.0, 0.0, 30.0), 10.0);
         for (x, z) in [(30.0, 30.0), (33.0, 28.0), (36.5, 30.0), (24.0, 36.0)] {
-            let hit = level.raycast(Vec3::new(x, 5.0, z), Vec3::NEG_Y, 100.0);
+            let hit = level.raycast(Vec3::new(x, 5.0, z), Vec3::NEG_Y, 300.0);
             let (d, n) = hit.unwrap_or_else(|| panic!("a hole to the void at {x}, {z}"));
             assert!(
                 n.y > 0.5 && 5.0 - d >= BEDROCK - 1e-3,
@@ -5773,9 +5774,13 @@ mod tests {
                 5.0 - d
             );
         }
-        let deepest = level.raycast(Vec3::new(30.0, 5.0, 30.0), Vec3::NEG_Y, 100.0);
-        assert!((5.0 - deepest.unwrap().0 - BEDROCK).abs() < 1e-3);
+        let deepest = level.raycast(Vec3::new(30.0, 5.0, 30.0), Vec3::NEG_Y, 300.0);
+        assert!(5.0 - deepest.unwrap().0 < -9.0, "as deep as the blast");
         assert!(all_stand(&level));
+        level.carve_ball(Vec3::new(30.0, BEDROCK, 30.0), 10.0);
+        let floor = level.raycast(Vec3::new(30.0, BEDROCK + 5.0, 30.0), Vec3::NEG_Y, 300.0);
+        let (d, _) = floor.expect("a hole to the void under the bedrock");
+        assert!((BEDROCK + 5.0 - d - BEDROCK).abs() < 1e-3);
     }
 
     /// A ball whose lowest layer ends exactly at the street slab's underside (2 m up, radius 3) leaves no

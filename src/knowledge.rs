@@ -203,7 +203,8 @@ friendly fire is on. Creatures caught in it die or are thrown back, cars become 
 moment later (a chain). Debris flies, lies 20 s and hurts when it hits you fast. Creatures of size 5 and \
 more smash through buildings as they walk. Settings: destructible, blast size and damage, debris amount and \
 life, self damage, chain reactions, the smallest size that smashes, bullets that blast (0-3 m) and the \
-artifact gun's blast. Falling floors crush what is under them.",
+artifact gun's blast. Falling floors crush what is under them. Blasts dig into the ground too: blast after \
+blast a crater goes down to 200 m.",
     },
     Card {
         topic: "destruction",

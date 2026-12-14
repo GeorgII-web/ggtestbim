@@ -513,7 +513,7 @@ fn walk(
         return;
     }
     p.since_spawn += dt;
-    if keys.just_pressed(KeyCode::KeyN) || (!p.flying && p.pos.y < -30.0) {
+    if keys.just_pressed(KeyCode::KeyN) || (!p.flying && p.pos.y < crate::level::BEDROCK - 30.0) {
         p.pos = SPAWN;
         p.vel = Vec3::ZERO;
         p.since_spawn = 0.0;

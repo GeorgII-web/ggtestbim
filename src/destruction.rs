@@ -1392,7 +1392,7 @@ fn havoc(
         let hit = level
             .raycast(m.pos, dir, step)
             .map(|(d, _)| m.pos + dir * d);
-        if hit.is_some() || m.pos.y < -20.0 {
+        if hit.is_some() || m.pos.y < crate::level::BEDROCK - 20.0 {
             blasts.push(Blast {
                 center: hit.unwrap_or(m.pos),
                 radius,
