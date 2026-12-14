@@ -39,7 +39,12 @@
 //! to (the ground under where it was thrown, or under / on the surface it is tied to), wait there, and bite
 //! by jumping up to `JUMP_BITE` above them; a dog that reaches a rope end gnaws it through in `ROPE_CHEW` s
 //! and the player falls.
-//! Next to the player it bites (`BITE_DAMAGE` every `BITE_EVERY` s). Dogs walk on the level boxes: they
+//! Next to the player it bites (`BITE_DAMAGE` every `BITE_EVERY` s). A bite moves the whole body (`Act`,
+//! `act_pose`): over `BITE_ANIM` s it turns to what it bites, rears back with the head up, lunges past where
+//! it stood with the head down and comes back; a creature bitten by another flinches back from the biter
+//! over `FLINCH_ANIM` s, turned to it (not while biting itself). The pose is added at the end of
+//! `run_dogs` and taken off at its start (`Dog::posed`), so moving, seeing and the hit boxes' logic work
+//! from where the creature stands; none on a wall or in a leap. Dogs walk on the level boxes: they
 //! follow the ground, climb steps up to `STEP`, steer around walls and drop down ledges up to `DROP`.
 //! Their eyes glow red. A bullet kills one: it falls on its side, lies and sinks away.
 //! The director's `Style` (how the player plays, see `director`) shapes the dogs: Hunters bring one more
@@ -1364,6 +1369,58 @@ pub(crate) struct Dog {
     climb: VecDeque<Vec3>,
     wall: Vec3,
     climb_cd: f32,
+    /// A bite or a flinch under way, and the pose it added this frame (taken off at the start of the next).
+    act: Option<Act>,
+    posed: Option<(Vec3, Quat)>,
+}
+
+/// A short move of the whole body: a bite at what it bites (`bite`), or a flinch from what bit it; `t` runs
+/// 0 to 1 over `BITE_ANIM` or `FLINCH_ANIM` s; `at` is where the other one is, `reach` how far it moves at
+/// most (its bite reach).
+#[derive(Clone, Copy, Debug)]
+struct Act {
+    bite: bool,
+    t: f32,
+    at: Vec3,
+    reach: f32,
+}
+
+impl Act {
+    fn bite(at: Vec3, reach: f32) -> Option<Act> {
+        Some(Act {
+            bite: true,
+            t: 0.0,
+            at,
+            reach,
+        })
+    }
+}
+
+/// How long a bite's lunge and a flinch last, s.
+const BITE_ANIM: f32 = 0.4;
+const FLINCH_ANIM: f32 = 0.3;
+
+/// The body's pose at `t` 0..1 of a bite or a flinch: how far forward (shares of the reach), how high (the
+/// same) and the nose's pitch (radians, up positive). A bite rears back with the head up, strikes forward
+/// past where it stood with the head down and comes back; a flinch jerks back with the head up.
+fn act_pose(bite: bool, t: f32) -> (f32, f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
+    let arc = (std::f32::consts::PI * t).sin();
+    if !bite {
+        return (-0.35 * arc, 0.1 * arc, 0.2 * arc);
+    }
+    let (fwd, pitch) = if t < 0.3 {
+        let s = smooth(t / 0.3);
+        (-0.25 * s, 0.25 * s)
+    } else if t < 0.5 {
+        let s = smooth((t - 0.3) / 0.2);
+        (-0.25 + 1.25 * s, 0.25 - 0.6 * s)
+    } else {
+        let s = smooth((t - 0.5) / 0.5);
+        (1.0 - s, -0.35 * (1.0 - s))
+    };
+    (fwd, 0.15 * arc, pitch)
 }
 
 /// Marks a pet: the player's bullets pass it.
@@ -1499,6 +1556,11 @@ impl Dog {
     /// Holding on by itself: climbing a wall or leaping (the ground under it does not count).
     pub(crate) fn clings(&self) -> bool {
         !self.climb.is_empty() || self.leap.is_some()
+    }
+
+    /// In a bite's lunge now.
+    pub(crate) fn biting(&self) -> bool {
+        self.act.is_some_and(|a| a.bite)
     }
 
     /// Its own size (1 = its kind's, changed by a shrink or growth ray).
@@ -2086,6 +2148,8 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
             climb: VecDeque::new(),
             wall: Vec3::Z,
             climb_cd: 0.0,
+            act: None,
+            posed: None,
         },
         Shootable::new(Kind::Dog, 0.4 * size, 0.9 * size, hp),
         Blip(Kind::Dog, false),
@@ -2965,13 +3029,20 @@ fn run_dogs(
     let mut friends_near: Vec<(String, u32)> = Vec::new();
     let mut neutrals_near: Vec<(String, u32)> = Vec::new();
     let mut living: Vec<String> = Vec::new();
-    let mut bites: Vec<(Entity, f32, Entity)> = Vec::new();
+    let mut bites: Vec<(Entity, f32, Entity, Vec3)> = Vec::new();
     // Packs the player provoked (or scared off), and the attacker of a neutral pack.
     let mut provoked_packs: HashSet<u32> = HashSet::new();
     let mut scared_packs: HashSet<u32> = HashSet::new();
     let mut grudges: HashMap<u32, Entity> = HashMap::new();
     let mut enemy_packs: HashSet<u32> = HashSet::new();
 
+    // The pose of the last frame (a bite, a flinch) comes off first: what follows sees where each stands.
+    for (_, mut dog, mut tf, _, _) in &mut dogs {
+        if let Some((off, rest)) = dog.posed.take() {
+            tf.translation -= off;
+            tf.rotation = rest;
+        }
+    }
     // Pass 1: who sees, hears or is called; the pack follows its first alerted dog.
     let mut pack_alert: HashMap<u32, (Vec3, bool)> = HashMap::new();
     let mut pack_pos: HashMap<u32, (Vec3, f32)> = HashMap::new();
@@ -3304,6 +3375,7 @@ fn run_dogs(
                 ));
                 sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
                 dog.bite_in = BITE_EVERY();
+                dog.act = Act::bite(feet, bite_range);
             }
             if hit || wall || k >= 1.0 {
                 if leap.attack {
@@ -3640,10 +3712,11 @@ fn run_dogs(
                 }
                 'decide: {
                     // A creature bites the foe it reached (a pet harder, by `PET_BITE`; size matters).
-                    if let Some((foe, _, _)) = enemy {
+                    if let Some((foe, at, _)) = enemy {
                         if d < bite_range && level_diff < 1.2 {
                             if dog.bite_in <= 0.0 {
                                 dog.bite_in = BITE_EVERY();
+                                dog.act = Act::bite(at, bite_range);
                                 let k = if pet {
                                     PET_BITE()
                                 } else {
@@ -3655,7 +3728,9 @@ fn run_dogs(
                                     BITE_DAMAGE() * traits.strength * k * form.bite * form.fight
                                 };
                                 match where_is.get(&foe) {
-                                    Some((_, Group::Creature, _)) => bites.push((foe, damage, me)),
+                                    Some((_, Group::Creature, _)) => {
+                                        bites.push((foe, damage, me, pos))
+                                    }
                                     _ => hits.0.push((foe, damage, Attacker::Ent(me))),
                                 }
                                 sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
@@ -3998,6 +4073,7 @@ fn run_dogs(
             let bite = BITE_DAMAGE() * traits.bite() * k;
             if !alone && !player.dead && flat < bite_range && rise < up && rise > -down {
                 dog.bite_in = BITE_EVERY();
+                dog.act = Act::bite(feet, bite_range);
                 let health = player.max_health();
                 player.hurt(bite_by_tier(
                     form.tier,
@@ -4006,20 +4082,21 @@ fn run_dogs(
                     health,
                 ));
                 sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
-            } else if let Some(&(it, _, group, _, _)) = beings.iter().find(|b| {
+            } else if let Some(&(it, at, group, _, _)) = beings.iter().find(|b| {
                 b.0 != me
                     && foe((Group::Creature, Side::Enemy), (b.2, b.3))
                     && Vec2::new(b.1.x - pos.x, b.1.z - pos.z).length() < bite_range
                     && (b.1.y - pos.y).abs() < down
             }) {
                 dog.bite_in = BITE_EVERY();
+                dog.act = Act::bite(at, bite_range);
                 let damage = if form.tier >= 1.0 {
                     KILL
                 } else {
                     bite * form.fight
                 };
                 if group == Group::Creature {
-                    bites.push((it, damage, me));
+                    bites.push((it, damage, me, pos));
                 } else {
                     hits.0.push((it, damage, Attacker::Ent(me)));
                 }
@@ -4181,13 +4258,45 @@ fn run_dogs(
                 ltf.rotation = leg.base * Quat::from_rotation_x(swing);
             }
         }
+        // A bite lunges at what it bites, a bite taken jerks the body back from the biter (`act_pose`), turned
+        // to face the other one; not on a wall or in a leap.
+        if let Some(mut act) = dog.act {
+            act.t += dt / if act.bite { BITE_ANIM } else { FLINCH_ANIM };
+            dog.act = (act.t < 1.0).then_some(act);
+            if dog.act.is_some() && dog.climb.is_empty() && dog.leap.is_none() {
+                let to = Vec3::new(
+                    act.at.x - tf.translation.x,
+                    0.0,
+                    act.at.z - tf.translation.z,
+                );
+                let rest = if to.length() > 0.05 {
+                    Quat::from_rotation_y((-to.x).atan2(-to.z))
+                } else {
+                    tf.rotation
+                };
+                let (fwd, lift, pitch) = act_pose(act.bite, act.t);
+                let off = (rest * Vec3::NEG_Z * fwd + Vec3::Y * lift) * act.reach;
+                tf.translation += off;
+                tf.rotation = rest * Quat::from_rotation_x(pitch);
+                dog.posed = Some((off, rest));
+            }
+        }
     }
     rally.creatures = in_reach;
-    // Bites between creatures: hit points off, the attacker remembered, a yelp, killed at 0.
-    for (foe, damage, by) in bites {
-        if let Ok((_, _, tf, _, mut body)) = dogs.get_mut(foe)
+    // Bites between creatures: hit points off, the attacker remembered, a yelp, killed at 0; the bitten one
+    // flinches unless it is biting itself.
+    for (foe, damage, by, from) in bites {
+        if let Ok((_, mut dog, tf, _, mut body)) = dogs.get_mut(foe)
             && body.hp > 0.0
         {
+            if !dog.act.is_some_and(|a| a.bite) {
+                dog.act = Some(Act {
+                    bite: false,
+                    t: 0.0,
+                    at: from,
+                    reach: (BITE_RANGE() + dog.form.reach).max(0.3),
+                });
+            }
             body.hp -= damage;
             body.hurt_by = Some(Attacker::Ent(by));
             sound.play(Sfx::Yelp, Some(tf.translation), 0.6);
@@ -4308,6 +4417,27 @@ fn dog_death(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bite starts and ends where the creature stands, rears back with the head up first, strikes past
+    /// where it stood with the head down; a flinch jerks back with the head up.
+    #[test]
+    fn bite_lunges_and_flinch_jerks_back() {
+        for bite in [true, false] {
+            for t in [0.0, 1.0] {
+                let (f, l, p) = act_pose(bite, t);
+                assert!(
+                    f.abs() < 1e-4 && l.abs() < 1e-4 && p.abs() < 1e-4,
+                    "{bite} {t}"
+                );
+            }
+        }
+        let (back, _, up) = act_pose(true, 0.3);
+        assert!(back < -0.2 && up > 0.2);
+        let (strike, lift, down) = act_pose(true, 0.5);
+        assert!(strike > 0.95 && lift > 0.1 && down < -0.3);
+        let (away, _, up) = act_pose(false, 0.5);
+        assert!(away < -0.3 && up > 0.15);
+    }
 
     /// Size tiers: a creature of size 1 as designed; a mini one dies from any hit and a swarm of
     /// `MINI_SWARM` kills the player in `MINI_KILL` s; a huge one has `HUGE_HEALTH` times the health and one

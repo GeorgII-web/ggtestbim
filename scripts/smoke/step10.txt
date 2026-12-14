@@ -1,0 +1,24 @@
+# Step 10, bites: a creature lunges at what it bites (rears back, strikes forward with the head down, comes
+# back) and the bitten one flinches back; friendly bears against hostile dogs in front of the player.
+say arrange the fight
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "creatures": [{"name": "dog", "health": 6}, {"name": "bear", "share": 0, "side": "friend", "size": 1.5, "health": 6}], "say": "Fight."}
+tp 60 0.5 30
+look 90 -8
+wait 1
+say spawn four dogs
+expect-count enemies:dog = 4
+say spawn three bears
+expect-count friends:bear = 3
+expect-count biting >= 1
+shot bite-1
+wait 0.1
+shot bite-2
+wait 0.1
+shot bite-3
+wait 0.1
+shot bite-4
+wait 2
+expect-count biting >= 1
+shot bite-5
+wait 0.12
+shot bite-6
