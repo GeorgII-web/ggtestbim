@@ -413,7 +413,8 @@ segments, horns, spikes, arms, wings, an upright stance, a glow, a hover height,
 0.05 (nano) to 30 (colossal): a big creature bites harder, has more health, is slower, reaches farther \
 and sounds deep; a huge one (3+) has ten times the health and kills with one bite. A small one is fast, weak \
 and squeaks; a tiny one (0.3-) dies from any hit, 30 of them kill in a minute. Bigger means smaller packs \
-(colossal alone), smaller means swarms. A change shows on the living creatures at once, and a removed kind's creatures \
+(colossal alone), smaller means swarms. Spiders, ants, centipedes and lizards crawl up and \
+down walls: onto roofs, into windows and down over the edges. A change shows on the living creatures at once, and a removed kind's creatures \
 become one of the kinds left. The watch takes it in plain words: a kind is named by its name, its plural or \
 a near word (\"hounds\", \"kittens\"), \"them\" or \"the creatures\" means all kinds; sizes are nano, tiny, \
 small, big, giant, huge, enormous, colossal, \"godzilla sized\", \"twice as big\" or \"size 5\"; parts are \

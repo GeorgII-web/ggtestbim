@@ -1130,6 +1130,8 @@ struct Form {
     gap: f32,
     /// Big enough to live alone (`SOLO_SIZE`): it never joins a pack and attacks by itself.
     solo: bool,
+    /// Crawls up and down walls (its preset climbs and it does not hover).
+    climbs: bool,
 }
 
 impl Default for Form {
@@ -1151,6 +1153,7 @@ impl Default for Form {
             tier: 0.0,
             gap: 1.0,
             solo: false,
+            climbs: false,
         }
     }
 }
@@ -1366,6 +1369,11 @@ pub(crate) struct Dog {
     sides_seen: Option<Sides>,
     /// Seconds it still answers the player's call for help (`targets::Rally`): it comes and stays near.
     rally: f32,
+    /// A climb on a wall (`climb_up`, `climb_down`): the waypoints left and the wall's outward side; the
+    /// seconds until it may climb again.
+    climb: VecDeque<Vec3>,
+    wall: Vec3,
+    climb_cd: f32,
 }
 
 /// Marks a pet: the player's bullets pass it.
@@ -2064,6 +2072,9 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
             dressed: None,
             sides_seen: None,
             rally,
+            climb: VecDeque::new(),
+            wall: Vec3::Z,
+            climb_cd: 0.0,
         },
         Shootable::new(Kind::Dog, 0.4 * size, 0.9 * size, hp),
         Blip(Kind::Dog, false),
@@ -2239,6 +2250,7 @@ fn dress_dogs(
             tier: rank,
             gap: pack_gap(&dog.extent, scale),
             solo: SOLO_SIZE() > 0.0 && scale >= SOLO_SIZE(),
+            climbs: look.body.base.climbs() && look.body.get(BodyField::Hover) == 0.0,
         };
     }
 }
@@ -2308,6 +2320,149 @@ pub(crate) fn clear_way(level: &Level, pos: Vec3, target: Vec3) -> bool {
     let h = Vec3::Y * (STEP() + 0.1);
     !level.blocked(pos + h, target + h)
         && (to.length() < 0.5 || try_step(level, pos, to.normalize(), 0.6).is_some())
+}
+
+/// Climbing: speed on a wall against running, the highest wall climbed, how far (flat) a target above or
+/// below may be for a straight climb and how much higher or lower, seconds before the next climb, the
+/// share of climbers that take walls when wandering.
+const CLIMB_PACE: f32 = 0.7;
+const CLIMB_MAX: f32 = 80.0;
+const CLIMB_REACH: f32 = 40.0;
+const CLIMB_DIFF: f32 = 2.5;
+const CLIMB_AGAIN: f32 = 3.0;
+const WALL_LOVERS: f32 = 0.6;
+
+/// A climb up the wall straight ahead of `pos` along `dir` (within `ahead` m): to its face, up to where it
+/// ends (the top, or a window when no target above it is wanted, `want_y`), onto what is there; the
+/// waypoints and the wall's outward side. None: no wall, a big overhang, too high, nothing to stand on.
+fn climb_up(
+    level: &Level,
+    pos: Vec3,
+    dir: Vec3,
+    ahead: f32,
+    want_y: Option<f32>,
+) -> Option<(Vec<Vec3>, Vec3)> {
+    let from = pos + Vec3::Y * 0.3;
+    let (t, n) = level.raycast(from, dir, ahead)?;
+    let out = Vec3::new(n.x, 0.0, n.z);
+    if n.y.abs() > 0.3 || out.length() < 0.5 {
+        return None;
+    }
+    let out = out.normalize();
+    let face = from + dir * t + out * 0.05;
+    let into = |y: f32| {
+        level
+            .raycast(Vec3::new(face.x, y, face.z), -out, 0.4)
+            .is_some()
+    };
+    let mut h = 0.5;
+    let top = loop {
+        if h > CLIMB_MAX {
+            return None;
+        }
+        let y = pos.y + h;
+        // The wall ends here: its top, or a window, passed when the target is higher and the wall goes on.
+        let higher = want_y.is_some_and(|w| y < w - 2.0);
+        if !into(y) && !(higher && (1..=6).any(|i| into(y + i as f32 * 0.5))) {
+            break y;
+        }
+        h += 0.5;
+    };
+    // A big overhang (a balcony, a wing's roof) stops it.
+    let off = Vec3::new(face.x, pos.y + 0.5, face.z) + out * 0.6;
+    if level
+        .raycast(off, Vec3::Y, (top - pos.y - 1.0).max(0.1))
+        .is_some()
+    {
+        return None;
+    }
+    for k in [0.4, 0.8, 1.3] {
+        let q = Vec3::new(face.x, top + 0.6, face.z) - out * k;
+        if let Some((d, _)) = level.raycast(q, Vec3::NEG_Y, 1.6) {
+            let g = q.y - d;
+            return Some((
+                vec![
+                    Vec3::new(face.x, pos.y, face.z),
+                    Vec3::new(face.x, g + 0.05, face.z),
+                    Vec3::new(q.x, g, q.z),
+                ],
+                out,
+            ));
+        }
+    }
+    None
+}
+
+/// A climb down from the edge ahead of `pos` along `dir` (a drop deeper than `DROP` within 2 m, over a
+/// parapet or railing up to 1.6 m high): over the edge, down the wall, a step out onto the ground; the
+/// waypoints and the wall's outward side.
+fn climb_down(level: &Level, pos: Vec3, dir: Vec3) -> Option<(Vec<Vec3>, Vec3)> {
+    let dir = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+    let mut k = 0.4;
+    while k <= 2.0 {
+        let p = pos + dir * k;
+        let over = (0..=8).map(|i| pos.y + i as f32 * 0.2).find(|&y| {
+            !level.blocked(
+                Vec3::new(pos.x, y + 0.2, pos.z),
+                Vec3::new(p.x, y + 0.2, p.z),
+            )
+        })?;
+        let fall = level
+            .raycast(Vec3::new(p.x, over + 0.3, p.z), Vec3::NEG_Y, CLIMB_MAX)
+            .map(|(d, _)| over + 0.3 - d);
+        match fall {
+            Some(g) if pos.y - g <= DROP() => k += 0.4,
+            Some(g) => {
+                let mut way = Vec::new();
+                if over > pos.y + 0.1 {
+                    way.push(Vec3::new(pos.x, over, pos.z) + dir * (k - 0.4).max(0.0));
+                }
+                way.push(Vec3::new(p.x, over, p.z));
+                way.push(Vec3::new(p.x, g, p.z));
+                way.push(Vec3::new(p.x, g, p.z) + dir * 0.5);
+                return Some((way, dir));
+            }
+            None => return None,
+        }
+    }
+    None
+}
+
+/// The pose on a climb from `a` to `b` on a wall whose outward side is `out`: nose up facing the wall going
+/// up, nose down facing away going down, level along the way otherwise.
+fn climb_pose(a: Vec3, b: Vec3, out: Vec3) -> Quat {
+    let d = b - a;
+    let flat = Vec2::new(d.x, d.z).length();
+    let yaw = |v: Vec3| Quat::from_rotation_y((-v.x).atan2(-v.z));
+    if d.y > flat {
+        yaw(-out) * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
+    } else if -d.y > flat {
+        yaw(out) * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+    } else {
+        yaw(d)
+    }
+}
+
+/// Moves `pos` `step` m along a climb's waypoints (those reached are dropped); the pose on the part it is
+/// on.
+fn crawl(pos: &mut Vec3, way: &mut VecDeque<Vec3>, out: Vec3, mut step: f32) -> Quat {
+    let mut pose = None;
+    while let Some(&w) = way.front() {
+        let to = w - *pos;
+        let l = to.length();
+        if l > 1e-4 {
+            pose = Some(climb_pose(*pos, w, out));
+        }
+        if l <= step {
+            *pos = w;
+            step -= l;
+            way.pop_front();
+        } else {
+            *pos += to / l * step;
+            break;
+        }
+    }
+    pose.unwrap_or_else(|| climb_pose(Vec3::ZERO, -out, out))
 }
 
 /// The nearest fresh trail crumb within `PICKUP` (the newest among equals): one the dog can see, else the
@@ -2990,6 +3145,10 @@ fn run_dogs(
         let bite_range = (BITE_RANGE() + form.reach).max(0.3);
 
         // In a leap: along the arc; a bite in the face ends it, so does a wall; it lands on the ground.
+        if !dog.climb.is_empty() {
+            dog.leap = None;
+        }
+        dog.climb_cd -= dt;
         if let Some(leap) = &mut dog.leap {
             leap.t += dt;
             let k = (leap.t / leap.dur).min(1.0);
@@ -3037,6 +3196,7 @@ fn run_dogs(
         // target the player or a hostile creature near the player). A tame creature only wanders.
         if pet && pos.distance(feet) > PET_LEASH() {
             tf.translation = near(&level, feet, &mut rng.0);
+            dog.climb.clear();
             dog.path.clear();
             dog.search = None;
             dog.idle_from = tf.translation;
@@ -3161,6 +3321,9 @@ fn run_dogs(
         // A creature the player just called stands to be looked at.
         dog.stay = (dog.stay - dt).max(0.0);
         let staying = dog.stay > 0.0;
+        // A target above or below that a climber goes for straight over a wall (`climb_up`, `climb_down`).
+        let mut wall_up: Option<f32> = None;
+        let mut wall_down = false;
         let (want, speed) = match &mut dog.mode {
             Mode::Wander { .. } if staying => (Vec3::ZERO, 0.0),
             Mode::Wander { heading, turn_in } => {
@@ -3415,6 +3578,19 @@ fn run_dogs(
                             sound.play_pitched(Sfx::Bark, Some(pos), 1.0, form.pitch);
                             break 'decide (Vec3::ZERO, 0.0);
                         }
+                    }
+
+                    // A climber goes straight for a target above it (up the wall in its way) or below it
+                    // (down over the edge), no path.
+                    if form.climbs && d > 0.8 && d < CLIMB_REACH && level_diff > CLIMB_DIFF {
+                        dog.path.clear();
+                        dog.search = None;
+                        if target.y > pos.y {
+                            wall_up = Some(target.y);
+                        } else {
+                            wall_down = true;
+                        }
+                        break 'decide (to.normalize_or_zero(), chase_speed);
                     }
 
                     // Guided (or the player on a rope): a fresh path to the exact target, unless it can run
@@ -3698,7 +3874,50 @@ fn run_dogs(
         let mut moving = false;
         // A hostile creature stops at the player to bite; others go where they want.
         let at_player = role == Role::Enemy && enemy.is_none() && flat <= bite_range * 0.8;
-        if speed > 0.0 && want != Vec3::ZERO && !at_player {
+        // A climber the wall or the drop ahead stops takes it: up toward a target above, down toward one
+        // below, either way when wandering (most of them like walls).
+        let wandering = matches!(dog.mode, Mode::Wander { .. }) && dog.tame_roll < WALL_LOVERS;
+        let start = if form.climbs
+            && dog.climb.is_empty()
+            && dog.climb_cd <= 0.0
+            && dog.leap.is_none()
+            && speed > 0.0
+            && want != Vec3::ZERO
+            && !at_player
+            && (wall_up.is_some() || wall_down || wandering)
+            && try_step(&level, pos, want, (speed * dt).max(0.05)).is_none()
+        {
+            let up = if wall_down {
+                None
+            } else {
+                climb_up(&level, pos, want, speed * dt + 0.5, wall_up)
+            };
+            up.or_else(|| {
+                if wall_up.is_some() {
+                    None
+                } else {
+                    climb_down(&level, pos, want)
+                }
+            })
+        } else {
+            None
+        };
+        if let Some((way, out)) = start {
+            dog.climb = way.into();
+            dog.wall = out;
+        }
+        if !dog.climb.is_empty() {
+            // On a wall: it crawls along its climb, nothing else moves it.
+            let pace = speed.max(wander_speed) * CLIMB_PACE;
+            tf.rotation = crawl(&mut tf.translation, &mut dog.climb, dog.wall, pace * dt);
+            moving = true;
+            dog.idle_from = tf.translation;
+            dog.idle_t = 0.0;
+            if dog.climb.is_empty() {
+                dog.climb_cd = CLIMB_AGAIN;
+                dog.path.clear();
+            }
+        } else if speed > 0.0 && want != Vec3::ZERO && !at_player {
             match step_toward(&level, pos, want, speed * dt, dog.bias) {
                 Some((next, d)) => {
                     tf.translation = next;
@@ -3748,6 +3967,7 @@ fn run_dogs(
         };
         if let Some(p) = elsewhere {
             tf.translation = p;
+            dog.climb.clear();
             dog.idle_from = p;
             dog.idle_t = 0.0;
             dog.fails = 0;
@@ -3899,14 +4119,22 @@ fn seen_foe(c: &Chooser, limit: f32) -> Option<Entity> {
 /// Falls on its side, lies, sinks, removed.
 fn dog_death(
     time: Res<Time>,
+    level: Res<Level>,
     mut commands: Commands,
-    mut dead: Query<(Entity, &mut Killed, &mut Transform), With<Dog>>,
+    mut dead: Query<(Entity, &mut Killed, &mut Transform, &Dog)>,
 ) {
-    for (e, mut k, mut tf) in &mut dead {
+    for (e, mut k, mut tf, dog) in &mut dead {
         if k.from.is_none() {
             k.from = Some(tf.rotation);
         }
         k.t += time.delta_secs();
+        // Killed on a wall: it drops to the ground first.
+        if !dog.climb.is_empty() && k.t < 2.0 {
+            let floor = level
+                .raycast(tf.translation + Vec3::Y * 0.1, Vec3::NEG_Y, CLIMB_MAX)
+                .map_or(f32::MIN, |(d, _)| tf.translation.y + 0.1 - d);
+            tf.translation.y = (tf.translation.y - 9.8 * k.t * time.delta_secs()).max(floor);
+        }
         if k.t > 4.0 {
             commands.entity(e).despawn();
             continue;
@@ -3973,6 +4201,61 @@ mod tests {
         assert!((0.8..1.3).contains(&gap), "{gap}");
         assert!((pack_gap(&e, 0.1) - gap * 0.1).abs() < 1e-3);
         assert!(pack_gap(&e, 8.0) > 6.0);
+    }
+
+    /// A climber goes up a building's wall to its roof (past the windows when the roof is wanted), crawls
+    /// nose up on the way, and comes down over the edge to the street.
+    #[test]
+    fn climbers_go_up_and_down_walls() {
+        let boxes = crate::level::test_building(3);
+        let level = crate::level::test_level(&boxes);
+        let roof = 3.0 * crate::level::FH;
+        let mut up = 0;
+        for x in [2.5, 5.0, 13.0, 15.5] {
+            let Some((way, out)) =
+                climb_up(&level, Vec3::new(x, 0.0, -2.0), Vec3::Z, 2.5, Some(roof))
+            else {
+                continue;
+            };
+            up += 1;
+            assert!(out.z < -0.9, "{out}");
+            let end = *way.last().unwrap();
+            assert!(end.y > roof - 0.5 && end.y < roof + 1.6, "{x}: {way:?}");
+            assert!(end.z > 0.0, "{x}: onto the roof {way:?}");
+            let mut pos = Vec3::new(x, 0.0, -2.0);
+            let mut way: VecDeque<Vec3> = way.into();
+            let pose = crawl(&mut pos, &mut way, out, 2.5);
+            assert!((pose * Vec3::NEG_Z).y > 0.9, "nose up");
+            assert!((pose * Vec3::Y).z < -0.9, "back away from the wall");
+            while !way.is_empty() {
+                crawl(&mut pos, &mut way, out, 0.5);
+            }
+            assert_eq!(pos, end);
+        }
+        assert!(up >= 2, "{up} of 4 climbs up");
+        // Nothing ahead: no climb.
+        assert!(climb_up(&level, Vec3::new(9.0, 0.0, -10.0), Vec3::NEG_Z, 2.5, None).is_none());
+        // Down from the roof over its edge to the street (away from the stairwell's opening).
+        let mut down = 0;
+        for x in [9.0, 11.0, 13.0, 15.5] {
+            let Some((way, out)) = climb_down(&level, Vec3::new(x, roof, 1.2), Vec3::NEG_Z) else {
+                continue;
+            };
+            down += 1;
+            let end = *way.last().unwrap();
+            assert!(end.y.abs() < 0.2 && end.z < 0.0, "{x}: {way:?}");
+            let mut pos = Vec3::new(x, roof, 1.2);
+            let mut way: VecDeque<Vec3> = way.into();
+            let mut nose_down = false;
+            while !way.is_empty() {
+                let pose = crawl(&mut pos, &mut way, out, 0.3);
+                nose_down |= (pose * Vec3::NEG_Z).y < -0.9;
+            }
+            assert!(nose_down);
+        }
+        assert!(down >= 2, "{down} of 4 climbs down");
+        // On open ground there is no edge to climb down.
+        assert!(climb_down(&level, Vec3::new(9.0, 0.0, -10.0), Vec3::NEG_Z).is_none());
     }
 
     /// Crumbs are found by id after old ones are dropped from the front.

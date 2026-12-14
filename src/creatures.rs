@@ -238,6 +238,14 @@ impl Species {
         }
     }
 
+    /// Crawls up and down walls (`dogs::climb_up`): spiders, ants, centipedes and lizards.
+    pub(crate) fn climbs(self) -> bool {
+        matches!(
+            self,
+            Species::Spider | Species::Ant | Species::Centipede | Species::Lizard
+        )
+    }
+
     pub(crate) fn plural(self) -> &'static str {
         match self {
             Species::Dog => "dogs",
