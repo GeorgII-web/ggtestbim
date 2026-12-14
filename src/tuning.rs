@@ -96,6 +96,7 @@ pub(crate) enum Knob {
     SmashSize,
     BulletBlast,
     ArtifactBlast,
+    Quakes,
     Cars,
     CarSpeed,
     CarSize,
@@ -150,7 +151,7 @@ pub(crate) enum Unit {
 }
 
 impl Knob {
-    pub(crate) const COUNT: usize = 94;
+    pub(crate) const COUNT: usize = 95;
     pub(crate) const ALL: [Knob; Knob::COUNT] = [
         Knob::Dogs,
         Knob::PackSize,
@@ -210,6 +211,7 @@ impl Knob {
         Knob::SmashSize,
         Knob::BulletBlast,
         Knob::ArtifactBlast,
+        Knob::Quakes,
         Knob::Cars,
         Knob::CarSpeed,
         Knob::CarSize,
@@ -309,6 +311,7 @@ impl Knob {
             Knob::SmashSize => "smash_size",
             Knob::BulletBlast => "bullet_blast",
             Knob::ArtifactBlast => "artifact_blast",
+            Knob::Quakes => "random_quakes",
             Knob::Cars => "cars",
             Knob::CarSpeed => "car_speed",
             Knob::CarSize => "car_size",
@@ -409,6 +412,7 @@ impl Knob {
             Knob::SmashSize => "the size from which creatures smash buildings",
             Knob::BulletBlast => "the blast of pistol bullets",
             Knob::ArtifactBlast => "the blast of the artifact gun",
+            Knob::Quakes => "random earthquakes",
             Knob::Cars => "the number of cars",
             Knob::CarSpeed => "car speed",
             Knob::CarSize => "car size",
@@ -515,6 +519,7 @@ impl Knob {
             }
             Knob::BulletBlast => "blast radius of a pistol bullet in metres (0 = none)",
             Knob::ArtifactBlast => "blast radius of an artifact gun shot in metres",
+            Knob::Quakes => "earthquakes come by themselves",
             Knob::Cars => "cars per street chunk (0 = no cars)",
             Knob::CarSpeed => "how fast cars drive",
             Knob::CarSize => "size of the cars (3 = trucks)",
@@ -574,6 +579,7 @@ impl Knob {
             | Knob::FallDamage
             | Knob::Fly
             | Knob::Weathers
+            | Knob::Quakes
             | Knob::Ghost => Unit::Switch,
             Knob::SmashSize
             | Knob::BulletBlast
@@ -611,6 +617,7 @@ impl Knob {
                 | Knob::SmashSize
                 | Knob::BulletBlast
                 | Knob::ArtifactBlast
+                | Knob::Quakes
         )
     }
 
@@ -651,6 +658,7 @@ impl Knob {
             | Knob::VoiceRate
             | Knob::Jumps
             | Knob::Weathers
+            | Knob::Quakes
             | Knob::FallDamage => return 1.0,
             Knob::SmashSize => return 5.0,
             Knob::Wilds => return 2.0,
@@ -736,7 +744,7 @@ impl Knob {
             Knob::CloudSize => (0.3, 4.0),
             Knob::CloudHeight => (0.3, 3.0),
             Knob::Wind => (0.0, 5.0),
-            Knob::Weathers => (0.0, 1.0),
+            Knob::Weathers | Knob::Quakes => (0.0, 1.0),
             Knob::StrangerSpeed => (0.3, 3.0),
             Knob::StrangerHealth => (0.1, 10.0),
             Knob::FlashBright | Knob::StickBright => (0.1, 5.0),
@@ -1211,7 +1219,7 @@ mod tests {
         assert_eq!(t.get(Knob::BulletBlast), 3.0);
         t.set(Knob::SmashSize, 0.0);
         assert_eq!(t.get(Knob::SmashSize), 0.0);
-        assert!(Knob::ALL.iter().filter(|k| k.destruction()).count() == 11);
+        assert!(Knob::ALL.iter().filter(|k| k.destruction()).count() == 12);
     }
 
     /// Values stay in their ranges, switches follow 0 / 1, counts are whole, and get reads back what set wrote.

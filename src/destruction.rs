@@ -33,10 +33,13 @@
 //! the chain): a blast at the point looked at within `LOOK_RANGE` m (else on the ground ahead), a bomb on the
 //! nearest group of a kind in view (`group_in_view`), a building's demolition (`building_at` over
 //! `Level::standing`, `demolition`: its ground floor cut so the rest falls, with collapse 0 storey by storey),
-//! an earthquake (`QUAKE_TIME` s of shaking, blasts at the base of buildings within `QUAKE_RANGE` m: weak 2,
-//! normal 5, strong every one loses its ground floor), meteors (glowing rocks with a fiery trail that blast
+//! an earthquake (`QUAKE_TIME` s of shaking within `QUAKE_RANGE` m: a building that stands on less than
+//! `QUAKE_WEAK` of its walls comes down, of the others a weak one cracks 2 at their base and once up a wall,
+//! a normal one 5, a strong one takes every one's ground floor), meteors (glowing rocks with a fiery trail that blast
 //! where they hit; a shower is `SHOWER` over `SHOWER_TIME` s), the whole city levelled (one building every
 //! `LEVEL_GAP` s, nearest first) and a rebuild (`Level::repair`). A new world drops what still waits.
+//! Earthquakes also come by themselves (`random_quakes`, `Knob::Quakes`, on as designed, never in a scripted
+//! run): the first after `QUAKE_FIRST` s, then every `QUAKE_EVERY` s, weak or normal, told on the watch.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -65,7 +68,17 @@ impl Plugin for DestructionPlugin {
             .add_systems(
                 Update,
                 (
-                    havoc, bomb, blast, smash, crush, crumble, fly, throw, effects, shake,
+                    random_quakes,
+                    havoc,
+                    bomb,
+                    blast,
+                    smash,
+                    crush,
+                    crumble,
+                    fly,
+                    throw,
+                    effects,
+                    shake,
                 )
                     .chain()
                     .after(PlayerSet),
@@ -189,10 +202,17 @@ const HERE: f32 = 8.0;
 pub(crate) const BOMB_RANGE: f32 = 80.0;
 const GROUP: f32 = 6.0;
 /// An earthquake: how long the ground shakes (s), how far its buildings may be (m), how many buildings a
-/// weak and a normal one damage (a strong one brings down every building near).
+/// weak and a normal one damage (a strong one brings down every building near); any brings down a building
+/// standing on less than `QUAKE_WEAK` of the walls it was built on (`Standing::support`).
 pub(crate) const QUAKE_TIME: f32 = 8.0;
 pub(crate) const QUAKE_RANGE: f32 = 100.0;
 const QUAKE_HITS: [usize; 2] = [2, 5];
+pub(crate) const QUAKE_WEAK: f32 = 0.6;
+/// Earthquakes by themselves: the first this many s into a game (from, to), then one every so many s; the
+/// share of weak ones (the rest normal, never strong).
+const QUAKE_FIRST: (f32, f32) = (240.0, 600.0);
+const QUAKE_EVERY: (f32, f32) = (300.0, 720.0);
+const QUAKE_WEAK_SHARE: f32 = 0.6;
 /// A meteor shower: this many over `SHOWER_TIME` s within `SHOWER_SPREAD` m of the target; an air strike
 /// `STRIKE` over 2 s within 8 m. Meteors fall at `METEOR_SPEED` m/s from `METEOR_HEIGHT` m above and blast
 /// `METEOR_RADIUS` m where they land (times the blast size setting).
@@ -343,9 +363,16 @@ impl Havoc {
     }
 
     /// An earthquake of a strength (0 weak, 1 normal, 2 strong): for `QUAKE_TIME` s the camera shakes and
-    /// buildings within `QUAKE_RANGE` m get blasts at their base at random moments: a weak one damages 2, a
-    /// normal one 5, a strong one brings down every building near. How many buildings it hits.
-    pub(crate) fn earthquake(&mut self, level: &Level, tuning: &Tuning, strength: u8) -> usize {
+    /// buildings within `QUAKE_RANGE` m are hit at random moments. One standing on less than `QUAKE_WEAK` of
+    /// its walls comes down (its ground floor cut); of the others a weak one cracks 2 (blasts at their base
+    /// and one up a wall), a normal one 5, a strong one brings down every building near. How many buildings
+    /// it hits and how many of them come down.
+    pub(crate) fn earthquake(
+        &mut self,
+        level: &Level,
+        tuning: &Tuning,
+        strength: u8,
+    ) -> (usize, usize) {
         let at = self.eye.map_or(Vec3::ZERO, |e| e.translation);
         let mut near: Vec<Standing> = level
             .standing()
@@ -360,20 +387,27 @@ impl Havoc {
         }
         let strength = strength.min(2);
         self.quake = (QUAKE_TIME, [0.08, 0.15, 0.3][strength as usize]);
+        let (weak, mut whole): (Vec<Standing>, Vec<Standing>) =
+            near.into_iter().partition(|s| s.support < QUAKE_WEAK);
         if strength < 2 {
-            near.truncate(QUAKE_HITS[strength as usize]);
+            whole.truncate(QUAKE_HITS[strength as usize]);
         }
-        let hits = near.len();
-        for s in near {
+        let down = if strength == 2 {
+            weak.len() + whole.len()
+        } else {
+            weak.len()
+        };
+        let hits = weak.len() + whole.len();
+        for (i, s) in weak.into_iter().chain(whole).enumerate() {
             let wait = self.rng.range(0.3, QUAKE_TIME - 1.0);
-            if strength == 2 {
+            if i < down {
                 let mut j = job(&s, tuning, wait, false);
                 j.shows.truncate(1);
                 self.jobs.push(j);
                 continue;
             }
             let (count, radius) = if strength == 0 { (3, 2.0) } else { (5, 2.5) };
-            let shows = (0..count)
+            let mut shows: Vec<Blast> = (0..count)
                 .map(|_| Blast {
                     center: on_base(&s, &mut self.rng),
                     radius,
@@ -381,13 +415,24 @@ impl Havoc {
                     by_player: false,
                 })
                 .collect();
+            // A crack up a wall.
+            let mut up = on_base(&s, &mut self.rng);
+            up.y = self
+                .rng
+                .range(s.block.y + FH, s.bound.max.y.max(s.block.y + FH));
+            shows.push(Blast {
+                center: up,
+                radius: 1.5,
+                power: 0.4,
+                by_player: false,
+            });
             self.jobs.push(Job {
                 wait,
                 cuts: Vec::new(),
                 shows,
             });
         }
-        hits
+        (hits, down)
     }
 
     /// Meteors fall on the point the player looks at: one there, or `count` over `SHOWER_TIME` s within
@@ -1291,6 +1336,51 @@ fn show(commands: &mut Commands, look: &mut Look, cube: &Handle<Mesh>, b: &Blast
             },
         ));
     }
+}
+
+/// When the next earthquake comes by itself (s; None: not planned) and the dice for it.
+#[derive(Default)]
+struct QuakeClock {
+    left: Option<f32>,
+    rng: Option<Rng>,
+}
+
+/// Earthquakes by themselves (`Knob::Quakes`, never in a scripted run): the first `QUAKE_FIRST` s in, then
+/// every `QUAKE_EVERY` s, weak (`QUAKE_WEAK_SHARE`) or normal, never while one shakes; the watch tells it.
+fn random_quakes(
+    time: Res<Time>,
+    mut havoc: ResMut<Havoc>,
+    level: Res<Level>,
+    tuning: Res<Tuning>,
+    mut news: ResMut<crate::watch::News>,
+    mut clock: Local<QuakeClock>,
+) {
+    if crate::script::on() || !tuning.on(Knob::Quakes) {
+        clock.left = None;
+        return;
+    }
+    let clock = &mut *clock;
+    let rng = clock.rng.get_or_insert_with(|| {
+        Rng(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(13, |d| d.as_nanos() as u64))
+    });
+    let left = clock
+        .left
+        .get_or_insert_with(|| rng.range(QUAKE_FIRST.0, QUAKE_FIRST.1));
+    *left -= time.delta_secs();
+    if *left > 0.0 || havoc.quake.0 > 0.0 {
+        return;
+    }
+    *left = rng.range(QUAKE_EVERY.0, QUAKE_EVERY.1);
+    let strength = u8::from(rng.unit() >= QUAKE_WEAK_SHARE);
+    let (hits, down) = havoc.earthquake(&level, &tuning, strength);
+    let what = ["A weak earthquake", "An earthquake"][strength as usize];
+    news.0.push(match (hits, down) {
+        (0, _) => format!("{what}! No building near was hit."),
+        (_, 0) => format!("{what}! {hits} buildings near are cracked."),
+        _ => format!("{what}! {down} damaged buildings near are coming down."),
+    });
 }
 
 /// The player's wishes play out (`Havoc`): the camera and the creatures are noted for aiming; buildings due
@@ -2207,6 +2297,7 @@ mod tests {
         Standing {
             block: Vec3::new(0.0, 0.0, 0.0),
             bound: bx([4.0, 0.0, 4.0], [24.0, 22.0, 22.0]),
+            support: 1.0,
         }
     }
 

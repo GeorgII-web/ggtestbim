@@ -10194,6 +10194,42 @@ fn havoc_setting(w: &[String], tuning: &Tuning) -> Option<Reading> {
         .then(|| tuned(vec![(Knob::Destructible, c)]))
         .or_else(unread);
     }
+    // Earthquakes by themselves switched off or on ("no earthquakes", "turn off random earthquakes",
+    // "random earthquakes", "earthquakes from time to time"); "an earthquake" alone is one now.
+    const QUAKES: [&str; 6] = [
+        "earthquakes",
+        "quakes",
+        "tremors",
+        "earthquake",
+        "quake",
+        "tremor",
+    ];
+    const BY_ITSELF: [&str; 8] = [
+        "random",
+        "randomly",
+        "sometimes",
+        "itself",
+        "themselves",
+        "occasional",
+        "natural",
+        "more",
+    ];
+    // ("it's time for an earthquake" is one now.)
+    let now_and_then = line.contains("time to time");
+    if has(&QUAKES) && (neg || now_and_then || has(&BY_ITSELF) || has(&["enable", "activate"])) {
+        let c = if neg { Change::Off } else { Change::On };
+        return whole(&[
+            &QUAKES,
+            &NEG,
+            &SWITCH,
+            &BY_ITSELF,
+            &[
+                "by", "from", "to", "time", "come", "happen", "again", "allow", "the", "any",
+            ],
+        ])
+        .then(|| tuned(vec![(Knob::Quakes, c)]))
+        .or_else(unread);
+    }
     // Bullets that blast.
     if has(&BULLETS) && (has(&EXPLODE) || has(&NORMAL)) {
         let c = if neg || (has(&NORMAL) && !has(&EXPLODE)) {
@@ -18363,6 +18399,20 @@ mod tests {
         assert_eq!(
             one("enable destruction"),
             Command::Tune(Knob::Destructible, Change::On)
+        );
+        for (line, c) in [
+            ("no earthquakes", Change::Off),
+            ("turn off random earthquakes", Change::Off),
+            ("stop the earthquakes", Change::Off),
+            ("random earthquakes", Change::On),
+            ("earthquakes from time to time", Change::On),
+            ("enable earthquakes", Change::On),
+        ] {
+            assert_eq!(one(line), Command::Tune(Knob::Quakes, c), "{line}");
+        }
+        assert_eq!(
+            one("a weak earthquake"),
+            Command::Act(Action::Earthquake(0))
         );
         for line in [
             "no chain reactions",

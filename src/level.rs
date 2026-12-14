@@ -140,11 +140,36 @@ pub(crate) fn chunk_seed(world: u64, c: IVec2, epoch: u32, visits: u32) -> u64 {
 }
 
 /// A building of the loaded chunks as it stands now: its block's low corner (x, terrace height, z) and the
-/// bound of its standing parts in the block (no terrain, no rubble).
+/// bound of its standing parts in the block (no terrain, no rubble), and the share of the wall section it
+/// was built on that still holds it (`base_section` now against at first: 1 whole, 0.5 half its walls gone).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Standing {
     pub(crate) block: Vec3,
     pub(crate) bound: Aabb,
+    pub(crate) support: f32,
+}
+
+/// How high over its block a building's wall section is measured: below the window sills, so the walls,
+/// pillars and stilts of the ground floor, not its openings.
+const BASE_AT: f32 = 0.6;
+
+/// The section of a building's walls `BASE_AT` m over its block: the summed ground plan of its standing
+/// parts in the block (no terrain, no rubble) that cross that height.
+fn base_section(parts: &[Part], block: Vec3) -> f32 {
+    let y = block.y + BASE_AT;
+    parts
+        .iter()
+        .filter(|p| {
+            let m = (p.b.min + p.b.max) / 2.0;
+            !p.ground
+                && !p.rubble
+                && p.b.min.y <= y
+                && p.b.max.y > y
+                && (block.x..=block.x + BLOCK).contains(&m.x)
+                && (block.z..=block.z + BLOCK).contains(&m.z)
+        })
+        .map(|p| (p.b.max.x - p.b.min.x) * (p.b.max.z - p.b.min.z))
+        .sum()
 }
 
 /// The player's building settings, factors on each chunk's theme (1 = as designed): floors, share of
@@ -286,6 +311,8 @@ struct Chunk {
     /// The style and roof of each building of the chunk, its block's low corner (x, terrace height, z) and
     /// the building's far corner on the ground plan (its largest x and z).
     buildings: Vec<(Style, Roof, Vec3, Vec2)>,
+    /// The wall section each building stood on when it was built (`base_section`, by `buildings` index).
+    bases: Vec<f32>,
 }
 
 impl Chunk {
@@ -303,9 +330,19 @@ impl Chunk {
             untangled: false,
             props: Vec::new(),
             buildings: Vec::new(),
+            bases: Vec::new(),
         };
         c.sync();
         c
+    }
+
+    /// The chunk's buildings, each with the wall section it stands on as built.
+    fn set_buildings(&mut self, buildings: Vec<(Style, Roof, Vec3, Vec2)>) {
+        self.bases = buildings
+            .iter()
+            .map(|b| base_section(&self.parts, b.2))
+            .collect();
+        self.buildings = buildings;
     }
 
     /// Before its first change the chunk's parts are made to touch instead of overlap (`untangle`), so a cut
@@ -1514,7 +1551,7 @@ impl Level {
     pub(crate) fn standing(&self) -> Vec<Standing> {
         let mut out = Vec::new();
         for ch in self.chunks.values() {
-            for &(_, _, block, _) in &ch.buildings {
+            for (i, &(_, _, block, _)) in ch.buildings.iter().enumerate() {
                 let inside = |p: &&Part| {
                     let m = (p.b.min + p.b.max) / 2.0;
                     !p.ground
@@ -1525,7 +1562,17 @@ impl Level {
                 if let Some(bound) = bound(ch.parts.iter().filter(inside).map(|p| p.b))
                     && bound.max.y > block.y + 2.0
                 {
-                    out.push(Standing { block, bound });
+                    let base = ch.bases.get(i).copied().unwrap_or(0.0);
+                    let support = if base > 0.0 {
+                        (base_section(&ch.parts, block) / base).min(1.0)
+                    } else {
+                        1.0
+                    };
+                    out.push(Standing {
+                        block,
+                        bound,
+                        support,
+                    });
                 }
             }
         }
@@ -1982,7 +2029,7 @@ fn stream(
             })
             .collect();
         let mut chunk = Chunk::of(parts, rooms, voids);
-        chunk.buildings = buildings;
+        chunk.set_buildings(buildings);
         mesh_chunk(&mut chunk, ALL_MATS, commands, meshes, palette);
         for prop in props {
             let children: Vec<Entity> = prop
@@ -4941,7 +4988,7 @@ pub(crate) fn test_world(seed: u64, n: i32, city: &City) -> Level {
                 })
                 .collect();
             let mut chunk = Chunk::of(parts, made.rooms, made.voids);
-            chunk.buildings = made.buildings;
+            chunk.set_buildings(made.buildings);
             level.chunks.insert(c, chunk);
         }
     }
@@ -5594,12 +5641,16 @@ mod tests {
     fn demolition_brings_a_building_down() {
         for collapse in [true, false] {
             let mut level = building_level(Style::Blocks, 6);
-            level.chunks.get_mut(&IVec2::ZERO).unwrap().buildings = vec![(
-                Style::Blocks,
-                Roof::Flat,
-                Vec3::new(8.0, 0.0, 8.0),
-                Vec2::new(28.0, 26.0),
-            )];
+            level
+                .chunks
+                .get_mut(&IVec2::ZERO)
+                .unwrap()
+                .set_buildings(vec![(
+                    Style::Blocks,
+                    Roof::Flat,
+                    Vec3::new(8.0, 0.0, 8.0),
+                    Vec2::new(28.0, 26.0),
+                )]);
             let standing = level.standing();
             assert_eq!(standing.len(), 1);
             let s = standing[0];
@@ -5629,18 +5680,58 @@ mod tests {
         }
     }
 
+    /// A building as built stands on all its walls (support 1); the ground floor of its south wall cut away
+    /// takes part of that, and the north one too about half. An earthquake only cracks it whole, brings it
+    /// down on half its walls.
+    #[test]
+    fn cut_walls_take_support() {
+        let mut level = building_level(Style::Blocks, 3);
+        level
+            .chunks
+            .get_mut(&IVec2::ZERO)
+            .unwrap()
+            .set_buildings(vec![(
+                Style::Blocks,
+                Roof::Flat,
+                Vec3::new(8.0, 0.0, 8.0),
+                Vec2::new(28.0, 26.0),
+            )]);
+        assert!((level.standing()[0].support - 1.0).abs() < 1e-3);
+        let wall = |z: f32| Aabb {
+            min: Vec3::new(9.0, 0.1, z - 1.0),
+            max: Vec3::new(29.0, 2.0, z + 1.0),
+        };
+        let quake = |level: &Level| {
+            let tuning = crate::tuning::Tuning::default();
+            crate::destruction::Havoc::default().earthquake(level, &tuning, 0)
+        };
+        assert_eq!(quake(&level), (1, 0));
+        level.carve(wall(10.0));
+        let one = level.standing()[0].support;
+        level.carve(wall(26.0));
+        let two = level.standing()[0].support;
+        println!("support: {one:.2}, then {two:.2}");
+        assert!(one < 0.9 && one > 0.6, "{one}");
+        assert!(two < one - 0.15, "{two}");
+        assert_eq!(quake(&level), (1, 1));
+    }
+
     /// Moon gravity slows a falling building: it takes far longer to come down and settle (measured 2.8 s
     /// against 4.5 s; the fall alone scales by 1/sqrt(0.17), the breaking on landing does not).
     #[test]
     fn low_gravity_slows_falls() {
         let fall_time = |g: f32| {
             let mut level = building_level(Style::Blocks, 6);
-            level.chunks.get_mut(&IVec2::ZERO).unwrap().buildings = vec![(
-                Style::Blocks,
-                Roof::Flat,
-                Vec3::new(8.0, 0.0, 8.0),
-                Vec2::new(28.0, 26.0),
-            )];
+            level
+                .chunks
+                .get_mut(&IVec2::ZERO)
+                .unwrap()
+                .set_buildings(vec![(
+                    Style::Blocks,
+                    Roof::Flat,
+                    Vec3::new(8.0, 0.0, 8.0),
+                    Vec2::new(28.0, 26.0),
+                )]);
             let s = level.standing()[0];
             for t in crate::destruction::demolition(&s, true) {
                 level.carve(t);

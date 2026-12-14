@@ -230,7 +230,9 @@ blast a crater goes down to 200 m.",
 breaks into rubble. Say \"blow that up\" or \"a huge explosion over there\" for a blast where you look \
 (small 1.5 m, normal 3, big 6, huge 12, nuclear 30, or \"a ten meter explosion\"); \"destroy that \
 building\" brings the building you look at down, \"start an earthquake\" shakes the ground and breaks \
-buildings within 100 m (weak, normal or strong), \"meteor shower\" drops 12 meteors around you, \"drop a \
+buildings within 100 m (weak, normal or strong); a building that stands on less than 60 % of its walls \
+comes down in any earthquake, the others crack. Earthquakes also come by themselves every few minutes \
+(\"no earthquakes\" stops that). \"meteor shower\" drops 12 meteors around you, \"drop a \
 meteor on that building\" one there, \"blow up the dogs\" bombs the nearest group of them in view, \"level \
 the city\" destroys every building near you, \"rebuild the city\" repairs everything. Settings: \"make \
 buildings indestructible\", \"nothing collapses\" (buildings are blasted storey by storey instead), \"weak \
