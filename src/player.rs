@@ -1,5 +1,6 @@
 //! First-person walker: mouse look, WASD (instant on the ground, a short glide after release), running by default, Shift to walk, Ctrl to
-//! crouch (fits through windows), Space to jump, gravity, box collision with step-up on stairs and ledges
+//! crouch (fits through windows), Space to jump (higher crouched: Ctrl before the jump, or while a jump of the
+//! standing body still rises, which tucks the body in, `tucked`), gravity, box collision with step-up on stairs and ledges
 //! (also in the air, to climb onto a window sill), snap-down on the way down and a landing dip. Props
 //! (trees, benches) collide too.
 //! On a rope (`Ride`, thrown by the ropes module) the player hangs `HANG` below it: W / S move
@@ -198,6 +199,8 @@ pub struct Player {
     max_health: f32,
     /// Jumps made in the air since the feet left the ground.
     air_jumps: u32,
+    /// A jump of the standing body still may tuck in (Ctrl while it rises: as high as a crouched jump).
+    tuck: bool,
     /// Flying (fly or ghost mode on), and passing through boxes (ghost mode).
     flying: bool,
     ghost: bool,
@@ -259,6 +262,7 @@ impl Player {
         self.vel = Vec3::ZERO;
         self.rope = None;
         self.air_jumps = 0;
+        self.tuck = false;
     }
 
     /// The body's half width.
@@ -396,6 +400,7 @@ fn spawn_player(mut commands: Commands) {
             size: 1.0,
             max_health: MAX_HEALTH,
             air_jumps: 0,
+            tuck: false,
             flying: false,
             ghost: false,
             fall_damage: true,
@@ -569,9 +574,18 @@ fn walk(
 
     let (stand, crouch) = (p.stand(), CROUCH() * p.size);
     let crouch_key = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-    // Crouching starts only on the ground (Ctrl in the air does nothing); a crouch begun on the ground holds
-    // through a jump, for climbing into windows.
-    if crouch_key && (p.grounded || p.height < stand) {
+    // Jump height times `Knob::Jump` and the body's size under gravity times `Knob::Gravity`: speed ~
+    // sqrt(height * gravity).
+    let scale = (tuning.get(Knob::Jump) * tuning.get(Knob::Gravity) * p.size).sqrt();
+    // Crouching starts on the ground, or in the air while a jump of the standing body still rises: the body
+    // tucks in and the jump goes as high as a crouched one. Else Ctrl in the air does nothing. A crouch
+    // holds through the jump, for climbing into windows.
+    let tuck = crouch_key && p.tuck && !p.grounded && p.vel.y > 0.0;
+    if tuck {
+        p.vel.y = tucked(p.vel.y, scale);
+        p.tuck = false;
+    }
+    if crouch_key && (p.grounded || p.height < stand || tuck) {
         p.height = crouch;
     } else if p.height < stand && !hits(&near, p.pos, p.radius(), stand) {
         p.height = stand;
@@ -614,16 +628,14 @@ fn walk(
     p.air_time = if p.grounded { 0.0 } else { p.air_time + dt };
     if p.grounded {
         p.air_jumps = 0;
+        p.tuck = false;
     }
     p.jump_pressed = if keys.just_pressed(KeyCode::Space) {
         0.0
     } else {
         p.jump_pressed + dt
     };
-    // Jump height times `Knob::Jump` and the body's size under gravity times `Knob::Gravity`: speed ~
-    // sqrt(height * gravity).
-    let jump_speed = (tuning.get(Knob::Jump) * tuning.get(Knob::Gravity) * p.size).sqrt()
-        * if crouched { CROUCH_JUMP() } else { JUMP() };
+    let jump_speed = scale * if crouched { CROUCH_JUMP() } else { JUMP() };
     let held = keys.pressed(KeyCode::Space) && p.grounded;
     let extra = (tuning.get(Knob::Jumps) as u32).saturating_sub(1);
     if (p.jump_pressed <= JUMP_GRACE() || held) && p.air_time <= JUMP_GRACE() && p.vel.y <= 0.0 {
@@ -631,11 +643,13 @@ fn walk(
         p.grounded = false;
         p.air_time = JUMP_GRACE() + 1.0;
         p.jump_pressed = f32::MAX;
+        p.tuck = !crouched;
     } else if keys.just_pressed(KeyCode::Space) && !p.grounded && p.air_jumps < extra {
         // A jump in the air (a double or triple jump).
         p.vel.y = jump_speed;
         p.air_jumps += 1;
         p.jump_pressed = f32::MAX;
+        p.tuck = !crouched;
     }
     p.vel.y = (p.vel.y - GRAVITY() * tuning.get(Knob::Gravity) * dt).max(-MAX_FALL());
     let fall_speed = -p.vel.y;
@@ -660,6 +674,13 @@ fn walk(
 
     tf.translation = p.pos + Vec3::Y * (p.eye - p.dip);
     tf.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.0);
+}
+
+/// The rising speed after the body tucks in during a jump: as high an apex as a crouched jump from the same
+/// take-off. In free flight speed² + 2 g × height stays the same, so the difference of the two jumps' squared
+/// speeds (`scale` the jump's factor of the settings and the size) is added to the square.
+fn tucked(vy: f32, scale: f32) -> f32 {
+    (vy * vy + scale * scale * (CROUCH_JUMP().powi(2) - JUMP().powi(2)).max(0.0)).sqrt()
 }
 
 /// Flying: no gravity, W / S / A / D along the view, Space up, Ctrl down, at the run speed times the fly
@@ -965,6 +986,7 @@ mod tests {
             size: 1.0,
             max_health: MAX_HEALTH,
             air_jumps: 0,
+            tuck: false,
             flying: false,
             ghost: false,
             fall_damage: true,
@@ -1150,6 +1172,53 @@ mod tests {
         let mut p = player_at(Vec3::new(-1.0, 0.0, 0.0));
         walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 3.0);
         assert!(p.pos.x < 0.0, "through a wall at {:?}", p.pos);
+    }
+
+    /// Tucking in while a jump rises reaches the crouched jump's apex, early or late in the rise.
+    #[test]
+    fn a_tuck_reaches_the_crouched_apex() {
+        let g = GRAVITY();
+        let apex = CROUCH_JUMP().powi(2) / (2.0 * g);
+        for t in [0.02, 0.1, 0.2] {
+            let (v, y) = (JUMP() - g * t, JUMP() * t - g * t * t / 2.0);
+            let tucked = tucked(v, 1.0);
+            let reached = y + tucked * tucked / (2.0 * g);
+            assert!((reached - apex).abs() < 1e-4, "{t}: {reached} vs {apex}");
+        }
+        // The settings' factor scales it as it scales the jumps.
+        let v = tucked(2.0 * JUMP(), 2.0);
+        assert!((v - 2.0 * CROUCH_JUMP()).abs() < 1e-4);
+    }
+
+    /// A standing jump at a 1.5 m terrace ledge falls short; tucked in a tenth of a second into it, the
+    /// player gets up onto it as with a crouched jump.
+    #[test]
+    fn jump_then_crouch_onto_a_terrace_ledge() {
+        let b = |min: Vec3, max: Vec3| Aabb { min, max };
+        let boxes = [
+            b(Vec3::new(-10.0, -1.0, -10.0), Vec3::new(10.0, 0.0, 10.0)),
+            b(Vec3::new(0.0, 0.0, -10.0), Vec3::new(10.0, 1.5, 10.0)),
+        ];
+        let near = [&boxes[..]];
+        let jump = |tuck: bool| {
+            let mut p = player_at(Vec3::new(-0.4, 0.0, 0.0));
+            p.vel.y = JUMP();
+            p.grounded = false;
+            walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 0.1);
+            if tuck {
+                p.height = CROUCH();
+                p.vel.y = tucked(p.vel.y, 1.0);
+            }
+            walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 2.9);
+            p.pos
+        };
+        let short = jump(false);
+        assert!(
+            short.x < 0.0 && short.y < 0.1,
+            "a standing jump got up to {short:?}"
+        );
+        let up = jump(true);
+        assert!(up.x > 1.5 && up.y > 1.4, "stuck at {up:?}");
     }
 
     /// Crouched, jump at a 1.5 m terrace ledge and walk on: up onto it.

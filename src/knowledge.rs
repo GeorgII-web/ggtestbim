@@ -292,7 +292,8 @@ is never saved and undo does not bring it back; a rebuild, a new game or a new p
         ],
         text: "E throws a rope at a roof or wall to cross the street above the dogs; it vanishes when you let \
 go. Key 4 throws a light stick that lights 18 m for 5 minutes. F is the flashlight: you see farther, but \
-strangers notice you from 70 m. Crouching (Ctrl) quiets your steps and fits you through windows.",
+strangers notice you from 70 m. Crouching (Ctrl) quiets your steps and fits you through windows. Crouch before you jump, or press Ctrl while the \
+jump still rises, and you jump higher: onto a 1.5 m ledge.",
     },
     Card {
         topic: "voice commands",
