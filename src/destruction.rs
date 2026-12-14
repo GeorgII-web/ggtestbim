@@ -14,7 +14,7 @@
 //! hole break into debris of their colours. Each blast shows a flash of light, a blocky fireball of unlit
 //! boxes that fades in `FIRE_LIFE` s, grey dust (none with the debris amount at 0), shakes the camera by
 //! distance, booms (`Sfx::Boom`, pitch by size) and is heard by creatures and strangers (`Noises`, `HEAR` m).
-//! Debris: small boxes (`DEBRIS_SIZE`, coloured with the material they came from: the palette's shared
+//! Debris: few chunky boxes (`DEBRIS_SIZE`, at most `DEBRIS_PER_BLAST` a blast, coloured with the material they came from: the palette's shared
 //! materials and cube, nothing new per piece) thrown out of a blast's hole and of falling groups that break
 //! (`level::Crumbled`). Each is a point with a box shape (`Piece`, `step`): gravity from the gravity setting,
 //! exact axis sweeps against the standing world (so no speed tunnels through a 0.2 m slab), bounce with loss,
@@ -92,16 +92,19 @@ const DAMAGE: f32 = 120.0;
 const PUSH: f32 = 14.0;
 /// How far a blast is heard by creatures and strangers, m.
 const HEAR: f32 = 150.0;
-/// Debris pieces per cubic metre cut away, and at most per blast (both times the debris setting).
-const DEBRIS_PER_M3: f32 = 4.0;
-const DEBRIS_PER_BLAST: f32 = 120.0;
+/// Debris pieces per cubic metre cut away, and at most per blast (both times the debris setting): few and
+/// chunky, so their flight stays cheap however many blasts go off.
+const DEBRIS_PER_M3: f32 = 1.0;
+const DEBRIS_PER_BLAST: f32 = 30.0;
 /// Most debris pieces alive at the debris setting 1.
-const DEBRIS_CAP: f32 = 400.0;
+const DEBRIS_CAP: f32 = 120.0;
 /// How long a piece lies (s, times the setting) and how long it shrinks away at the end.
 const DEBRIS_LIFE: f32 = 20.0;
 const SINK: f32 = 1.5;
 /// Edge lengths of a debris piece, m.
-const DEBRIS_SIZE: (f32, f32) = (0.15, 0.6);
+const DEBRIS_SIZE: (f32, f32) = (0.5, 1.4);
+/// The least edge of a debris piece (a thin cut box gives a flat piece), m.
+const DEBRIS_THIN: f32 = 0.25;
 /// Speed kept on a bounce, friction on the ground (1/s), and the rest test: slower than `SLEEP_SPEED` for
 /// `SLEEP_AFTER` s.
 const BOUNCE: f32 = 0.35;
@@ -111,8 +114,9 @@ const SLEEP_AFTER: f32 = 0.3;
 /// A piece faster than this hurts: `HURT` hit points per m/s above it and metre of its size.
 const HURT_SPEED: f32 = 8.0;
 const HURT: f32 = 6.0;
-/// Dust: grey bits that fall slower; at most this many a blast.
-const DUST: usize = 24;
+/// Dust: grey lumps that fall slower; at most this many a blast, edge lengths in m.
+const DUST: usize = 6;
+const DUST_SIZE: (f32, f32) = (0.4, 0.9);
 /// The fireball fades in this many seconds; the flash of light in `FLASH_LIFE`.
 const FIRE_LIFE: f32 = 0.4;
 const FLASH_LIFE: f32 = 0.3;
@@ -797,7 +801,7 @@ pub(crate) fn debris_count(volume: f32, amount: f32) -> usize {
         .round() as usize
 }
 
-/// Most debris pieces alive at the debris setting `amount` (400 as designed).
+/// Most debris pieces alive at the debris setting `amount` (120 as designed).
 pub(crate) fn debris_cap(amount: f32) -> usize {
     (DEBRIS_CAP * amount.clamp(0.5, 2.5)).round() as usize
 }
@@ -977,9 +981,9 @@ fn scatter(
         let ext = b.max - b.min;
         let size = rng.range(DEBRIS_SIZE.0, DEBRIS_SIZE.1);
         let half = Vec3::new(
-            (size * rng.range(0.6, 1.0)).min(ext.x).max(0.08),
-            (size * rng.range(0.5, 1.0)).min(ext.y).max(0.08),
-            (size * rng.range(0.6, 1.0)).min(ext.z).max(0.08),
+            (size * rng.range(0.6, 1.0)).min(ext.x).max(DEBRIS_THIN),
+            (size * rng.range(0.5, 1.0)).min(ext.y).max(DEBRIS_THIN),
+            (size * rng.range(0.6, 1.0)).min(ext.z).max(DEBRIS_THIN),
         ) / 2.0;
         let pos = b.min
             + half
@@ -1029,7 +1033,7 @@ fn dust(
     b: &Blast,
     cap: usize,
 ) {
-    let n = ((DUST as f32 * (b.radius / 3.0).sqrt()) as usize).clamp(4, DUST);
+    let n = ((DUST as f32 * (b.radius / 3.0).sqrt()) as usize).clamp(2, DUST);
     for _ in 0..over_cap(debris.pieces.len(), n, cap) {
         if let Some((e, _)) = debris.pieces.pop_front()
             && let Ok(mut ec) = commands.get_entity(e)
@@ -1045,7 +1049,7 @@ fn dust(
             rng.range(-1.0, 1.0),
         )
         .normalize_or(Vec3::Y);
-        let s = rng.range(0.1, 0.3);
+        let s = rng.range(DUST_SIZE.0, DUST_SIZE.1);
         let mut piece = Piece::new(
             b.center + dir * b.radius * 0.3,
             Vec3::splat(s / 2.0),
@@ -1115,7 +1119,7 @@ fn blast(
         let cut = level.carve(tile);
         let from = carved_boxes(&cut, &palette);
         let center = (tile.min + tile.max) / 2.0;
-        let count = debris_count(cut.volume(), amount).min(30);
+        let count = debris_count(cut.volume(), amount).min(10);
         let t = Throw {
             from: &from,
             count,
@@ -1540,7 +1544,7 @@ fn smash(
         let from = carved_boxes(&cut, &palette);
         let t = Throw {
             from: &from,
-            count: debris_count(cut.volume(), tuning.get(Knob::DebrisAmount)).min(40),
+            count: debris_count(cut.volume(), tuning.get(Knob::DebrisAmount)).min(12),
             center: s.center(tf.translation),
             speed: 6.0,
             by_player: false,
@@ -1647,7 +1651,7 @@ fn crumble(
         let center = Vec3::new((lo.x + hi.x) / 2.0, lo.y, (lo.z + hi.z) / 2.0);
         let t = Throw {
             from: &from,
-            count: debris_count(volume * 0.5, tuning.get(Knob::DebrisAmount)).min(150),
+            count: debris_count(volume * 0.5, tuning.get(Knob::DebrisAmount)).min(40),
             center,
             speed: (c.speed * 0.4).clamp(2.0, 10.0),
             by_player: false,
@@ -1989,7 +1993,7 @@ mod tests {
     }
 
     /// A piece's life ends after `life` seconds; it shrinks away over its last seconds; the cap drops the
-    /// oldest so the new ones fit; the cap follows the debris setting (400 as designed).
+    /// oldest so the new ones fit; the cap follows the debris setting (120 as designed).
     #[test]
     fn debris_life_and_cap() {
         let mut p = Piece::new(Vec3::ZERO, Vec3::splat(0.1), Vec3::ZERO, 20.0);
@@ -2015,7 +2019,7 @@ mod tests {
             age(&mut q, 1.0 / 60.0, 0.1);
         }
         assert!(expired(&q));
-        assert_eq!(debris_cap(1.0), 400);
+        assert_eq!(debris_cap(1.0), 120);
         assert_eq!(over_cap(390, 30, 400), 20);
         assert_eq!(over_cap(10, 30, 400), 0);
         assert_eq!(over_cap(400, 500, 400), 400);
@@ -2029,11 +2033,11 @@ mod tests {
         assert_eq!(debris_count(0.0, 1.0), 0);
         assert_eq!(debris_count(10.0, 0.0), 0);
         assert_eq!(debris_count(f32::NAN, 1.0), 0);
-        assert_eq!(debris_count(7.5, 1.0), 30);
-        assert_eq!(debris_count(7.5, 2.0), 60);
+        assert_eq!(debris_count(7.5, 1.0), 8);
+        assert_eq!(debris_count(7.5, 2.0), 15);
         assert!(debris_count(2.0, 1.0) < debris_count(8.0, 1.0));
-        assert_eq!(debris_count(1000.0, 1.0), 120);
-        assert_eq!(debris_count(1000.0, 0.5), 60);
+        assert_eq!(debris_count(1000.0, 1.0), 30);
+        assert_eq!(debris_count(1000.0, 0.5), 15);
     }
 
     /// Full damage at the core, falling to none at `REACH` times the radius; none behind a wall (one sight

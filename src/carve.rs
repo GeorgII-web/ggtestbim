@@ -76,12 +76,12 @@ pub(crate) fn sliver(piece: &Aabb, whole: &Aabb) -> bool {
     })
 }
 
-/// A blasted hole of `radius` around `center` as a blocky ball: 3 to 7 stacked square slabs, each as wide as
-/// the sphere's slice at its middle height (a square of the circle's area), so the volume is near the
-/// sphere's.
+/// A blasted hole of `radius` around `center` as a cubic ball: 3 stacked square slabs, each as wide as the
+/// sphere's slice at its middle height (a square of the circle's area), so the volume is near the sphere's.
+/// Few slabs keep a blast cheap: every slab cuts each box it meets into up to six.
 pub(crate) fn ball(center: Vec3, radius: f32) -> Vec<Aabb> {
     let r = radius.max(0.05);
-    let n = ((2.0 * r / 0.6).ceil() as usize).clamp(3, 7);
+    let n = 3;
     let h = 2.0 * r / n as f32;
     (0..n)
         .filter_map(|j| {
