@@ -1,4 +1,5 @@
-//! First-person walker: mouse look, WASD (instant on the ground, a short glide after release), running by default, Shift to walk, Ctrl to
+//! First-person walker: mouse look, WASD (on the ground W / S at once, A / D building up with the time held;
+//! a released direction glides out, `ground_speed`), running by default, Shift to walk, Ctrl to
 //! crouch (fits through windows), Space to jump (higher crouched: Ctrl before the jump, or while a jump of the
 //! standing body still rises, which tucks the body in, `tucked`), gravity, box collision with step-up on stairs and ledges
 //! (also in the air, to climb onto a window sill), snap-down on the way down and a landing dip. Props
@@ -60,13 +61,19 @@ fn WALK() -> f32 {
 fn CRAWL() -> f32 {
     crate::params::get(crate::params::PLAYER_CRAWL)
 }
-/// On the ground a held direction sets the speed at once (a new direction cancels the old motion, so quick
-/// left/right taps react instantly); with no key held the body glides to a stop at this braking (full run:
-/// about 0.25 s and 1.5 m).
+/// On the ground a key held along the view sets that speed at once; a released direction (also left / right
+/// while running forward) glides to a stop at this braking (full run: about 0.25 s and 1.5 m).
 #[allow(non_snake_case)]
 #[inline]
 fn BRAKE() -> f32 {
     crate::params::get(crate::params::PLAYER_BRAKE)
+}
+/// Seconds a held left / right key takes to reach the full sideways speed from standing still: a short tap
+/// moves and glides a little, a longer press more (0: at once).
+#[allow(non_snake_case)]
+#[inline]
+fn SIDE_RAMP() -> f32 {
+    crate::params::get(crate::params::PLAYER_SIDE_RAMP)
 }
 /// Little air control: a jump keeps the speed it took off with.
 #[allow(non_snake_case)]
@@ -617,10 +624,11 @@ fn walk(
     let wish = wish.normalize_or_zero() * speed;
     let horizontal = Vec2::new(p.vel.x, p.vel.z);
     let target = Vec2::new(wish.x, wish.z);
-    let horizontal = match (p.grounded, wish != Vec3::ZERO) {
-        (true, true) => target,
-        (true, false) => horizontal + (target - horizontal).clamp_length_max(BRAKE() * dt),
-        (false, _) => horizontal + (target - horizontal).clamp_length_max(AIR_ACCEL() * dt),
+    let horizontal = if p.grounded {
+        let axes = (Vec2::new(forward.x, forward.z), Vec2::new(right.x, right.z));
+        ground_speed(horizontal, target, axes, dt)
+    } else {
+        horizontal + (target - horizontal).clamp_length_max(AIR_ACCEL() * dt)
     };
     p.vel.x = horizontal.x;
     p.vel.z = horizontal.y;
@@ -674,6 +682,36 @@ fn walk(
 
     tf.translation = p.pos + Vec3::Y * (p.eye - p.dip);
     tf.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.0);
+}
+
+/// The speed on the ground after `dt` s, by the view's `(forward, right)` axes: with no key held it glides to a
+/// stop at `BRAKE`; else along the view (`ground_axis`, at once) and across it (left / right, built up over
+/// `SIDE_RAMP`) apart, so a side step glides out while the player runs forward too.
+fn ground_speed(now: Vec2, target: Vec2, (forward, right): (Vec2, Vec2), dt: f32) -> Vec2 {
+    if target == Vec2::ZERO {
+        return now + (target - now).clamp_length_max(BRAKE() * dt);
+    }
+    forward * ground_axis(now.dot(forward), target.dot(forward), 0.0, dt)
+        + right * ground_axis(now.dot(right), target.dot(right), SIDE_RAMP(), dt)
+}
+
+/// One axis of the speed on the ground after `dt` s. Nothing held on it: it glides to a stop at `BRAKE`. A
+/// held direction cancels motion the other way at once (quick taps react instantly) and reaches its speed
+/// at once (`ramp` 0) or from standing still over `ramp` s, so the speed, and the glide after the key is let
+/// go, grow with the time it is held; faster than asked (after a run) it brakes down to it.
+fn ground_axis(now: f32, target: f32, ramp: f32, dt: f32) -> f32 {
+    let toward = |from: f32, to: f32, rate: f32| from + (to - from).clamp(-rate * dt, rate * dt);
+    if target.abs() < 1e-4 {
+        return toward(now, 0.0, BRAKE());
+    }
+    if ramp <= 0.0 {
+        return target;
+    }
+    let now = if now * target < 0.0 { 0.0 } else { now };
+    if now.abs() > target.abs() {
+        return toward(now, target, BRAKE());
+    }
+    toward(now, target, target.abs() / ramp)
 }
 
 /// The rising speed after the body tucks in during a jump: as high an apex as a crouched jump from the same
@@ -1172,6 +1210,57 @@ mod tests {
         let mut p = player_at(Vec3::new(-1.0, 0.0, 0.0));
         walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 3.0);
         assert!(p.pos.x < 0.0, "through a wall at {:?}", p.pos);
+    }
+
+    /// A side step's way grows with the time the key is held: a tap of three frames moves and glides less
+    /// than 0.2 m, half a second at full speed glides the full braking way (1.5 m) after it.
+    #[test]
+    fn side_steps_grow_with_the_press() {
+        let dt = 1.0 / 60.0;
+        let way = |frames: u32| {
+            let (mut v, mut x, mut peak) = (0.0f32, 0.0f32, 0.0f32);
+            for i in 0..frames + 120 {
+                let target = if i < frames { RUN() } else { 0.0 };
+                v = ground_axis(v, target, SIDE_RAMP(), dt);
+                peak = peak.max(v);
+                x += v * dt;
+            }
+            (x, peak)
+        };
+        let (tap, tap_peak) = way(3);
+        let (short, _) = way(9);
+        let (long, long_peak) = way(30);
+        assert!(
+            tap < 0.2 && tap_peak < RUN() * 0.3,
+            "a tap went {tap} m at {tap_peak} m/s"
+        );
+        assert!(tap < short && short < long, "{tap} {short} {long}");
+        assert!((long_peak - RUN()).abs() < 1e-3);
+        let full = RUN() * RUN() / (2.0 * BRAKE());
+        assert!(
+            long > full + RUN() * 0.25,
+            "a long press went only {long} m"
+        );
+        // The other way cancels the motion at once; along the view a key sets the speed at once.
+        assert!(ground_axis(RUN(), -RUN(), SIDE_RAMP(), dt) < 0.0);
+        assert_eq!(ground_axis(0.0, RUN(), 0.0, dt), RUN());
+    }
+
+    /// Running forward, a side step glides out (it does not stop dead) and the forward speed stays; with no key
+    /// held the whole motion glides to a stop as before.
+    #[test]
+    fn side_step_glides_out_while_running() {
+        let dt = 1.0 / 60.0;
+        let axes = (Vec2::new(0.0, -1.0), Vec2::new(1.0, 0.0));
+        let running = Vec2::new(0.0, -RUN());
+        let v = ground_speed(running + Vec2::new(RUN(), 0.0), running, axes, dt);
+        assert!((v.y + RUN()).abs() < 1e-4, "{v}");
+        assert!((v.x - (RUN() - BRAKE() * dt)).abs() < 1e-4, "{v}");
+        // Pressing right while running forward builds the side speed up.
+        let v = ground_speed(running, Vec2::new(RUN(), -RUN()), axes, dt);
+        assert!(v.x > 0.0 && v.x < RUN() * 0.2, "{v}");
+        let stop = ground_speed(Vec2::new(RUN(), 0.0), Vec2::ZERO, axes, dt);
+        assert!((stop.x - (RUN() - BRAKE() * dt)).abs() < 1e-4);
     }
 
     /// Tucking in while a jump rises reaches the crouched jump's apex, early or late in the rise.

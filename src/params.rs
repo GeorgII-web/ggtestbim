@@ -17,7 +17,7 @@ pub(crate) struct Def {
     pub(crate) meaning: &'static str,
 }
 
-pub(crate) const COUNT: usize = 270;
+pub(crate) const COUNT: usize = 271;
 
 pub(crate) static DEFS: [Def; COUNT] = [
     Def {
@@ -1282,7 +1282,7 @@ pub(crate) static DEFS: [Def; COUNT] = [
         lo: 0.0,
         hi: 192.0,
         whole: false,
-        meaning: "On the ground a held direction sets the speed at once (a new direction cancels the old motion, so quick left/right taps react instantly); with no key held the body glides to a stop at this braking (full run: about 0.25 s and 1.5 m).",
+        meaning: "On the ground a key held along the view sets that speed at once; a released direction (also left / right while running forward) glides to a stop at this braking (full run: about 0.25 s and 1.5 m).",
     },
     Def {
         id: "player_air_accel",
@@ -2180,6 +2180,14 @@ pub(crate) static DEFS: [Def; COUNT] = [
         whole: false,
         meaning: "Seconds a full swarm of mini creatures needs to kill the player.",
     },
+    Def {
+        id: "player_side_ramp",
+        default: 0.2,
+        lo: 0.0,
+        hi: 0.8,
+        whole: false,
+        meaning: "Seconds a held left / right key takes to reach the full sideways speed from standing still: a short tap moves and glides a little, a longer press more (0: at once).",
+    },
 ];
 
 pub(crate) const DOGS_GRACE: usize = 0;
@@ -2452,6 +2460,7 @@ pub(crate) const DOGS_HUGE_HEALTH: usize = 266;
 pub(crate) const DOGS_MINI_HEALTH: usize = 267;
 pub(crate) const DOGS_MINI_SWARM: usize = 268;
 pub(crate) const DOGS_MINI_KILL: usize = 269;
+pub(crate) const PLAYER_SIDE_RAMP: usize = 270;
 
 static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(30.0)),
@@ -2724,6 +2733,7 @@ static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(0.004)),
     AtomicU32::new(f32::to_bits(30.0)),
     AtomicU32::new(f32::to_bits(60.0)),
+    AtomicU32::new(f32::to_bits(0.2)),
 ];
 
 /// The value of parameter `i`.
