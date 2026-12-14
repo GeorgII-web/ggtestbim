@@ -1270,7 +1270,10 @@ fn patched(doc: Value) -> Reading {
 /// the part is about something else. `it`: the weapon a part before it was about.
 fn weapon_part(part: &str, t: &Tuning, it: Option<&str>) -> Option<(Reading, Option<String>)> {
     let w = words(part);
-    if w.is_empty() || (says_how(&w) && !w.iter().any(|x| strong(x))) {
+    if w.is_empty()
+        || (says_how(&w) && !w.iter().any(|x| strong(x)))
+        || super::world_rules::about_loot(&w)
+    {
         return None;
     }
     let a = &t.arsenal;
@@ -2144,6 +2147,41 @@ mod tests {
             .iter()
             .map(|w| w.name.clone())
             .collect()
+    }
+
+    /// The newer presets by any of their words; a weapon found in the streets is drawn by its name.
+    #[test]
+    fn newer_presets_and_found_weapons() {
+        for (line, name) in [
+            ("give me a flamethrower", "flamethrower"),
+            ("I want a railgun", "railgun"),
+            ("give me a crossbow", "crossbow"),
+            ("give me a tesla gun", "lightning gun"),
+            ("add a burst rifle", "burst rifle"),
+            ("give me a nail gun", "nailgun"),
+            ("give me an axe", "battle axe"),
+            ("give me a sledgehammer", "war hammer"),
+            ("give me a hand grenade", "hand grenade"),
+        ] {
+            let (d, r, said) = after(&[line]);
+            assert!(r.whole, "{line}: {r:?}");
+            assert!(d.tuning.arsenal.find(name).is_some(), "{line}: {said}");
+        }
+        for line in ["switch to the keen shotgun", "use the keen shotgun"] {
+            let mut e = Design::default();
+            let mut keen = WeaponDef::preset(2);
+            keen.name = "keen shotgun".into();
+            e.tuning.arsenal.take_found(keen);
+            e.tuning.arsenal.equip("pistol");
+            let r = read(line, &e.tuning);
+            assert!(r.whole, "{line}: {r:?}");
+            for c in &r.commands {
+                if let Command::Patch(doc) = c {
+                    game::apply(doc, &mut e.parts());
+                }
+            }
+            assert_eq!(e.tuning.arsenal.equipped_name(), "keen shotgun", "{line}");
+        }
     }
 
     /// Getting, dropping, keeping one, drawing.

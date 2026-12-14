@@ -575,7 +575,7 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
     if !mentions(&w, t.kinds()).is_empty() {
         return None;
     }
-    let readers: [Reader; 13] = [
+    let readers: [Reader; 14] = [
         teleport_part,
         call_part,
         clear_part,
@@ -586,6 +586,7 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
         flashlight_part,
         sticks_part,
         artifacts_part,
+        loot_part,
         voice_part,
         sound_part,
         screen_part,
@@ -1740,6 +1741,34 @@ fn flashlight_part(p: &mut Words) -> Option<Vec<Command>> {
     Some(patch.commands())
 }
 
+/// Words of the weapons lying in the streets ("loot", or a weapon word with a place word: "weapons on the
+/// map", "guns lying in the streets"); the weapon rules leave such a part to `loot_part`.
+pub(super) fn about_loot(w: &[String]) -> bool {
+    let any = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
+    any(&["loot"])
+        || (any(&["weapon", "weapons", "gun", "guns"])
+            && any(&[
+                "map", "street", "streets", "lying", "lie", "ground", "drops",
+            ]))
+}
+
+/// The weapons lying in the streets (`Knob::Loot`): "more weapons on the map", "no weapons lying in the
+/// streets", "twice as many weapons on the map", "normal loot".
+fn loot_part(p: &mut Words) -> Option<Vec<Command>> {
+    if !about_loot(&p.w) {
+        return None;
+    }
+    p.take_all(&[
+        "loot", "weapon", "weapons", "gun", "guns", "map", "street", "streets", "lying", "lie",
+        "ground", "drops", "on", "in", "the", "to", "find", "around",
+    ]);
+    let v = amount_of(p, Knob::Loot)?;
+    p.take_all(&["again", "back"]);
+    let mut patch = Patch::default();
+    patch.knob(Knob::Loot, v);
+    Some(patch.commands())
+}
+
 /// The light sticks: "blue light sticks", "brighter light sticks", "more light sticks at once" (how many may
 /// lie), "normal light sticks". Their time and "more light sticks" alone are the old rules'.
 fn sticks_part(p: &mut Words) -> Option<Vec<Command>> {
@@ -2157,6 +2186,22 @@ mod tests {
                 json!(1.5),
             ),
             ("no artifacts", "/settings/artifacts_per_pit", json!(0)),
+            (
+                "more weapons on the map",
+                "/settings/weapons_on_map",
+                json!(1.5),
+            ),
+            (
+                "no weapons lying in the streets",
+                "/settings/weapons_on_map",
+                json!(0),
+            ),
+            (
+                "twice as many guns on the map",
+                "/settings/weapons_on_map",
+                json!(2),
+            ),
+            ("more loot", "/settings/weapons_on_map", json!(1.5)),
             ("louder", "/settings/volume", json!(1.5)),
             ("half volume", "/settings/volume", json!(0.5)),
             ("mute the game", "/settings/volume", json!(0)),

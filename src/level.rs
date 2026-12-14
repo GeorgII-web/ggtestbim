@@ -107,6 +107,8 @@ pub struct Level {
     pub(crate) rival_spots: Vec<Vec<Spot>>,
     /// Artifact places (pit bottoms) of the chunks generated since the artifacts module last took them.
     pub(crate) new_artifacts: Vec<Vec3>,
+    /// The chunks generated since the loot module last took them, with their seeds.
+    pub(crate) new_chunks: Vec<(IVec2, u64)>,
     /// The building settings chunks are generated with.
     city: City,
     /// Counts the in-place rebuilds after a building setting changed.
@@ -1011,6 +1013,7 @@ impl Level {
             new_spots: Vec::new(),
             rival_spots: Vec::new(),
             new_artifacts: Vec::new(),
+            new_chunks: Vec::new(),
             city: City::default(),
             epoch: 0,
             world: 0,
@@ -2543,6 +2546,7 @@ fn stream(
         level.rival_spots.push(spots.clone());
         level.new_spots.push(spots);
         level.new_artifacts.extend(artifacts);
+        level.new_chunks.push((c, seed));
     }
 }
 

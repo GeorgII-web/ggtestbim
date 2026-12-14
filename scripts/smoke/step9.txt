@@ -1,0 +1,35 @@
+# Step 9, weapons on the map: none lie in a scripted run as designed; with the setting up, the new chunks
+# get random weapons in their streets (beacons, radar dots); walking into one takes it in hand and the watch
+# tells what it is.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+wait 2
+expect-count loot = 0
+say four times as many weapons on the map
+expect-doc /settings/weapons_on_map 4
+tp 900 0.1 900
+wait 6
+expect-count loot >= 10
+expect-count weapons = 2
+tp-to loot
+wait 0.3
+shot loot-view
+tp-to loot on
+wait 0.5
+expect-count weapons = 3
+expect You found
+shot loot-taken
+tp-to loot
+wait 0.3
+tp-to loot on
+wait 0.5
+expect-count weapons = 4
+click
+wait 1
+shot loot-fired
+say no weapons on the map
+expect-doc /settings/weapons_on_map 0
+tp 1500 0.1 1500
+wait 6
+expect-count loot = 0
+dump

@@ -25,6 +25,7 @@ mod knowledge;
 mod level;
 mod lightsticks;
 mod look;
+mod loot;
 mod mic;
 mod optic;
 mod params;
@@ -123,6 +124,7 @@ fn main() -> AppExit {
             wilds::WildsPlugin,
             escort::EscortPlugin,
             deeds::DeedsPlugin,
+            loot::LootPlugin,
             bands::BandsPlugin,
         ))
         // Shadows only near the player (one cascade to 40 m, 1024 map): every cascade draws the world again.

@@ -2,7 +2,7 @@
 //! player looks), the player in the middle, everything alive within its range (`Knob::RadarRange`, 60 m as designed, read live) as a dot coloured by its side
 //! (`dot_color`): creatures red (enemies), amber (neutral), green (friends and pets); strangers pale (enemies;
 //! pink when they noticed the player), grey (neutral), green (friends); other players violet (enemies),
-//! yellow (neutral), cyan (friends).
+//! yellow (neutral), cyan (friends). Weapons lying in the streets (`loot`) come first, in their rarity's colour.
 
 use bevy::prelude::*;
 
@@ -104,6 +104,7 @@ fn dot_color(kind: Kind, side: Side, alert: bool) -> Color {
 fn radar(
     camera: Single<&Transform, With<Player>>,
     blips: Query<(&Blip, &GlobalTransform, Option<&Sided>), Without<Killed>>,
+    loot: Query<(&crate::loot::Pickup, &GlobalTransform)>,
     mut dots: Query<(&Dot, &mut Node, &mut BackgroundColor, &mut Visibility)>,
     tuning: Res<crate::tuning::Tuning>,
 ) {
@@ -118,29 +119,28 @@ fn radar(
         Vec2::new(f.x, f.z).normalize_or_zero(),
         Vec2::new(-f.z, f.x).normalize_or_zero(),
     );
-    let mut shown: Vec<(Vec2, Kind, Color)> = blips
+    // On the screen, whether a pet, the colour.
+    let on_screen = |at: Vec3| {
+        let d = at - eye;
+        let flat = Vec2::new(d.x, d.z);
+        (flat.length() < range).then(|| Vec2::new(flat.dot(right), -flat.dot(fwd)))
+    };
+    let mut shown: Vec<(Vec2, bool, Color)> = loot
         .iter()
-        .filter_map(|(b, tf, sided)| {
-            let d = tf.translation() - eye;
-            let flat = Vec2::new(d.x, d.z);
+        .filter_map(|(p, tf)| on_screen(tf.translation()).map(|at| (at, false, p.rarity().color())))
+        .chain(blips.iter().filter_map(|(b, tf, sided)| {
             let side = sided.map_or(Side::Enemy, |s| s.side);
-            (flat.length() < range).then(|| {
-                (
-                    Vec2::new(flat.dot(right), -flat.dot(fwd)),
-                    b.0,
-                    dot_color(b.0, side, b.1),
-                )
-            })
-        })
+            on_screen(tf.translation()).map(|at| (at, b.0 == Kind::Pet, dot_color(b.0, side, b.1)))
+        }))
         .collect();
     shown.truncate(DOTS);
     let scale = (SIZE / 2.0 - DOT) / range;
     for (dot, mut node, mut color, mut vis) in &mut dots {
         match shown.get(dot.0) {
-            Some((p, kind, dot)) => {
+            Some((p, pet, dot)) => {
                 // A pet close by (they walk a few meters off) stays clear of the player mark in the middle.
                 let min = 2.0 * DOT / scale;
-                let p = &if *kind == Kind::Pet && p.length() < min {
+                let p = &if *pet && p.length() < min {
                     p.normalize_or(Vec2::NEG_Y) * min
                 } else {
                     *p

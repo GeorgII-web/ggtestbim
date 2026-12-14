@@ -109,6 +109,7 @@ pub(crate) enum Knob {
     StickBright,
     StickCount,
     ArtifactCount,
+    Loot,
     Volume,
     Voice,
     VoiceRate,
@@ -145,7 +146,7 @@ pub(crate) enum Unit {
 }
 
 impl Knob {
-    pub(crate) const COUNT: usize = 89;
+    pub(crate) const COUNT: usize = 90;
     pub(crate) const ALL: [Knob; Knob::COUNT] = [
         Knob::Dogs,
         Knob::PackSize,
@@ -218,6 +219,7 @@ impl Knob {
         Knob::StickBright,
         Knob::StickCount,
         Knob::ArtifactCount,
+        Knob::Loot,
         Knob::Volume,
         Knob::Voice,
         Knob::VoiceRate,
@@ -312,6 +314,7 @@ impl Knob {
             Knob::StickBright => "light_stick_brightness",
             Knob::StickCount => "light_sticks",
             Knob::ArtifactCount => "artifacts_per_pit",
+            Knob::Loot => "weapons_on_map",
             Knob::Volume => "volume",
             Knob::Voice => "voice",
             Knob::VoiceRate => "voice_speed",
@@ -407,6 +410,7 @@ impl Knob {
             Knob::StickBright => "light stick brightness",
             Knob::StickCount => "the number of light sticks that may lie",
             Knob::ArtifactCount => "the artifacts in a pit",
+            Knob::Loot => "the number of weapons lying in the streets",
             Knob::Volume => "the volume",
             Knob::Voice => "the watch's voice",
             Knob::VoiceRate => "the voice's speed",
@@ -508,6 +512,7 @@ impl Knob {
             Knob::StickBright => "how bright light sticks glow",
             Knob::StickCount => "how many light sticks may lie at once (the oldest goes)",
             Knob::ArtifactCount => "artifacts in each new pit (0 = none)",
+            Knob::Loot => "random weapons lying in the streets to find and take (0 = none)",
             Knob::Volume => "volume of the game's sounds (0 = mute)",
             Knob::Voice => "the watch reads its messages aloud (off: text only)",
             Knob::VoiceRate => "speed of the watch's voice",
@@ -709,7 +714,7 @@ impl Knob {
             Knob::StrangerHealth => (0.1, 10.0),
             Knob::FlashBright | Knob::StickBright => (0.1, 5.0),
             Knob::StickCount => (1.0, 40.0),
-            Knob::ArtifactCount => (0.0, 4.0),
+            Knob::ArtifactCount | Knob::Loot => (0.0, 4.0),
             Knob::Volume => (0.0, 2.0),
             Knob::VoiceRate => (-5.0, 5.0),
             Knob::RadarRange => (20.0, 200.0),

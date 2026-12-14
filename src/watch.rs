@@ -43,7 +43,7 @@ use bevy::input::{ButtonState, InputSystems};
 use bevy::prelude::*;
 
 use crate::ai::{Ai, MODELS, Status, missing_bytes};
-use crate::arsenal::{Ammo, WField};
+use crate::arsenal::{Ammo, Rarity, WField};
 use crate::artifacts::Found;
 use crate::commands::{
     AGENT_SYSTEM, Action, Command, GameOp, Reading, SPAWN_MOST, agent_prompt, agent_reply,
@@ -103,6 +103,8 @@ const PET_DANGER: f32 = 8.0;
 const ATTACK_NEAR: f32 = 5.0;
 const TEAM_NEAR: f32 = 25.0;
 const TEAM_FAR: f32 = 200.0;
+/// A weapon lying in the street nearer than this is in the facts, a rare or better one an alert, m.
+const LOOT_NEAR: f32 = 60.0;
 const OUTNUMBERED: usize = 3;
 const LOW_SHARE: f32 = 0.35;
 const QUAKE_TELL: f32 = 60.0;
@@ -1185,6 +1187,8 @@ pub(crate) struct Notes {
     friends: Option<(String, f32, &'static str)>,
     /// The share of its walls the building over the player stands on.
     shelter: Option<f32>,
+    /// The nearest weapon lying in the streets within `LOOT_NEAR`: its name, rarity, how far and which way.
+    loot: Option<(String, Rarity, f32, &'static str)>,
 }
 
 impl Notes {
@@ -1209,6 +1213,12 @@ impl Notes {
             out += &format!(
                 " The building I am in stands on {:.0} % of its walls.",
                 s * 100.0
+            );
+        }
+        if let Some((name, rarity, d, dir)) = &self.loot {
+            out += &format!(
+                " A {} {name} lies in the street {d:.0} m to the {dir}; walking into it takes it.",
+                rarity.name()
             );
         }
         out
@@ -1253,6 +1263,7 @@ fn observe(
         ),
         (Without<Killed>, Without<Player>),
     >,
+    loot: Query<&crate::loot::Pickup>,
     (mut every, mut was_hp): (Local<f32>, Local<HashMap<Entity, f32>>),
 ) {
     *every -= time.delta_secs();
@@ -1317,6 +1328,14 @@ fn observe(
     notes.shelter = level
         .raycast(eye, Vec3::Y, 40.0)
         .and_then(|_| level.support_at(eye));
+    notes.loot = loot
+        .iter()
+        .filter(|p| p.base.distance(eye) < LOOT_NEAR)
+        .min_by(|a, b| a.base.distance(eye).total_cmp(&b.base.distance(eye)))
+        .map(|p| {
+            let (d, dir) = away(p.base);
+            (p.name().to_string(), p.rarity(), d, dir)
+        });
 }
 
 /// What the watch told of what it notices: each is told once when it starts.
@@ -1328,6 +1347,7 @@ struct Told {
     shaky: bool,
     neutral: bool,
     friends: bool,
+    loot: bool,
 }
 
 /// An alert: the situation to give the AI (in the player's words) and the sentence shown without it.
@@ -1351,6 +1371,7 @@ fn advice(notes: &Notes, low: bool, hunted: usize, ready: bool, told: &mut Told)
     told.shaky &= notes.shelter.is_some_and(|s| s < QUAKE_WEAK);
     told.neutral &= notes.neutral.is_some();
     told.friends &= notes.friends.is_some() && outnumbered;
+    told.loot &= notes.loot.is_some();
     if let Some((kind, n, d, dir)) = &notes.pet
         && !told.pet
     {
@@ -1427,13 +1448,24 @@ fn advice(notes: &Notes, low: bool, hunted: usize, ready: bool, told: &mut Told)
             plain: format!("Friends are {d:.0} m to the {dir}: team up with them."),
         });
     }
+    if let Some((name, rarity, d, dir)) = &notes.loot
+        && *rarity >= Rarity::Rare
+        && !told.loot
+    {
+        told.loot = true;
+        let rarity = rarity.name();
+        return Some(Alert {
+            ai: format!("A {rarity} weapon, a {name}, lies in the street {d:.0} m to the {dir}."),
+            plain: format!("A {rarity} {name} lies {d:.0} m to the {dir}. Go and take it."),
+        });
+    }
     None
 }
 
 /// The watch speaks up by itself: nightfall, badly hurt with dogs near, dogs searching while the player hides,
 /// noticed by a stranger, a new dog style; once a friendly stranger drawing the hunters off; what it notices
 /// (`advice`: a pet under attack, an earthquake coming, low health, a building about to fall, a neutral one
-/// to save, friends to team up with), once the shown message stood `HOLD` s; and with the AI free and
+/// to save, friends to team up with, a rare weapon lying near), once the shown message stood `HOLD` s; and with the AI free and
 /// nothing said for `CALM_GAP` s, something useful or interesting the AI picks from the facts.
 #[allow(clippy::too_many_arguments)]
 fn alerts(
@@ -1732,6 +1764,7 @@ mod tests {
             neutral: Some(("horse".into(), 40.0, "east")),
             friends: Some(("bear".into(), 90.0, "south")),
             shelter: Some(0.4),
+            loot: None,
         };
         let next = |notes: &Notes, told: &mut Told, low, hunted, ready| {
             advice(notes, low, hunted, ready, told).map(|a| a.plain)
@@ -1773,6 +1806,25 @@ mod tests {
             next(&notes, &mut told, true, 3, true)
                 .unwrap()
                 .contains("west")
+        );
+        // A rare weapon near is told once; a common one only goes into the facts.
+        let mut found = Notes {
+            loot: Some(("keen railgun".into(), Rarity::Rare, 30.0, "north")),
+            ..Notes::default()
+        };
+        let mut told = Told::default();
+        let rare = next(&found, &mut told, false, 0, true).unwrap();
+        assert_eq!(
+            rare,
+            "A rare keen railgun lies 30 m to the north. Go and take it."
+        );
+        assert_eq!(next(&found, &mut told, false, 0, true), None);
+        found.loot = Some(("old pistol".into(), Rarity::Common, 12.0, "east"));
+        assert_eq!(next(&found, &mut Told::default(), false, 0, true), None);
+        assert!(
+            found
+                .text()
+                .contains("A common old pistol lies in the street 12 m to the east")
         );
         // An earthquake far off is in the facts, not an alert.
         let far = Notes {

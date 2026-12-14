@@ -160,15 +160,44 @@ about one storey hurts.",
     Card {
         topic: "the arsenal",
         keywords: &[
-            "weapons", "gun", "guns", "arsenal", "shotgun", "minigun", "rifle", "sniper", "rocket",
-            "rockets", "grenade", "grenades", "laser", "beam", "sword", "club", "ray", "melee",
-            "revolver", "cannon", "plasma",
+            "weapons",
+            "gun",
+            "guns",
+            "arsenal",
+            "shotgun",
+            "minigun",
+            "rifle",
+            "sniper",
+            "rocket",
+            "rockets",
+            "grenade",
+            "grenades",
+            "laser",
+            "beam",
+            "sword",
+            "club",
+            "ray",
+            "melee",
+            "revolver",
+            "cannon",
+            "plasma",
+            "flamethrower",
+            "railgun",
+            "crossbow",
+            "axe",
+            "hammer",
+            "loot",
+            "found",
+            "rare",
+            "legendary",
         ],
         text: "You carry the pistol on key 1 and the artifact gun on key 2 (one artifact a shot, it kills at \
 once); keys 1 to 9 draw the weapon on that key, pressed again the next one on it. Up to 12 weapons: shotgun \
 (pellets), rifle, sniper (with a scope), minigun and smg (hold the button), revolver, rocket launcher and \
 cannon (blast on contact), grenade launcher (grenades bounce and go off after 2.5 s), laser (a beam while \
-held), plasma gun, sword and club (close range), friend ray (makes a creature's pack, a stranger or a player \
+held), plasma gun, sword, club, battle axe and war hammer (close range), flamethrower (short range), railgun \
+(goes through several bodies), crossbow (a bolt that drops), lightning gun (a short beam through bodies), \
+burst rifle, nailgun, hand grenades, friend ray (makes a creature's pack, a stranger or a player \
 your friend), rage ray, shrink and growth rays, push gun and healing gun (heals your friends). Say \"give me \
 a rocket launcher\", \"give me every weapon\", \"next weapon\", \"take my weapons away\", \"normal \
 weapons\". Any weapon changes by voice: \"make the pistol automatic\", \"pistol with 50 rounds\", \"faster \
@@ -178,7 +207,11 @@ gun that makes creatures friendly\", \"shrink ray\", \"create a gun called shred
 explosive bullets and three barrels\", \"rename the pistol to old faithful\", \"reset the pistol\"; \
 \"switch to\" a weapon draws it, \"remove\" drops it. Other players carry the pistol unless given another: \
 \"give the other players shotguns\". A weapon on key 4 takes the light stick's key; infinite ammo keeps \
-every magazine full.",
+every magazine full. Random weapons lie in the streets, each under a beam of light (white common, blue \
+rare, violet epic, gold legendary) and on the radar: walk into one to take it in hand. Each is one of a \
+kind, stronger the rarer it is, with traits such as explosive, homing, automatic or endless ammo. With 12 \
+weapons the one in your hand is left there instead. \"More weapons on the map\" or \"no weapons on the \
+map\" changes how many lie around.",
     },
     Card {
         topic: "blasts",

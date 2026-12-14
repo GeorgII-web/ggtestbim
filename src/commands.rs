@@ -9029,7 +9029,8 @@ fn realm_of(place: &str) -> Realm {
                 | Knob::Sticks
                 | Knob::StickBright
                 | Knob::StickCount
-                | Knob::ArtifactCount,
+                | Knob::ArtifactCount
+                | Knob::Loot,
             ) => Lights,
             Some(Knob::Volume | Knob::Voice | Knob::VoiceRate) => Sound,
             Some(

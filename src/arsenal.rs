@@ -9,6 +9,9 @@
 //! weapon keeps only what the player set (`own`), so the pistol's designed damage, fire gap, reload time and
 //! range stay the live parameters (`params`) they were. `PRESETS` are the weapons one can ask for by name
 //! (`from_word`); the first two are the designed pistol and artifact gun.
+//! The weapon generator (`random_weapon`) makes the weapons lying in the streets (`loot`): a random preset,
+//! a `Rarity`, numbers rolled around its design, traits, colours and a name of its own (`Found`);
+//! `Arsenal::take_found` carries one found.
 //! `Arsenal` (in `Tuning`, so the game document, undo and saving reach it): the weapons carried (at most
 //! `MOST_WEAPONS`, never none; as designed the pistol on 1 and the artifact gun on 2), the one in hand
 //! (`equipped`) and the weapon the other players carry (`rival`, None: their own pistol as before).
@@ -682,7 +685,7 @@ pub(crate) const ARTIFACT_GUN: usize = 1;
 use WField as F;
 
 /// The weapons one can ask for by name. The first two are the designed arsenal.
-const PRESETS: [Preset; 21] = [
+const PRESETS: [Preset; 30] = [
     Preset {
         name: "pistol",
         words: &["pistol", "handgun", "sidearm"],
@@ -1217,6 +1220,249 @@ const PRESETS: [Preset; 21] = [
             (F::Flash, 0.5),
         ],
     },
+    Preset {
+        name: "flamethrower",
+        words: &["flamethrower", "flame thrower", "flamer", "fire thrower"],
+        shot: Shot::Pellets,
+        effect: Effect::None,
+        ammo: Ammo::Rounds,
+        color: [0.35, 0.12, 0.08],
+        glow: [1.0, 0.45, 0.05],
+        nums: &[
+            (F::Slot, 6.0),
+            (F::Damage, 5.0),
+            (F::Rate, 15.0),
+            (F::Automatic, 1.0),
+            (F::Magazine, 120.0),
+            (F::Reload, 3.0),
+            (F::Reserve, 360.0),
+            (F::Pellets, 5.0),
+            (F::Spread, 7.0),
+            (F::Range, 14.0),
+            (F::Recoil, 0.2),
+            (F::Knockback, 0.5),
+            (F::Tracer, 1.0),
+            (F::Length, 1.6),
+            (F::Thickness, 1.6),
+            (F::Pitch, 0.4),
+            (F::Flash, 3.0),
+        ],
+    },
+    Preset {
+        name: "railgun",
+        words: &["railgun", "rail gun", "gauss gun", "gauss rifle"],
+        shot: Shot::Bullet,
+        effect: Effect::None,
+        ammo: Ammo::Rounds,
+        color: [0.2, 0.22, 0.3],
+        glow: [0.3, 0.6, 1.0],
+        nums: &[
+            (F::Slot, 7.0),
+            (F::Damage, 160.0),
+            (F::Rate, 0.7),
+            (F::Magazine, 4.0),
+            (F::Reload, 2.8),
+            (F::Reserve, 24.0),
+            (F::Spread, 0.0),
+            (F::Range, 500.0),
+            (F::Recoil, 3.0),
+            (F::Knockback, 8.0),
+            (F::Pierce, 6.0),
+            (F::Tracer, 1.0),
+            (F::Length, 2.6),
+            (F::Thickness, 1.3),
+            (F::Pitch, 1.8),
+            (F::Volume, 1.6),
+            (F::Flash, 2.0),
+        ],
+    },
+    Preset {
+        name: "crossbow",
+        words: &["crossbow", "cross bow"],
+        shot: Shot::Rocket,
+        effect: Effect::None,
+        ammo: Ammo::Rounds,
+        color: [0.36, 0.24, 0.12],
+        glow: [0.9, 0.9, 0.8],
+        nums: &[
+            (F::Slot, 6.0),
+            (F::Damage, 95.0),
+            (F::Rate, 0.9),
+            (F::Magazine, 1.0),
+            (F::Reload, 1.4),
+            (F::Reserve, 30.0),
+            (F::Spread, 0.1),
+            (F::Range, 200.0),
+            (F::Recoil, 0.8),
+            (F::Knockback, 3.0),
+            (F::Speed, 70.0),
+            (F::Gravity, 0.35),
+            (F::Length, 1.4),
+            (F::Thickness, 1.1),
+            (F::Pitch, 1.3),
+            (F::Volume, 0.35),
+            (F::Flash, 0.0),
+        ],
+    },
+    Preset {
+        name: "lightning gun",
+        words: &[
+            "lightning gun",
+            "tesla gun",
+            "tesla",
+            "shock gun",
+            "electric gun",
+        ],
+        shot: Shot::Beam,
+        effect: Effect::None,
+        ammo: Ammo::Rounds,
+        color: [0.25, 0.25, 0.35],
+        glow: [0.6, 0.7, 1.0],
+        nums: &[
+            (F::Slot, 9.0),
+            (F::Damage, 90.0),
+            (F::Rate, 8.0),
+            (F::Automatic, 1.0),
+            (F::Magazine, 0.0),
+            (F::Reload, 0.0),
+            (F::Spread, 0.0),
+            (F::Range, 35.0),
+            (F::Recoil, 0.0),
+            (F::Knockback, 1.5),
+            (F::Pierce, 3.0),
+            (F::Pitch, 3.0),
+            (F::Volume, 0.8),
+            (F::Flash, 1.5),
+        ],
+    },
+    Preset {
+        name: "burst rifle",
+        words: &["burst rifle", "battle rifle", "burst gun"],
+        shot: Shot::Bullet,
+        effect: Effect::None,
+        ammo: Ammo::Rounds,
+        color: [0.18, 0.2, 0.22],
+        glow: FLAME,
+        nums: &[
+            (F::Slot, 5.0),
+            (F::Damage, 26.0),
+            (F::Rate, 12.0),
+            (F::Burst, 3.0),
+            (F::Magazine, 30.0),
+            (F::Reload, 2.0),
+            (F::Reserve, 180.0),
+            (F::Spread, 0.6),
+            (F::Range, 260.0),
+            (F::Recoil, 0.9),
+            (F::Length, 2.1),
+            (F::Pitch, 0.9),
+            (F::Volume, 1.3),
+        ],
+    },
+    Preset {
+        name: "nailgun",
+        words: &["nailgun", "nail gun", "nailer"],
+        shot: Shot::Bullet,
+        effect: Effect::None,
+        ammo: Ammo::Rounds,
+        color: [0.85, 0.55, 0.1],
+        glow: [0.9, 0.9, 0.9],
+        nums: &[
+            (F::Slot, 6.0),
+            (F::Damage, 11.0),
+            (F::Rate, 14.0),
+            (F::Automatic, 1.0),
+            (F::Magazine, 60.0),
+            (F::Reload, 2.4),
+            (F::Reserve, 300.0),
+            (F::Spread, 1.4),
+            (F::Range, 80.0),
+            (F::Recoil, 0.3),
+            (F::Tracer, 1.0),
+            (F::Length, 1.3),
+            (F::Thickness, 1.3),
+            (F::Pitch, 1.4),
+            (F::Volume, 0.6),
+            (F::Flash, 0.3),
+        ],
+    },
+    Preset {
+        name: "battle axe",
+        words: &["battle axe", "axe", "hatchet", "war axe"],
+        shot: Shot::Melee,
+        effect: Effect::None,
+        ammo: Ammo::Rounds,
+        color: [0.55, 0.55, 0.58],
+        glow: [1.0, 1.0, 1.0],
+        nums: &[
+            (F::Slot, 1.0),
+            (F::Damage, 85.0),
+            (F::Rate, 1.1),
+            (F::Magazine, 0.0),
+            (F::Reload, 0.0),
+            (F::Spread, 0.0),
+            (F::Range, 2.6),
+            (F::Knockback, 6.0),
+            (F::Thickness, 1.5),
+            (F::Pitch, 0.9),
+            (F::Volume, 0.35),
+            (F::Flash, 0.0),
+        ],
+    },
+    Preset {
+        name: "war hammer",
+        words: &["war hammer", "warhammer", "sledgehammer", "sledge hammer"],
+        shot: Shot::Melee,
+        effect: Effect::None,
+        ammo: Ammo::Rounds,
+        color: [0.3, 0.3, 0.32],
+        glow: [1.0, 1.0, 1.0],
+        nums: &[
+            (F::Slot, 1.0),
+            (F::Damage, 70.0),
+            (F::Rate, 0.8),
+            (F::Magazine, 0.0),
+            (F::Reload, 0.0),
+            (F::Spread, 0.0),
+            (F::Range, 2.5),
+            (F::Knockback, 22.0),
+            (F::Thickness, 2.4),
+            (F::Pitch, 0.6),
+            (F::Volume, 0.4),
+            (F::Flash, 0.0),
+        ],
+    },
+    Preset {
+        name: "hand grenade",
+        words: &["hand grenade", "frag grenade", "frag", "pineapple"],
+        shot: Shot::Grenade,
+        effect: Effect::None,
+        ammo: Ammo::Rounds,
+        color: [0.25, 0.3, 0.18],
+        glow: [1.0, 0.6, 0.2],
+        nums: &[
+            (F::Slot, 8.0),
+            (F::Damage, 30.0),
+            (F::Rate, 1.0),
+            (F::Magazine, 1.0),
+            (F::Reload, 0.8),
+            (F::Reserve, 10.0),
+            (F::Spread, 0.4),
+            (F::Range, 60.0),
+            (F::Recoil, 0.5),
+            (F::Speed, 16.0),
+            (F::Gravity, 1.0),
+            (F::Bounces, 4.0),
+            (F::Fuse, 3.0),
+            (F::Blast, 4.5),
+            (F::BlastDamage, 160.0),
+            (F::Length, 0.5),
+            (F::Thickness, 1.6),
+            (F::Pitch, 0.6),
+            (F::Volume, 1.2),
+            (F::Flash, 0.0),
+        ],
+    },
 ];
 
 /// A preset's name.
@@ -1285,6 +1531,317 @@ fn rgb(c: [f32; 3]) -> Color {
     // Whole bytes, so a colour reads back the same from the document ("#1f1f21").
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Color::srgb_u8(byte(c[0]), byte(c[1]), byte(c[2]))
+}
+
+/// How rare a weapon found in the world is: how often it comes, how much stronger than its preset and how
+/// many traits it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Rarity {
+    Common,
+    Rare,
+    Epic,
+    Legendary,
+}
+
+impl Rarity {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Rarity::Common => "common",
+            Rarity::Rare => "rare",
+            Rarity::Epic => "epic",
+            Rarity::Legendary => "legendary",
+        }
+    }
+
+    /// The colour of its beacon and radar dot: white, blue, violet, gold.
+    pub(crate) fn color(self) -> Color {
+        match self {
+            Rarity::Common => Color::srgb(0.9, 0.9, 0.9),
+            Rarity::Rare => Color::srgb(0.3, 0.6, 1.0),
+            Rarity::Epic => Color::srgb(0.75, 0.35, 1.0),
+            Rarity::Legendary => Color::srgb(1.0, 0.75, 0.15),
+        }
+    }
+
+    /// By a roll 0..1: common 55 %, rare 30 %, epic 12 %, legendary 3 %.
+    fn roll(u: f32) -> Rarity {
+        match u {
+            u if u < 0.55 => Rarity::Common,
+            u if u < 0.85 => Rarity::Rare,
+            u if u < 0.97 => Rarity::Epic,
+            _ => Rarity::Legendary,
+        }
+    }
+
+    /// The damage factor's range.
+    fn power(self) -> (f32, f32) {
+        match self {
+            Rarity::Common => (0.8, 1.05),
+            Rarity::Rare => (1.0, 1.3),
+            Rarity::Epic => (1.25, 1.6),
+            Rarity::Legendary => (1.6, 2.1),
+        }
+    }
+
+    /// The words its names start with (none a command word: a found weapon is called by its name).
+    fn words(self) -> &'static [&'static str] {
+        match self {
+            Rarity::Common => &["rusty", "old", "worn", "dented"],
+            Rarity::Rare => &["fine", "tuned", "sturdy", "keen"],
+            Rarity::Epic => &["fierce", "deadly", "brutal", "wicked"],
+            Rarity::Legendary => &["mythic", "ancient", "titan", "phantom"],
+        }
+    }
+}
+
+/// Something a found weapon does better than its preset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trait {
+    Automatic,
+    Burst,
+    Explosive,
+    Homing,
+    Pierce,
+    Drum,
+    Fast,
+    Reach,
+    Heavy,
+    Endless,
+}
+
+impl Trait {
+    const ALL: [Trait; 10] = [
+        Trait::Automatic,
+        Trait::Burst,
+        Trait::Explosive,
+        Trait::Homing,
+        Trait::Pierce,
+        Trait::Drum,
+        Trait::Fast,
+        Trait::Reach,
+        Trait::Heavy,
+        Trait::Endless,
+    ];
+
+    /// Whether it fits a weapon (an endless reserve only from epic up).
+    fn fits(self, w: &WeaponDef, rarity: Rarity) -> bool {
+        let s = w.shot;
+        match self {
+            Trait::Automatic => {
+                matches!(s, Shot::Bullet | Shot::Pellets | Shot::Rocket) && !w.on(F::Automatic)
+            }
+            Trait::Burst => s == Shot::Bullet && !w.on(F::Automatic) && w.count(F::Burst) < 2,
+            Trait::Explosive => s.hitscan() && w.get(F::Blast) == 0.0,
+            Trait::Homing => matches!(s, Shot::Rocket | Shot::Grenade) && w.get(F::Homing) == 0.0,
+            Trait::Pierce => matches!(s, Shot::Bullet | Shot::Beam),
+            Trait::Drum => w.count(F::Magazine) > 1,
+            Trait::Fast => true,
+            Trait::Reach => s != Shot::Melee && s != Shot::Grenade,
+            Trait::Heavy => true,
+            Trait::Endless => {
+                rarity >= Rarity::Epic
+                    && w.ammo == Ammo::Rounds
+                    && w.reserve().is_some()
+                    && s != Shot::Melee
+            }
+        }
+    }
+
+    /// Gives it to the weapon; what it does, as the find is told.
+    fn give(self, w: &mut WeaponDef) -> &'static str {
+        match self {
+            Trait::Automatic => {
+                w.set(F::Automatic, 1.0);
+                w.set(F::Rate, w.get(F::Rate) * 1.3);
+                "automatic"
+            }
+            Trait::Burst => {
+                w.set(F::Burst, 3.0);
+                "fires bursts of three"
+            }
+            Trait::Explosive => {
+                let pellets = w.shot == Shot::Pellets;
+                w.set(F::Blast, if pellets { 0.8 } else { 1.5 });
+                w.set(F::BlastDamage, if pellets { 25.0 } else { 50.0 });
+                "explosive"
+            }
+            Trait::Homing => {
+                w.set(F::Homing, 0.6);
+                "homing"
+            }
+            Trait::Pierce => {
+                w.set(F::Pierce, w.get(F::Pierce) + 3.0);
+                "shoots through bodies"
+            }
+            Trait::Drum => {
+                w.set(F::Magazine, w.get(F::Magazine) * 2.0);
+                "a big magazine"
+            }
+            Trait::Fast => {
+                w.set(F::Rate, w.get(F::Rate) * 1.5);
+                if w.shot == Shot::Melee {
+                    "swings fast"
+                } else {
+                    "fires fast"
+                }
+            }
+            Trait::Reach => {
+                w.set(F::Range, w.get(F::Range) * 1.6);
+                if w.shot == Shot::Bullet && w.get(F::Range) > 150.0 && w.get(F::Scope) == 0.0 {
+                    w.set(F::Scope, 3.0);
+                }
+                "long range"
+            }
+            Trait::Heavy => {
+                w.set(F::Knockback, w.get(F::Knockback) + 6.0);
+                "throws what it hits"
+            }
+            Trait::Endless => {
+                w.set(F::Reserve, -1.0);
+                "endless ammo"
+            }
+        }
+    }
+}
+
+/// The finishes a found weapon's body may have (a legendary one is gold).
+const FINISHES: [[f32; 3]; 8] = [
+    [0.12, 0.12, 0.13],
+    [0.05, 0.05, 0.05],
+    [0.2, 0.24, 0.14],
+    [0.55, 0.45, 0.3],
+    [0.75, 0.77, 0.8],
+    [0.85, 0.85, 0.85],
+    [0.5, 0.08, 0.06],
+    [0.1, 0.18, 0.45],
+];
+const GOLD: [f32; 3] = [0.85, 0.65, 0.15];
+
+/// A weapon found in the world, as the generator made it.
+#[derive(Clone, Debug)]
+pub(crate) struct Found {
+    pub(crate) weapon: WeaponDef,
+    pub(crate) rarity: Rarity,
+    /// What its traits do, in words ("explosive", "fires fast").
+    pub(crate) traits: Vec<&'static str>,
+}
+
+impl Found {
+    /// What the watch says when it is taken: "You found a rare keen shotgun: explosive. Key 3."
+    pub(crate) fn told(&self, name: &str, dropped: Option<&str>) -> String {
+        let mut out = format!("You found {} {name}", a_name(self.rarity.name()));
+        if !self.traits.is_empty() {
+            out += &format!(": {}", self.traits.join(", "));
+        }
+        out += &format!(". Key {}.", self.weapon.count(F::Slot));
+        if let Some(d) = dropped {
+            out += &format!(" You dropped the {d}.");
+        }
+        out
+    }
+}
+
+/// The weapon generator: a random preset (never the designed pistol or artifact gun), a rarity, every number
+/// rolled around its design (damage by the rarity's power, the others a little either way, so no two look,
+/// sound or shoot quite alike), traits by the rarity (a common one none or one, rare 1, epic 2, legendary 3),
+/// a finish and glow of its own, and a name of the rarity's words and the preset's ("rusty shotgun"); a name
+/// in `taken` is avoided by another word, then by a number.
+pub(crate) fn random_weapon(rng: &mut crate::level::Rng, taken: &[&str]) -> Found {
+    let base = 2 + rng.below(PRESETS.len() as u32 - 2) as usize;
+    let rarity = Rarity::roll(rng.unit());
+    let mut w = WeaponDef::preset(base);
+    let (lo, hi) = rarity.power();
+    let power = rng.range(lo, hi);
+    let mut jitter = |w: &mut WeaponDef, f: WField, a: f32, b: f32| {
+        let v = w.get(f);
+        if v > 0.0 {
+            w.set(f, v * rng.range(a, b));
+        }
+    };
+    jitter(&mut w, F::Damage, power, power);
+    jitter(&mut w, F::BlastDamage, power, power);
+    jitter(&mut w, F::Rate, 0.85, 1.2);
+    jitter(&mut w, F::Reload, 0.8, 1.2);
+    jitter(&mut w, F::Spread, 0.7, 1.3);
+    jitter(&mut w, F::Range, 0.8, 1.3);
+    if !matches!(w.shot, Shot::Melee | Shot::Beam) {
+        jitter(&mut w, F::Recoil, 0.8, 1.2);
+    }
+    if matches!(w.shot, Shot::Rocket | Shot::Grenade) {
+        jitter(&mut w, F::Speed, 0.85, 1.3);
+    }
+    jitter(&mut w, F::Length, 0.85, 1.2);
+    jitter(&mut w, F::Thickness, 0.85, 1.2);
+    jitter(&mut w, F::Pitch, 0.85, 1.2);
+    if w.count(F::Magazine) > 1 {
+        jitter(&mut w, F::Magazine, 0.75, 1.4);
+    }
+    if w.reserve().is_some() {
+        jitter(&mut w, F::Reserve, 0.7, 1.5);
+    }
+    if w.get(F::Blast) > 0.0 {
+        jitter(&mut w, F::Blast, 0.9, 1.0 + 0.15 * rarity as u8 as f32);
+    }
+    let n = match rarity {
+        Rarity::Common => usize::from(rng.chance(0.3)),
+        Rarity::Rare => 1,
+        Rarity::Epic => 2,
+        Rarity::Legendary => 3,
+    };
+    let mut traits = Vec::new();
+    for _ in 0..n {
+        let fit: Vec<Trait> = Trait::ALL
+            .into_iter()
+            .filter(|t| t.fits(&w, rarity))
+            .collect();
+        if fit.is_empty() {
+            break;
+        }
+        let t = fit[rng.below(fit.len() as u32) as usize];
+        traits.push(t.give(&mut w));
+    }
+    if w.shot != Shot::Melee && rng.chance(0.15) {
+        w.set(F::Barrels, w.get(F::Barrels) + 1.0);
+    }
+    let finish = if rarity == Rarity::Legendary {
+        GOLD
+    } else if rng.chance(0.4) {
+        PRESETS[base].color
+    } else {
+        FINISHES[rng.below(FINISHES.len() as u32) as usize]
+    };
+    w.color = rgb(finish);
+    if w.shot != Shot::Melee {
+        w.glow = Color::hsl(rng.range(0.0, 360.0), 0.9, 0.6);
+        let c = w.glow.to_srgba();
+        w.glow = rgb([c.red, c.green, c.blue]);
+    }
+    let words = rarity.words();
+    let first = rng.below(words.len() as u32) as usize;
+    let names: Vec<String> = (0..words.len())
+        .map(|i| {
+            format!(
+                "{} {}",
+                words[(first + i) % words.len()],
+                PRESETS[base].name
+            )
+        })
+        .collect();
+    w.name = names
+        .iter()
+        .find(|n| !taken.contains(&n.as_str()))
+        .cloned()
+        .unwrap_or_else(|| {
+            (2..)
+                .map(|k| format!("{} {k}", names[0]))
+                .find(|n| !taken.contains(&n.as_str()))
+                .unwrap_or_default()
+        });
+    Found {
+        weapon: w,
+        rarity,
+        traits,
+    }
 }
 
 /// One weapon: its name, the preset it is made from, what it shoots, its effect, ammo, colours, and the
@@ -1494,6 +2051,29 @@ impl Arsenal {
         };
         self.equipped = (default.equipped_name() != name).then(|| name.to_string());
         true
+    }
+
+    /// A weapon found in the world: carried under a name no carried weapon has ("rusty shotgun 2" when one is
+    /// so called) and taken in hand. With `MOST_WEAPONS` carried it takes the place of the one in hand, which is
+    /// given back to be dropped where the found one lay.
+    pub(crate) fn take_found(&mut self, mut found: WeaponDef) -> Option<WeaponDef> {
+        let stem = found.name.clone();
+        let mut n = 1;
+        while self.find(&found.name).is_some() {
+            n += 1;
+            found.name = format!("{stem} {n}");
+        }
+        let name = found.name.clone();
+        let dropped = if self.weapons.len() >= MOST_WEAPONS {
+            let now = self.equipped_name().to_string();
+            let i = self.weapons.iter().position(|w| w.name == now)?;
+            Some(std::mem::replace(&mut self.weapons[i], found))
+        } else {
+            self.weapons.push(found);
+            None
+        };
+        self.equip(&name);
+        dropped
     }
 
     /// The weapon a slot key draws: the first weapon on that slot, or the next after the one in hand when it
@@ -2730,6 +3310,88 @@ mod tests {
     use crate::game::{self, Parts};
     use crate::level::TreeLook;
     use crate::tuning::Tuning;
+
+    /// The generator never makes the designed pistol or artifact gun, makes every rarity and many presets,
+    /// a rarer weapon hits harder than its preset, the traits are as many as the rarity gives, the name is
+    /// a rarity word and the preset's, and a name in use is avoided.
+    #[test]
+    fn random_weapons_vary() {
+        let mut rng = crate::level::Rng(5);
+        let mut rarities = std::collections::HashSet::new();
+        let mut bases = std::collections::HashSet::new();
+        for _ in 0..600 {
+            let f = random_weapon(&mut rng, &[]);
+            let w = &f.weapon;
+            assert!(w.base >= 2, "{}", w.name);
+            rarities.insert(f.rarity);
+            bases.insert(w.base);
+            let most = match f.rarity {
+                Rarity::Common => 1,
+                Rarity::Rare => 1,
+                Rarity::Epic => 2,
+                Rarity::Legendary => 3,
+            };
+            assert!(f.traits.len() <= most, "{:?} {:?}", f.rarity, f.traits);
+            assert!(
+                f.rarity
+                    .words()
+                    .iter()
+                    .any(|r| w.name == format!("{r} {}", preset_name(w.base))),
+                "{}",
+                w.name
+            );
+            let design = design(w.base, F::Damage);
+            if f.rarity == Rarity::Legendary && design > 0.0 {
+                assert!(w.get(F::Damage) >= design * 1.59, "{}", w.name);
+            }
+            for fld in WField::ALL {
+                let d = fld.def();
+                assert!((d.lo..=d.hi).contains(&w.get(fld)), "{} {}", w.name, d.id);
+            }
+        }
+        assert_eq!(rarities.len(), 4);
+        assert!(bases.len() >= 20, "{}", bases.len());
+        let mut again = crate::level::Rng(5);
+        let first = random_weapon(&mut again, &[]).weapon.name;
+        let mut again = crate::level::Rng(5);
+        let other = random_weapon(&mut again, &[first.as_str()]).weapon.name;
+        assert!(other != first && other.ends_with(&first[first.find(' ').unwrap()..]));
+    }
+
+    /// A found weapon is carried and in hand; one of a carried name gets a number; with the arsenal full it
+    /// takes the place of the one in hand, which comes back to be dropped. The watch's words name it.
+    #[test]
+    fn found_weapons_are_taken() {
+        let mut a = Arsenal::default();
+        let found = |name: &str| {
+            let mut w = WeaponDef::preset(2);
+            w.name = name.into();
+            w
+        };
+        assert!(a.take_found(found("keen shotgun")).is_none());
+        assert_eq!(a.weapons().len(), 3);
+        assert_eq!(a.equipped_name(), "keen shotgun");
+        assert!(a.take_found(found("keen shotgun")).is_none());
+        assert_eq!(a.equipped_name(), "keen shotgun 2");
+        for i in 0..MOST_WEAPONS {
+            a.take_found(found(&format!("old shotgun {i}")));
+        }
+        assert_eq!(a.weapons().len(), MOST_WEAPONS);
+        let now = a.equipped_name().to_string();
+        let back = a.take_found(found("mythic shotgun")).unwrap();
+        assert_eq!(back.name, now);
+        assert_eq!(a.weapons().len(), MOST_WEAPONS);
+        assert_eq!(a.equipped_name(), "mythic shotgun");
+        let f = Found {
+            weapon: found("keen shotgun"),
+            rarity: Rarity::Rare,
+            traits: vec!["explosive", "fires fast"],
+        };
+        assert_eq!(
+            f.told("keen shotgun 2", Some("pistol")),
+            "You found a rare keen shotgun 2: explosive, fires fast. Key 3. You dropped the pistol."
+        );
+    }
 
     /// Every preset is named by its name and its words, and the presets are distinct, with every designed
     /// number inside its range.
