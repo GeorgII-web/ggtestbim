@@ -236,7 +236,7 @@ pub(crate) fn loop_volume(rain: bool, w: &crate::weather::Weather, covered: bool
         Kind::Rain => rain,
         Kind::Snow => !rain,
         Kind::Storm => true,
-        Kind::Clear => false,
+        Kind::Clear | Kind::Fog => false,
     };
     if !fits {
         return 0.0;

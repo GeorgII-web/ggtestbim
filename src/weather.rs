@@ -1,5 +1,6 @@
 //! The weather (`Weather` in `Tuning::weather`, the `weather` section of the game document): clear as
-//! designed, rain, snow or a storm, each with a strength 0-3. Falling particles live only near the camera: a
+//! designed, rain, snow, a storm or fog, each with a strength 0-3. Fog lets nothing fall: the view closes in
+//! (`Weather::sight`, the distance fog drawn by `fog`; rain, snow and a storm close it a little too). Falling particles live only near the camera: a
 //! pool (`Pool`) of at most `CAP` thin unlit boxes, grown once as the weather asks for them and reused, never
 //! spawned and despawned per particle. A particle is placed only where the sky above it is open (one
 //! `Level::raycast` up) and its fall ends at the first surface on its straight path (one raycast along it, at
@@ -9,7 +10,8 @@
 //! by its distance. `Shelter` says whether a roof is over the camera (the rain and wind loops of `sound`
 //! play quieter under it).
 //! The weather changes by itself (`change_weather`, `Knob::Weathers`, on as designed, never in a scripted
-//! run): after a spell of `SPELL` s a random weather (`next_weather`: clear most often, rain, a storm, snow),
+//! run): after a spell of `SPELL` s a random weather (`next_weather`: clear most often, rain, a storm, snow,
+//! fog),
 //! the old one fading out over `TURN` s and the new one in; a weather the player sets (or a loaded game's)
 //! holds for a whole spell.
 
@@ -34,7 +36,7 @@ impl Plugin for WeatherPlugin {
             .add_systems(Startup, setup_weather)
             .add_systems(
                 Update,
-                (change_weather, fall, storm).chain().after(PlayerSet),
+                (change_weather, fall, storm, fog).chain().after(PlayerSet),
             );
     }
 }
@@ -64,11 +66,12 @@ pub(crate) enum Kind {
     Rain,
     Snow,
     Storm,
+    Fog,
 }
 
 impl Kind {
     #[cfg(test)]
-    pub(crate) const ALL: [Kind; 4] = [Kind::Clear, Kind::Rain, Kind::Snow, Kind::Storm];
+    pub(crate) const ALL: [Kind; 5] = [Kind::Clear, Kind::Rain, Kind::Snow, Kind::Storm, Kind::Fog];
 
     /// Its name in the document.
     pub(crate) fn name(self) -> &'static str {
@@ -77,6 +80,7 @@ impl Kind {
             Kind::Rain => "rain",
             Kind::Snow => "snow",
             Kind::Storm => "storm",
+            Kind::Fog => "fog",
         }
     }
 
@@ -90,6 +94,7 @@ impl Kind {
             "rain" | "rainy" | "raining" | "drizzle" | "shower" | "showers" => Kind::Rain,
             "snow" | "snowy" | "snowing" | "snowfall" | "blizzard" => Kind::Snow,
             "storm" | "stormy" | "thunderstorm" | "thunder" | "lightning" => Kind::Storm,
+            "fog" | "foggy" | "mist" | "misty" | "haze" | "hazy" => Kind::Fog,
             _ => return None,
         })
     }
@@ -120,9 +125,9 @@ impl Weather {
         self.kind != Kind::Clear && self.strength > 0.0
     }
 
-    /// How many particles it wants alive: `CAP` at strength 3.
+    /// How many particles it wants alive: `CAP` at strength 3 (none in fog).
     pub(crate) fn particles(&self) -> usize {
-        if !self.active() {
+        if !self.active() || self.kind == Kind::Fog {
             return 0;
         }
         ((CAP as f32 * self.strength / STRENGTH.1).round() as usize).min(CAP)
@@ -135,8 +140,21 @@ impl Weather {
             Kind::Rain => 0.18,
             Kind::Snow => 0.1,
             Kind::Storm => 0.26,
+            Kind::Fog => 0.12,
         };
         (per * self.strength).min(0.85)
+    }
+
+    /// The share of the clear view distance left (1 clear; fog at strength 1 about 0.4, at 3 about 0.18).
+    pub(crate) fn sight(&self) -> f32 {
+        let per = match self.kind {
+            Kind::Clear => 0.0,
+            Kind::Rain => 0.15,
+            Kind::Snow => 0.3,
+            Kind::Storm => 0.2,
+            Kind::Fog => 1.5,
+        };
+        1.0 / (1.0 + per * self.strength.max(0.0))
     }
 
     /// In words, for the watch ("it is raining hard").
@@ -176,6 +194,13 @@ impl Weather {
                 "it is snowing{}",
                 adverb([" lightly", "", " heavily", " very heavily"])
             ),
+            Kind::Fog => adverb([
+                "it is misty",
+                "it is foggy",
+                "a thick fog lies",
+                "a dense fog lies",
+            ])
+            .into(),
             _ => adverb([
                 "a light storm is blowing",
                 "a storm is raging",
@@ -203,14 +228,16 @@ pub(crate) fn wind(t: &Tuning) -> Vec3 {
 pub(crate) fn next_weather(now: Kind, rng: &mut Rng) -> Weather {
     loop {
         let roll = rng.unit();
-        let kind = if roll < 0.45 {
+        let kind = if roll < 0.42 {
             Kind::Clear
-        } else if roll < 0.72 {
+        } else if roll < 0.64 {
             Kind::Rain
-        } else if roll < 0.88 {
+        } else if roll < 0.78 {
             Kind::Storm
-        } else {
+        } else if roll < 0.88 {
             Kind::Snow
+        } else {
+            Kind::Fog
         };
         if kind == now && kind != Kind::Clear {
             continue;
@@ -386,6 +413,24 @@ fn setup_weather(
             ..default()
         }),
     });
+}
+
+/// The distance fog as designed (m) and as the fog setting and the weather make it: the weather closes it in.
+const FOG: (f32, f32) = (45.0, 115.0);
+
+/// The distance fog: the designed one times the fog setting (`Knob::Fog`) and the weather's `sight`.
+fn fog(tuning: Res<Tuning>, mut fog: Query<&mut DistanceFog, With<Player>>) {
+    let k = tuning.get(Knob::Fog) * tuning.weather.sight();
+    let want = FogFalloff::Linear {
+        start: FOG.0 * k,
+        end: FOG.1 * k,
+    };
+    for mut f in &mut fog {
+        if !matches!(f.falloff, FogFalloff::Linear { start, end } if (start - FOG.0 * k).abs() < 0.01 && (end - FOG.1 * k).abs() < 0.01)
+        {
+            f.falloff = want.clone();
+        }
+    }
 }
 
 /// How a kind's particles fall: speed down (m/s) and how much of the wind they take.
@@ -706,7 +751,7 @@ mod tests {
                 strength: 3.0,
             };
             assert!(w.particles() <= CAP);
-            assert_eq!(w.particles() == 0, kind == Kind::Clear);
+            assert_eq!(w.particles() == 0, matches!(kind, Kind::Clear | Kind::Fog));
         }
         assert_eq!(
             Weather {
@@ -796,14 +841,14 @@ mod tests {
         let mut rng = Rng(3);
         let mut kinds = std::collections::HashSet::new();
         for _ in 0..400 {
-            let now = Kind::ALL[rng.below(4) as usize];
+            let now = Kind::ALL[rng.below(5) as usize];
             let w = next_weather(now, &mut rng);
             assert!(w.kind == Kind::Clear || w.kind != now, "{now:?} again");
             assert!((STRENGTH.0..=STRENGTH.1).contains(&w.strength), "{w:?}");
             assert!(w.kind != Kind::Storm || w.strength >= 1.0, "{w:?}");
             kinds.insert(w.kind.name());
         }
-        assert_eq!(kinds.len(), 4, "every kind comes");
+        assert_eq!(kinds.len(), 5, "every kind comes");
         let rain = Weather {
             kind: Kind::Rain,
             strength: 2.0,

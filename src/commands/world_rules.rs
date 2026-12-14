@@ -1419,11 +1419,11 @@ fn cars_part(p: &mut Words) -> Option<Vec<Command>> {
 }
 
 /// The weather: "make it rain", "rain", "heavy rain", "stop the rain", "let it snow", "a snow storm", "a
-/// thunderstorm", "a storm", "light snow", "clear weather" / "nice weather" / "sunny" (sunny halves the
+/// thunderstorm", "a storm", "light snow", "make it foggy", "misty weather" ("fog" alone is the fog's colour and distance), "clear weather" / "nice weather" / "sunny" (sunny halves the
 /// clouds too); the wind: "more wind", "no wind", "strong wind". A snow city is the city's look ("snow
 /// city", "a ruined city in the snow").
 fn weather_part(p: &mut Words) -> Option<Vec<Command>> {
-    const KINDS: [(&[&str], &str, &str); 4] = [
+    const KINDS: [(&[&str], &str, &str); 5] = [
         (
             &[
                 "rain", "raining", "rainy", "drizzle", "showers", "shower", "rains",
@@ -1449,6 +1449,7 @@ fn weather_part(p: &mut Words) -> Option<Vec<Command>> {
             "stormy",
         ),
         (&["sunny", "sunshine", "clear"], "clear", ""),
+        (&["foggy", "mist", "misty", "hazy"], "fog", "foggy"),
     ];
     let t = p.t;
     let mut patch = Patch::default();
@@ -2261,6 +2262,8 @@ mod tests {
             ("a thunderstorm", "/weather/kind", json!("storm")),
             ("a storm", "/weather/kind", json!("storm")),
             ("light snow", "/weather/strength", json!(0.5)),
+            ("make it foggy", "/weather/kind", json!("fog")),
+            ("misty weather", "/weather/kind", json!("fog")),
             ("sunny", "/settings/clouds", json!(22)),
             ("giant strangers", "/settings/stranger_size", json!(2)),
             ("tiny strangers", "/settings/stranger_size", json!(0.5)),

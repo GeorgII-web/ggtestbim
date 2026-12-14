@@ -24,7 +24,6 @@ use bevy::prelude::*;
 use crate::creatures::{self, Kind, MAX_KINDS, Species};
 use crate::form::CityForm;
 use crate::look::CityLook;
-use crate::player::Player;
 use crate::targets::Sides;
 
 pub struct TuningPlugin;
@@ -1157,22 +1156,12 @@ pub(crate) fn value_text(k: Knob, v: f32) -> String {
     }
 }
 
-/// Fog distance (45-115 m as designed) and flashlight range (`flashlight::BEAM`, 45 m) follow their factors.
-fn apply(
-    tuning: Res<Tuning>,
-    mut fog: Query<&mut DistanceFog, With<Player>>,
-    mut lamps: Query<&mut SpotLight>,
-) {
+/// The flashlight range (`flashlight::BEAM`, 45 m) follows its factor (the fog distance: `weather::fog`).
+fn apply(tuning: Res<Tuning>, mut lamps: Query<&mut SpotLight>) {
     if !tuning.is_changed() {
         return;
     }
-    let (f, l) = (tuning.get(Knob::Fog), tuning.get(Knob::Flashlight));
-    for mut fog in &mut fog {
-        fog.falloff = FogFalloff::Linear {
-            start: 45.0 * f,
-            end: 115.0 * f,
-        };
-    }
+    let l = tuning.get(Knob::Flashlight);
     for mut lamp in &mut lamps {
         lamp.range = crate::flashlight::BEAM * l;
     }
