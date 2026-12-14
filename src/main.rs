@@ -4,6 +4,7 @@
 mod ai;
 mod arsenal;
 mod artifacts;
+mod bands;
 mod calls;
 mod cars;
 mod carve;
@@ -124,6 +125,7 @@ fn main() -> AppExit {
             wilds::WildsPlugin,
             escort::EscortPlugin,
             deeds::DeedsPlugin,
+            bands::BandsPlugin,
         ))
         // Shadows only near the player (2 cascades to 50 m, 1024 map): cheap enough for an integrated GPU.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })

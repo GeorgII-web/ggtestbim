@@ -26,8 +26,11 @@ pub(crate) const CARDS: [Card; 23] = [
 radar), blue with a cyan band are friends (cyan on the radar; your bullets pass them), grey with a yellow \
 band neutral (shoot one and those near it turn on you). Friends and enemies shoot their foes, collect artifacts (kill one and walk to its body to take them) and many hide in \
 buildings at night. Enemies that see you tell their squad; a squad spreads round you from cover and closes \
-the ring, and when you are indoors one comes in while the rest hold outside. Running, jumping and crouching \
-make you harder to hit; they reload after 15 shots.",
+the ring, and when you are indoors one comes in while the rest hold outside. Neutral and enemy players \
+near each other team up in bands of up to five that walk in a column behind a leader; creature packs of \
+their side join a band and keep near its leader. A band shares what it knows of you, and neutrals stand by \
+each other. Friendly creature packs near you join your team and hunt the enemies around you. Running, \
+jumping and crouching make you harder to hit; they reload after 15 shots.",
     },
     Card {
         topic: "how dogs find you",

@@ -71,6 +71,7 @@ impl Plugin for RivalsPlugin {
                     take_strikes,
                     answer_deeds.after(crate::deeds::note_deeds),
                     plan_squad,
+                    share_in_bands.after(crate::bands::plan_bands),
                     think,
                     effects,
                     die,
@@ -521,6 +522,11 @@ pub(crate) struct RivalIntel {
 }
 
 impl Rival {
+    /// The newest place and time it saw the player.
+    pub(crate) fn knows(&self) -> Option<(Vec3, f32)> {
+        self.knows
+    }
+
     /// Whether the player's shots made it an enemy (`deeds`: killing it is no save).
     pub(crate) fn provoked(&self) -> bool {
         self.provoked
@@ -825,6 +831,42 @@ fn take_strikes(
                 }
             }
             Strike::Resize(_) => {}
+        }
+    }
+}
+
+/// Band members share (`bands`): an enemy band the newest place it saw the player, a neutral band a grudge
+/// against an outsider (they stand by each other).
+fn share_in_bands(bands: Res<crate::bands::Bands>, mut rivals: Query<&mut Rival, Without<Killed>>) {
+    for band in &bands.bands {
+        match band.side {
+            Side::Enemy => {
+                let Some(k) = band.knows else { continue };
+                for &m in &band.members {
+                    if let Ok(mut r) = rivals.get_mut(m)
+                        && r.knows.is_none_or(|o| k.1 > o.1)
+                    {
+                        r.knows = Some(k);
+                    }
+                }
+            }
+            Side::Neutral => {
+                let grudge = band
+                    .members
+                    .iter()
+                    .filter_map(|m| rivals.get(*m).ok().and_then(|r| r.grudge))
+                    .find(|(t, _)| !matches!(t, Tgt::Ent(e) if band.members.contains(e)));
+                let Some(g) = grudge else { continue };
+                for &m in &band.members {
+                    if let Ok(mut r) = rivals.get_mut(m)
+                        && r.grudge.is_none()
+                    {
+                        r.grudge = Some(g);
+                        r.think_in = 0.0;
+                    }
+                }
+            }
+            Side::Friend => {}
         }
     }
 }
@@ -1182,13 +1224,14 @@ fn think(
     mut commands: Commands,
     time: Res<Time>,
     level: Res<Level>,
-    (tuning, day, exposure, spots, squad, escort): (
+    (tuning, day, exposure, spots, squad, escort, bands): (
         Res<Tuning>,
         Res<DayTime>,
         Res<Exposure>,
         Res<RivalSpots>,
         Res<Squad>,
         Res<crate::escort::Escort>,
+        Res<crate::bands::Bands>,
     ),
     (mut sound, mut noises, mut intel, help, mut rally): (
         ResMut<SoundQueue>,
@@ -1573,6 +1616,9 @@ fn think(
             {
                 // Its post round the player, ahead of its moves (`escort`).
                 Goal::Follow(on_ground(&level, post))
+            } else if let Some(&p) = bands.slots.get(&me) {
+                // In a band (`bands`): its place in the column behind the leader.
+                Goal::Follow(on_ground(&level, p))
             } else if let Some((e, p)) = arts
                 .iter()
                 .filter(|(e, p)| p.distance(pos) < 120.0 && !taken_artifacts.contains(e))

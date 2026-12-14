@@ -1486,6 +1486,11 @@ impl Dog {
         &self.kind
     }
 
+    /// Its pack (none for a pet).
+    pub(crate) fn pack(&self) -> Option<u32> {
+        (!self.pet).then_some(self.pack)
+    }
+
     /// Whether the player's hits made it an enemy (`deeds`: killing it is no save).
     pub(crate) fn provoked(&self) -> bool {
         self.provoked
@@ -2088,6 +2093,14 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
         e.insert(Pet);
     }
 }
+
+/// A friendly pack this near the player teams up with it (m): it hunts the enemies the escort knows within
+/// `TEAM_HUNT` m of it and wanders no farther than `TEAM_NEAR` m (and its spacing) from the player; a pack in
+/// a band (`bands`) wanders within `BAND_NEAR` m of its leader.
+const TEAM_UP: f32 = 45.0;
+const TEAM_HUNT: f32 = 30.0;
+const TEAM_NEAR: f32 = 14.0;
+const BAND_NEAR: f32 = 8.0;
 
 /// Seconds a pack that gave up runs from the player.
 const GIVE_UP_FLEE: f32 = 8.0;
@@ -2896,13 +2909,14 @@ fn run_dogs(
     ),
     mut pack_text: Single<&mut Text, With<PackText>>,
     mut commands: Commands,
-    (others, mut hits, help, mut rally, mut answered, escort): (
+    (others, mut hits, help, mut rally, mut answered, escort, bands): (
         Query<(Entity, &Transform, &Sided), (Without<Dog>, Without<Killed>, Without<Player>)>,
         ResMut<Hits>,
         Res<StrangerHelp>,
         ResMut<Rally>,
         Local<u32>,
         Res<crate::escort::Escort>,
+        Res<crate::bands::Bands>,
     ),
 ) {
     let dt = time.delta_secs();
@@ -3075,6 +3089,15 @@ fn run_dogs(
         let target = if now - at < LIVE() { feet } else { place };
         for &pack in &enemy_packs {
             pack_alert.entry(pack).or_insert((target, false));
+        }
+    }
+    // A band's enemy pack (`bands`): where its band saw the player.
+    for (&pack, &i) in &bands.of_pack {
+        if let Some((place, at)) = bands.bands[i].knows
+            && bands.bands[i].side == Side::Enemy
+            && now - at < MEMORY()
+        {
+            pack_alert.entry(pack).or_insert((place, false));
         }
     }
     // A provoked pack knows where the player is at once.
@@ -3301,6 +3324,8 @@ fn run_dogs(
             dog.idle_from = tf.translation;
             continue;
         }
+        // A friendly pack (not a pet) near the player is on its team.
+        let team_up = !pet && role == Role::Friend && !player.dead && pos.distance(feet) < TEAM_UP;
         // A pet's post from the escort's plan (`escort`): at a distance round the player, ahead of its moves;
         // nearer along the same line when the player cannot see it, on the ground.
         let pet_post = pet.then(|| escort.posts.get(&me)).flatten().and_then(|&p| {
@@ -3329,8 +3354,17 @@ fn run_dogs(
                         .map(|(e, p, hunting)| (*e, *p, *hunting))
                 })
         } else {
+            // A friendly pack near the player teams up with it: it takes on the enemies the escort knows.
             dog.foe
                 .and_then(|f| where_is.get(&f).map(|w| (f, w.0, true)))
+                .or_else(|| {
+                    escort
+                        .known
+                        .iter()
+                        .filter(|k| team_up && k.1.distance(pos) < TEAM_HUNT)
+                        .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
+                        .map(|k| (k.0, k.1, true))
+                })
         };
         // Drawn off by a friendly stranger's whistle: an enemy hunting the player runs to its spot.
         let whistled = whistle
@@ -3443,6 +3477,18 @@ fn run_dogs(
                     let flat = Vec3::new(to.x, 0.0, to.z);
                     if flat.length() > COHESION() * form.gap.sqrt().max(form.gap * 0.5) {
                         want = (want + flat.normalize() * 1.5).normalize();
+                    }
+                }
+                // In a band (`bands`): near its leader; a friendly pack on the player's team near the
+                // player, not too close.
+                let lead = bands
+                    .of_pack(dog.pack)
+                    .map(|b| (b.at, BAND_NEAR))
+                    .or_else(|| team_up.then_some((feet, TEAM_NEAR)));
+                if let Some((at, near)) = lead {
+                    let to = (at - pos).with_y(0.0);
+                    if to.length() > near + 4.0 * form.gap {
+                        want = (want + to.normalize() * 2.0).normalize();
                     }
                 }
                 (want, wander_speed)
