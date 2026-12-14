@@ -17,14 +17,22 @@
 //! | `wait <seconds>` | lets the game run |
 //! | `expect <text>` | the watch's message, or its answer to the last `say` / `agent`, contains the text (any case) |
 //! | `expect-doc <json pointer> <json value>` | the full game document (with its `name`) has this value there; numbers may differ by a thousandth; a bare word is a string |
-//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`; `kind:spider` the living creatures of that kind, `kind` the kinds that live, `kinds` the kinds the game has, `bodies` the dead creatures still lying) against a number; op is one of `=` `<` `>` `<=` `>=` |
+//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`; `buildings` in the loaded chunks, `style:ruin` and `roof:spire` those of a style or roof, `trees`, `rebuilds` how often a change of the city's settings or form rebuilt the loaded world; `kind:spider` the living creatures of that kind (dashes for spaces: `kind:robot-ant`), `kind` the kinds that live, `kinds` the kinds the game has, `bodies` the dead creatures still lying; `enemies`, `neutrals`, `friends` every living creature, stranger and other player of that side, pets as friends, and `friends:bear`, `enemies:creatures`, `neutrals:players`, `friends:strangers` those of a kind or group; `near:friends` those of a side and `near:bear` those of a kind within 15 m of the player, pets left out; `helps` how often friendly strangers helped the hunted player; `parts` the parts of the loaded chunks (`boxes` their collision boxes), `falling` the bodies falling now, `rubble` the parts that landed, `carves` how many carves there were, `top:<x>:<z>` the height of the highest standing part over that place in cm; `debris` the debris pieces alive (dust too), `blasts` how many blasts went off, `wrecks` the cars that are wrecks; `meteors` the meteors in the air, `demolitions` the blasts and demolitions the player's wishes still have to start, `standing` the buildings of the loaded chunks that still stand; `health` the player's health; `fps` the frames of the last second; `height` the player's feet above 0 in whole metres; `covered` 1 when a floor or roof is above the player's head; `weapons` the weapons carried, `equipped:<name>` 1 when that weapon is in hand (dashes for spaces: `equipped:friend-ray`), `rounds` the rounds in its magazine, `shots` the shots fired since the start, `projectiles` those in flight; `size:spider` the mean own size of the living spiders in percent (75 to 115 as they come, changed by the shrink and growth rays); `car-speed` the fastest living car in whole m/s; `clouds` the clouds; `particles` the weather's living particles; `weather:rain` 1 while that weather (clear, rain, snow, storm) falls; `fov` the camera's field of view in whole degrees; `size` alone the player's eye height in cm, `health-max` the player's full health, `flying` 1 while flying; `lives` the lives left (0 when endless), `progress` the goal's count, `won` and `lost` the rounds won and lost, `round` the rounds started; `sticks` the light sticks) against a number; op is one of `=` `<` `>` `<=` `>=` |
 //! | `expect-title <text>` | the watch's title line is exactly this |
 //! | `expect-pos <x> <y> <z> [<m>]` | the player's feet are within this many meters of the place (2 without a number) |
 //! | `dump` / `dump full` | the game document (what differs from the design, or everything), the counts and the player into the log |
+//! | `dump buildings` | the standing buildings of the loaded chunks into the log: block corner, the bounds of what stands on it, its top (to place a script's scenes) |
 //! | `tp <x> <y> <z>` | puts the player's feet there |
+//! | `tp-to style:<name>` / `tp-to roof:<name> [top \| view \| above]` | to the nearest loaded building of that style or roof: on its ground floor, 1.3 m from its south-east corner, looking across it (north-west); `top`: 80 m above its middle, to fall onto it; `view`: 9 m above the street crossing at the corner, looking at it; `above`: 30 m above that crossing, looking down at its roof |
+//! | `tp-to stranger` / `tp-to rival` / `tp-to car` | above and off the nearest living stranger, other player or car (farther and higher the bigger it is), looking at it; the log says where it was; none living fails |
 //! | `look <heading> <pitch>` | turns the view: degrees as the compass shows them (0 north, 90 east), pitch up positive |
 //! | `key <KeyCode> [<seconds>]` | presses a key (`KEYS`: `KeyN`, `Digit2`, `Space` ...) for one frame, or holds it that long |
-//! | `click` | a left click: one shot |
+//! | `click` | a left click: one trigger pull of the weapon in hand (a burst fires all its shots) |
+//! | `hold <seconds>` | holds the left button that long (automatic weapons, beams) |
+//! | `press` / `release` | presses the left button and keeps it down until `release` (a `shot` between sees a beam or a weapon firing) |
+//! | `carve <x> <y> <z> <radius>` | cuts a blocky ball out of the world there (`Level::carve_ball`), as a blast will; the volume cut away goes to the log |
+//! | `blast <x> <y> <z> <radius>` | a blast there as the player's bomb (`destruction::Blasts`, power 1; the radius is cut to 30 m): a hole, debris, damage and push |
+//! | `car <x> <y> <z> [x \| z]` | puts a standing car there, along x (as without a word) or z |
 //! | `shot <name>` | saves what the player sees (the 3D view with the UI) as `<name>.png` next to the log |
 //! | `quit` | ends the run (the end of the file does too) |
 //!
@@ -35,7 +43,9 @@
 //! game time, the watch's answer after each `say` / `agent`, PASS or FAIL per check with what was there
 //! instead, and at the end `RESULT: ok` or `RESULT: failed (n)`. The process ends by itself with code 0 or 1;
 //! a script that cannot be read ends it with code 2 and a message on stderr. A run longer than `LIMIT` fails
-//! (`watchdog` ends it even when no frame runs any more).
+//! (`watchdog` ends it even when no frame runs any more). With `--busy` (another copy of the game runs on the
+//! machine and takes its cores and GPU) an `expect-count fps` that falls short is logged as `SKIP (the
+//! machine is busy)` and counted apart, never as a FAIL; the last lines say how many were skipped.
 //!
 //! `scripts/play-script.sh <file>...` builds the exe, runs each script on Windows and brings the log and
 //! the screenshots back to `var/smoke-out/<script>/`.
@@ -57,14 +67,16 @@ use serde_json::Value;
 
 use crate::ai::Ai;
 use crate::artifacts::{Artifact, Found};
-use crate::cars::Car;
+use crate::cars::{Car, Parked};
 use crate::commands::agent_prompt;
+use crate::destruction::{Blast, Blasts, Debris, Havoc};
 use crate::dogs::Dog;
+use crate::form::{Choice, Roof, Style};
 use crate::game::{self, GameState, Games, Parts};
-use crate::level::Level;
+use crate::level::{Level, PropState};
 use crate::player::Player;
 use crate::render_scale::RenderScale;
-use crate::targets::{Blip, Killed, Kind};
+use crate::targets::{Blip, Group, Killed, Kind, Side, Sided};
 use crate::watch::{self, MAX_INPUT, Watch};
 use crate::weapon::Mark;
 
@@ -110,6 +122,8 @@ const NEAR: f32 = 2.0;
 struct Run {
     script: Option<Script>,
     seed: Option<u64>,
+    /// The machine is busy with another game (`--busy`): a frame rate that falls short is skipped.
+    busy: bool,
 }
 
 static RUN: OnceLock<Run> = OnceLock::new();
@@ -153,14 +167,95 @@ enum Step {
     ExpectPos(Vec3, f32),
     /// Everything (true) or what differs from the design.
     Dump(bool),
+    /// The standing buildings of the loaded chunks into the log (to place a script's scenes).
+    Buildings,
     Tp(Vec3),
+    /// To the nearest building of a style or roof ("style:stilts", "roof:spire"), at a spot of its block.
+    TpTo(String, Spot),
     /// Compass heading and pitch in degrees.
     Look(f32, f32),
     /// The key and how long it is held (0: one frame).
     Key(KeyCode, f32),
     Click,
+    /// The left button held this many seconds.
+    Hold(f32),
+    /// The left button pressed and kept down (a `shot` sees the beam), until `Release`.
+    Press,
+    /// The left button let go.
+    Release,
+    /// A blocky ball cut out of the world: center and radius.
+    Carve(Vec3, f32),
+    /// A blast (the player's): center and radius.
+    Blast(Vec3, f32),
+    /// A standing car: where, and along x (else z).
+    Car(Vec3, bool),
     Shot(String),
     Quit,
+}
+
+/// What `tp-to` finds besides buildings: the nearest living one of these.
+const THINGS: [&str; 3] = ["stranger", "rival", "car"];
+
+/// Puts the player above and off the nearest living stranger, other player or car, looking at it (a
+/// screenshot shows it whole whatever its size): its place and how far it was.
+fn view_of(world: &mut World, what: &str) -> Option<(Vec3, f32)> {
+    let feet = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(Player::feet)?;
+    let nearest = |list: Vec<(Vec3, f32)>| {
+        list.into_iter()
+            .min_by(|a, b| a.0.distance(feet).total_cmp(&b.0.distance(feet)))
+    };
+    let (at, tall) = if what == "car" {
+        let size = world
+            .resource::<crate::tuning::Tuning>()
+            .get(crate::tuning::Knob::CarSize);
+        let cars: Vec<(Vec3, f32)> = world
+            .query::<(&Car, &Transform)>()
+            .iter(world)
+            .map(|(_, tf)| (tf.translation, 1.6 * size))
+            .collect();
+        nearest(cars)?
+    } else {
+        let kind = if what == "stranger" {
+            Kind::Stranger
+        } else {
+            Kind::Rival
+        };
+        let living: Vec<(Vec3, f32)> = world
+            .query_filtered::<(&Blip, &Transform, &crate::targets::Shootable), Without<Killed>>()
+            .iter(world)
+            .filter(|(b, _, _)| b.0 == kind)
+            .map(|(_, tf, s)| (tf.translation, s.height))
+            .collect();
+        nearest(living)?
+    };
+    let d = at.distance(feet);
+    let away = Vec3::new(feet.x - at.x, 0.0, feet.z - at.z).normalize_or(Vec3::Z);
+    let eye = at + away * (8.0 + tall * 2.5) + Vec3::Y * (4.0 + tall * 1.2);
+    let to = at + Vec3::Y * tall * 0.5 - eye;
+    let heading = to.x.atan2(-to.z).to_degrees().rem_euclid(360.0);
+    let pitch = to.y.atan2(Vec2::new(to.x, to.z).length()).to_degrees();
+    let mut player = world.query::<&mut Player>().single_mut(world).ok()?;
+    player.place(eye - Vec3::Y * 1.6);
+    player.face(heading, pitch);
+    Some((at, d))
+}
+
+/// Where `tp-to` puts the player at a building's block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot {
+    /// On the ground floor inside the building, 1.3 m from its south-east corner, looking across it to the
+    /// north-west.
+    Corner,
+    /// 80 m above the middle, to fall onto the building's top.
+    Top,
+    /// 9 m above the street crossing at the corner, looking at the building (a screenshot of it whole).
+    View,
+    /// 30 m above the street crossing at the corner, looking down at the building's roof.
+    Above,
 }
 
 /// How an `expect-count` compares.
@@ -200,15 +295,110 @@ impl Op {
 type Counter = fn(&mut World, &str) -> usize;
 
 /// The counts an `expect-count` can ask for. A new one is one line here.
-const COUNTERS: [(&str, Counter); 13] = [
+const COUNTERS: [(&str, Counter); 58] = [
     ("creatures", |w, _| blips(w, Kind::Dog)),
     ("pets", |w, _| blips(w, Kind::Pet)),
     ("strangers", |w, _| blips(w, Kind::Stranger)),
     ("rivals", |w, _| blips(w, Kind::Rival)),
     ("cars", |w, _| all::<With<Car>>(w)),
+    ("car-speed", |w, _| {
+        w.query::<&Car>()
+            .iter(w)
+            .map(|c| c.speed.abs())
+            .fold(0.0f32, f32::max)
+            .round() as usize
+    }),
+    ("clouds", |w, _| all::<With<crate::clouds::Cloud>>(w)),
+    ("particles", |w, _| {
+        w.resource::<crate::weather::Pool>().alive()
+    }),
+    ("weather", |w, of| {
+        let weather = w.resource::<crate::tuning::Tuning>().weather;
+        usize::from(weather.active() && crate::weather::Kind::from_word(of) == Some(weather.kind))
+    }),
+    ("fov", |w, _| {
+        w.query_filtered::<&Projection, With<Player>>()
+            .iter(w)
+            .next()
+            .map_or(0, |p| match p {
+                Projection::Perspective(p) => p.fov.to_degrees().round() as usize,
+                _ => 0,
+            })
+    }),
     ("chunks", |w, _| w.resource::<Level>().chunk_count()),
     ("boxes", |w, _| w.resource::<Level>().box_count()),
+    ("parts", |w, _| w.resource::<Level>().part_count()),
+    ("falling", |w, _| w.resource::<Level>().falling_count()),
+    ("rubble", |w, _| w.resource::<Level>().rubble_count()),
+    ("carves", |w, _| w.resource::<Level>().carves),
+    ("debris", |w, _| w.resource::<Debris>().count()),
+    ("health", |w, _| {
+        w.query::<&Player>()
+            .iter(w)
+            .next()
+            .map_or(0, |p| p.health.max(0.0).ceil() as usize)
+    }),
+    ("health-max", |w, _| player_value(w, |p| p.max_health())),
+    ("flashlight", |w, _| {
+        usize::from(w.resource::<crate::flashlight::Flashlight>().0)
+    }),
+    ("flying", |w, _| {
+        player_value(w, |p| f32::from(u8::from(p.flying())))
+    }),
+    ("lives", |w, _| {
+        let rules = w.resource::<crate::tuning::Tuning>().rules.clone();
+        w.resource::<crate::rules::Round>().lives_left(&rules) as usize
+    }),
+    ("progress", |w, _| {
+        let rules = w.resource::<crate::tuning::Tuning>().rules.clone();
+        w.resource::<crate::rules::Round>().count(&rules) as usize
+    }),
+    ("won", |w, _| {
+        w.resource::<crate::rules::Round>().won as usize
+    }),
+    ("lost", |w, _| {
+        w.resource::<crate::rules::Round>().lost as usize
+    }),
+    ("round", |w, _| {
+        w.resource::<crate::rules::Round>().number as usize
+    }),
+    ("blasts", |w, _| w.resource::<Blasts>().done),
+    ("meteors", |w, _| w.resource::<Havoc>().meteor_count()),
+    ("demolitions", |w, _| w.resource::<Havoc>().job_count()),
+    ("standing", |w, _| w.resource::<Level>().standing().len()),
+    ("wrecks", |w, _| {
+        w.query::<&Car>().iter(w).filter(|c| c.wrecked()).count()
+    }),
+    ("top", |w, at| {
+        let mut n = at.split(':').map(|v| v.trim().parse::<f32>());
+        let (Some(Ok(x)), Some(Ok(z))) = (n.next(), n.next()) else {
+            return 0;
+        };
+        w.resource::<Level>()
+            .top(x, z)
+            .map_or(0, |y| (y.max(0.0) * 100.0).round() as usize)
+    }),
+    ("buildings", |w, _| {
+        w.resource::<Level>().building_count(|_, _| true)
+    }),
+    ("style", |w, of| {
+        let style = Style::from_word(of);
+        w.resource::<Level>()
+            .building_count(|s, _| Some(s) == style)
+    }),
+    ("roof", |w, of| {
+        let roof = Roof::from_word(of);
+        w.resource::<Level>().building_count(|_, r| Some(r) == roof)
+    }),
+    ("rebuilds", |w, _| w.resource::<Level>().epoch as usize),
+    ("trees", |w, _| {
+        w.query::<&PropState>()
+            .iter(w)
+            .filter(|p| p.is_tree())
+            .count()
+    }),
     ("marks", |w, _| all::<With<Mark>>(w)),
+    ("sticks", |w, _| all::<With<crate::lightsticks::Stick>>(w)),
     ("artifacts", |w, _| all::<With<Artifact>>(w)),
     ("carried", |w, _| w.resource::<Found>().0 as usize),
     ("kind", kind_count),
@@ -216,7 +406,144 @@ const COUNTERS: [(&str, Counter); 13] = [
         w.resource::<crate::tuning::Tuning>().kinds().len()
     }),
     ("bodies", |w, _| all::<(With<Dog>, With<Killed>)>(w)),
+    ("enemies", |w, of| sided(w, Side::Enemy, of)),
+    ("neutrals", |w, of| sided(w, Side::Neutral, of)),
+    ("friends", |w, of| sided(w, Side::Friend, of)),
+    ("near", near_count),
+    ("helps", |w, _| {
+        w.resource::<crate::watchers::StrangerHelp>().helped as usize
+    }),
+    ("fps", |w, _| {
+        w.get_resource::<FrameRate>().map_or(0, |f| f.0)
+    }),
+    ("height", |w, _| {
+        w.query::<&Player>()
+            .iter(w)
+            .next()
+            .map_or(0, |p| p.feet().y.max(0.0) as usize)
+    }),
+    ("covered", |w, _| {
+        let Some(feet) = w.query::<&Player>().iter(w).next().map(Player::feet) else {
+            return 0;
+        };
+        let up = w
+            .resource::<Level>()
+            .raycast(feet + Vec3::Y * 1.0, Vec3::Y, 20.0);
+        usize::from(up.is_some())
+    }),
+    ("weapons", |w, _| {
+        w.resource::<crate::tuning::Tuning>()
+            .arsenal
+            .weapons()
+            .len()
+    }),
+    ("projectiles", |w, _| {
+        all::<With<crate::weapon::Projectile>>(w)
+    }),
+    ("rounds", |w, _| {
+        let tuning = w.resource::<crate::tuning::Tuning>();
+        w.resource::<crate::weapon::Gun>()
+            .rounds_of(tuning.arsenal.equipped()) as usize
+    }),
+    ("equipped", |w, name| {
+        let tuning = w.resource::<crate::tuning::Tuning>();
+        usize::from(tuning.arsenal.equipped_name() == name.replace(['-', '_'], " "))
+    }),
+    ("shots", |w, _| w.resource::<crate::weapon::Gun>().shots),
+    ("size", size_count),
 ];
+
+/// The player's eye height in cm ("size"); the mean own size of the living creatures of a kind, in percent: 75 to 115 as they come,
+/// 60 % of that after a shrink ray, 150 % after a growth ray ("size:spider").
+fn size_count(world: &mut World, name: &str) -> usize {
+    // Bare: the player's eye height in cm.
+    if name.is_empty() {
+        return player_value(world, |p| p.eye_height() * 100.0);
+    }
+    let mut dogs = world.query_filtered::<&Dog, Without<Killed>>();
+    let sizes: Vec<f32> = dogs
+        .iter(world)
+        .filter(|d| name.is_empty() || d.kind() == name)
+        .map(Dog::size)
+        .collect();
+    if sizes.is_empty() {
+        return 0;
+    }
+    (sizes.iter().sum::<f32>() / sizes.len() as f32 * 100.0).round() as usize
+}
+
+/// The side of a city block, m (a scripted run's `tp-to` aims at its middle).
+const BLOCK_SIDE: f32 = 22.0;
+
+/// How many frames ran in the last second of real time (set by the runner every frame; the `fps` counter).
+#[derive(Resource)]
+struct FrameRate(usize);
+
+/// How near the player `near:<side>` counts, metres.
+const NEAR_PLAYER: f32 = 15.0;
+
+/// The living things of a side ("near:friends", "near:enemies", "near:neutrals"; friends without one), or the
+/// creatures of a kind ("near:bear"), within `NEAR_PLAYER` m of the player, pets left out (they are always
+/// near): the friends a call brought.
+fn near_count(world: &mut World, of: &str) -> usize {
+    let Some(feet) = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(Player::feet)
+    else {
+        return 0;
+    };
+    let near = |tf: &Transform| tf.translation.distance(feet) < NEAR_PLAYER;
+    let side = match (Side::from_word(of), of) {
+        (Some(side), _) => side,
+        (None, "") => Side::Friend,
+        (None, kind) => {
+            return world
+                .query_filtered::<(&Dog, &Blip, &Transform), Without<Killed>>()
+                .iter(world)
+                .filter(|(d, b, tf)| d.kind() == kind && b.0 != Kind::Pet && near(tf))
+                .count();
+        }
+    };
+    world
+        .query_filtered::<(&Sided, &Blip, &Transform), Without<Killed>>()
+        .iter(world)
+        .filter(|(s, b, tf)| s.side == side && b.0 != Kind::Pet && near(tf))
+        .count()
+}
+
+/// The living things on a side (pets are friends): all, or of a group (`creatures`, `strangers`, `players`)
+/// or of a kind of creature by its name.
+fn sided(world: &mut World, side: Side, of: &str) -> usize {
+    let group = match of {
+        "" => None,
+        "creatures" => Some(Group::Creature),
+        "strangers" => Some(Group::Stranger),
+        "players" | "rivals" => Some(Group::Player),
+        _ => {
+            return world
+                .query_filtered::<(&Sided, &Dog), Without<Killed>>()
+                .iter(world)
+                .filter(|(s, d)| s.side == side && d.kind() == of)
+                .count();
+        }
+    };
+    world
+        .query_filtered::<&Sided, Without<Killed>>()
+        .iter(world)
+        .filter(|s| s.side == side && group.is_none_or(|g| s.group == g))
+        .count()
+}
+
+/// A number of the player's, rounded (0 without a player).
+fn player_value(world: &mut World, f: impl Fn(&Player) -> f32) -> usize {
+    world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map_or(0, |p| f(p).max(0.0).round() as usize)
+}
 
 /// The living things the radar shows as this kind.
 fn blips(world: &mut World, kind: Kind) -> usize {
@@ -227,7 +554,7 @@ fn blips(world: &mut World, kind: Kind) -> usize {
         .count()
 }
 
-/// The living creatures of the kind with this name, pets too ("kind:spider"); without a name, how many
+/// The living creatures of the kind with this name, pets too ("kind:spider", "kind:robot-ant"); without a name, how many
 /// kinds have a living creature.
 fn kind_count(world: &mut World, name: &str) -> usize {
     let mut dogs = world.query_filtered::<&Dog, Without<Killed>>();
@@ -237,6 +564,8 @@ fn kind_count(world: &mut World, name: &str) -> usize {
         kinds.dedup();
         return kinds.len();
     }
+    // Dashes for spaces: "kind:robot-ant".
+    let name = name.replace('-', " ");
     dogs.iter(world).filter(|d| d.kind() == name).count()
 }
 
@@ -276,6 +605,23 @@ pub(crate) fn seed() -> Option<u64> {
     run.seed.or(run.script.is_some().then_some(SEED))
 }
 
+/// The machine is busy with another game (`--busy`).
+fn busy() -> bool {
+    RUN.get().is_some_and(|r| r.busy)
+}
+
+/// Whether a check that failed is only skipped: a frame rate on a machine busy with another game.
+fn skipped(step: Option<&Step>, busy: bool) -> bool {
+    busy && matches!(step, Some(Step::ExpectCount(what, ..)) if what == "fps")
+}
+
+/// Whether a test may assert how long something took: not while the machine is busy with another game
+/// (`GGTESTBIM_BUSY=1`, set by the gates when one runs); such a test prints its time either way.
+#[cfg(test)]
+pub(crate) fn times_count() -> bool {
+    std::env::var("GGTESTBIM_BUSY").ok().as_deref() != Some("1")
+}
+
 /// The folder of a scripted run's saved games.
 pub(crate) fn games_dir() -> Option<PathBuf> {
     Some(RUN.get()?.script.as_ref()?.files.games.clone())
@@ -303,9 +649,11 @@ pub(crate) fn window() -> Window {
 struct Args {
     script: Option<PathBuf>,
     seed: Option<u64>,
+    busy: bool,
 }
 
-/// The command line: `--script <file>` and `--seed <n>`; anything else is an error.
+/// The command line: `--script <file>`, `--seed <n>` and `--busy` (`scripts/play-script.sh` passes it when
+/// another copy of the game runs on the machine); anything else is an error.
 fn arguments(mut list: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
     while let Some(arg) = list.next() {
@@ -321,9 +669,10 @@ fn arguments(mut list: impl Iterator<Item = String>) -> Result<Args, String> {
                     .map_err(|_| format!("--seed needs a whole number, not {n}"))?;
                 args.seed = Some(seed);
             }
+            "--busy" => args.busy = true,
             other => {
                 return Err(format!(
-                    "unknown argument {other} (there are --script <file> and --seed <n>)"
+                    "unknown argument {other} (there are --script <file>, --seed <n> and --busy)"
                 ));
             }
         }
@@ -343,6 +692,7 @@ pub(crate) fn start(list: impl Iterator<Item = String>) -> Result<(), String> {
     let _ = RUN.set(Run {
         script,
         seed: args.seed,
+        busy: args.busy,
     });
     Ok(())
 }
@@ -520,11 +870,37 @@ fn step(line: &str) -> Result<Step, String> {
         "dump" => match rest {
             "" => Ok(Step::Dump(false)),
             "full" => Ok(Step::Dump(true)),
-            _ => Err("it goes: dump, or dump full".into()),
+            "buildings" => Ok(Step::Buildings),
+            _ => Err("it goes: dump, dump full or dump buildings".into()),
         },
         "tp" => {
             let n = numbers(rest, 3, 3, "tp <x> <y> <z>")?;
             Ok(Step::Tp(Vec3::new(n[0], n[1], n[2])))
+        }
+        "tp-to" => {
+            let usage = "it goes: tp-to style:<name> or roof:<name>, then top (to fall onto it), view or above; or tp-to stranger, rival or car";
+            let (what, top) = rest
+                .split_once(char::is_whitespace)
+                .map_or((rest, ""), |(w, t)| (w, t.trim()));
+            if THINGS.contains(&what) && top.is_empty() {
+                return Ok(Step::TpTo(what.to_string(), Spot::Corner));
+            }
+            let known = match what.split_once(':') {
+                Some(("style", name)) => Style::from_word(name).is_some(),
+                Some(("roof", name)) => Roof::from_word(name).is_some(),
+                _ => false,
+            };
+            let spot = match top {
+                "" => Spot::Corner,
+                "top" => Spot::Top,
+                "view" => Spot::View,
+                "above" => Spot::Above,
+                _ => return Err(usage.into()),
+            };
+            if !known {
+                return Err(usage.into());
+            }
+            Ok(Step::TpTo(what.to_string(), spot))
         }
         "look" => {
             let n = numbers(rest, 2, 2, "look <heading degrees> <pitch degrees>")?;
@@ -552,6 +928,46 @@ fn step(line: &str) -> Result<Step, String> {
             }
         }
         "click" => bare(Step::Click),
+        "press" => bare(Step::Press),
+        "release" => bare(Step::Release),
+        "hold" => {
+            let held = numbers(rest, 1, 1, "hold <seconds>")?[0];
+            if (0.0..=60.0).contains(&held) {
+                Ok(Step::Hold(held))
+            } else {
+                Err("the trigger is held 0 to 60 seconds".into())
+            }
+        }
+        "carve" => {
+            let n = numbers(rest, 4, 4, "carve <x> <y> <z> <radius>")?;
+            if !(0.05..=30.0).contains(&n[3]) {
+                return Err("a carve's radius is 0.05 to 30 m".into());
+            }
+            Ok(Step::Carve(Vec3::new(n[0], n[1], n[2]), n[3]))
+        }
+        "blast" => {
+            let n = numbers(rest, 4, 4, "blast <x> <y> <z> <radius>")?;
+            if !(0.05..=30.0).contains(&n[3]) {
+                return Err("a blast's radius is 0.05 to 30 m".into());
+            }
+            Ok(Step::Blast(Vec3::new(n[0], n[1], n[2]), n[3]))
+        }
+        "car" => {
+            let mut words: Vec<&str> = rest.split_whitespace().collect();
+            let along_x = match words.last() {
+                Some(&"z") => {
+                    words.pop();
+                    false
+                }
+                Some(&"x") => {
+                    words.pop();
+                    true
+                }
+                _ => true,
+            };
+            let n = numbers(&words.join(" "), 3, 3, "car <x> <y> <z> [x | z]")?;
+            Ok(Step::Car(Vec3::new(n[0], n[1], n[2]), along_x))
+        }
         "shot" => {
             let name = text("shot <name>")?;
             let plain = name
@@ -690,11 +1106,15 @@ struct Runner {
     state: State,
     passed: usize,
     failed: usize,
+    /// Checks skipped on a busy machine (`skipped`); they count neither way.
+    skipped: usize,
     log: Log,
     /// Where screenshots go.
     dir: PathBuf,
     begun: Instant,
     frames: u64,
+    /// When the frames of the last second of real time ran.
+    recent: Vec<Instant>,
     /// The last `say` and the watch's answer to the last `say` or `agent`.
     wish: String,
     reply: String,
@@ -716,10 +1136,12 @@ impl Runner {
             state: State::Next,
             passed: 0,
             failed: 0,
+            skipped: 0,
             log: Log(script.files.log.clone()),
             dir: script.files.dir.clone(),
             begun: Instant::now(),
             frames: 0,
+            recent: Vec::new(),
             wish: String::new(),
             reply: String::new(),
             slot: Slot::default(),
@@ -742,12 +1164,24 @@ impl Runner {
         self.note(&format!("FAIL: {why}"));
     }
 
+    /// A check that failed only because the machine is busy with another game (`skipped`).
+    fn skip(&mut self, why: &str) {
+        self.skipped += 1;
+        self.note(&format!("SKIP (the machine is busy): {why}"));
+    }
+
     /// Plays lines until one has to wait for the game.
     fn frame(&mut self, world: &mut World) {
         if matches!(self.state, State::Over) {
             return;
         }
         self.frames += 1;
+        // The frames of the last second of real time, for the `fps` counter.
+        let real = Instant::now();
+        self.recent.push(real);
+        self.recent
+            .retain(|t| real.duration_since(*t) < Duration::from_secs(1));
+        world.insert_resource(FrameRate(self.recent.len()));
         let time = world.resource::<Time>();
         let (now, dt) = (time.elapsed_secs(), time.delta_secs());
         if self.begun.elapsed() > LIMIT {
@@ -801,11 +1235,23 @@ impl Runner {
             }
             State::Expect(since) => match self.check(world) {
                 Ok(()) => {
-                    self.pass("");
+                    // A count says what it was (a probe asks `>= 0` to learn a place's height).
+                    let seen = match self.step() {
+                        Some(Step::ExpectCount(what, ..)) => {
+                            let n = counter(&what).map_or(0, |(count, rest)| count(world, rest));
+                            format!(": {what} is {n}")
+                        }
+                        _ => String::new(),
+                    };
+                    self.pass(&seen);
                     true
                 }
                 Err(there) if now - since >= PATIENCE => {
-                    self.fail(&there);
+                    if skipped(self.step().as_ref(), busy()) {
+                        self.skip(&there);
+                    } else {
+                        self.fail(&there);
+                    }
                     true
                 }
                 Err(_) => {
@@ -879,6 +1325,33 @@ impl Runner {
                 self.dump(world, full);
                 true
             }
+            Step::Buildings => {
+                let mut all = world.resource::<Level>().standing();
+                all.sort_by(|a, b| {
+                    a.block
+                        .x
+                        .total_cmp(&b.block.x)
+                        .then(a.block.z.total_cmp(&b.block.z))
+                });
+                for s in all {
+                    let (lo, hi) = (s.bound.min, s.bound.max);
+                    // What stands above 8 m: the core, without terraces, stairs and low wings.
+                    let tall = world.resource::<Level>().bound_above(s.block, 8.0).map_or(
+                        String::new(),
+                        |b| {
+                            format!(
+                                "; above 8 m x {:.1}..{:.1}, z {:.1}..{:.1}",
+                                b.min.x, b.max.x, b.min.z, b.max.z
+                            )
+                        },
+                    );
+                    self.note(&format!(
+                        "building: block {:.0} {:.0} at {:.1} m, x {:.1}..{:.1}, z {:.1}..{:.1}, up to {:.1} m{tall}",
+                        s.block.x, s.block.z, s.block.y, lo.x, hi.x, lo.z, hi.z, hi.y
+                    ));
+                }
+                true
+            }
             Step::Tp(pos) => {
                 if let Ok(mut player) = world.query::<&mut Player>().single_mut(world) {
                     player.place(pos);
@@ -891,6 +1364,65 @@ impl Runner {
                 }
                 false
             }
+            Step::TpTo(what, _) if THINGS.contains(&what.as_str()) => {
+                match view_of(world, &what) {
+                    Some((thing, d)) => self.note(&format!(
+                        "the nearest {what} is at {}, {d:.0} m away",
+                        place(thing)
+                    )),
+                    None => self.fail(&format!("no living {what} is there")),
+                }
+                false
+            }
+            Step::TpTo(what, spot) => {
+                let (style, roof) = match what.split_once(':') {
+                    Some(("style", name)) => (Style::from_word(name), None),
+                    _ => (
+                        None,
+                        what.split_once(':').and_then(|w| Roof::from_word(w.1)),
+                    ),
+                };
+                let Some(feet) = world
+                    .query::<&Player>()
+                    .iter(world)
+                    .next()
+                    .map(Player::feet)
+                else {
+                    return true;
+                };
+                let found = world.resource::<Level>().building_near(feet, |s, r| {
+                    style.is_none_or(|x| x == s) && roof.is_none_or(|x| x == r)
+                });
+                let Some((corner, far)) = found else {
+                    self.fail(&format!("no building of {what} is loaded"));
+                    return true;
+                };
+                let mut player = world
+                    .query::<&mut Player>()
+                    .single_mut(world)
+                    .expect("the player");
+                let middle = corner + Vec3::new(BLOCK_SIDE / 2.0, 0.0, BLOCK_SIDE / 2.0);
+                match spot {
+                    Spot::Top => {
+                        player.place(middle + Vec3::Y * 80.0);
+                        player.face(135.0, -30.0);
+                    }
+                    Spot::Corner => {
+                        player.place(Vec3::new(far.x - 1.3, corner.y + 0.5, far.y - 1.3));
+                        player.face(315.0, 0.0);
+                    }
+                    Spot::View => {
+                        player.place(Vec3::new(corner.x - 4.0, 9.0, corner.z - 4.0));
+                        player.face(135.0, 8.0);
+                    }
+                    Spot::Above => {
+                        player.place(Vec3::new(corner.x - 4.0, 30.0, corner.z - 4.0));
+                        player.face(135.0, -35.0);
+                    }
+                }
+                self.note(&format!("the block's corner is at {}", place(corner)));
+                false
+            }
             Step::Key(key, held) => {
                 world.resource_mut::<ButtonInput<KeyCode>>().press(key);
                 self.state = State::Held(Input::Key(key), held);
@@ -901,6 +1433,48 @@ impl Runner {
                     .resource_mut::<ButtonInput<MouseButton>>()
                     .press(MouseButton::Left);
                 self.state = State::Held(Input::Click, 0.0);
+                false
+            }
+            Step::Hold(held) => {
+                world
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Left);
+                self.state = State::Held(Input::Click, held);
+                false
+            }
+            Step::Press => {
+                world
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Left);
+                false
+            }
+            Step::Release => {
+                world
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .release(MouseButton::Left);
+                false
+            }
+            Step::Carve(center, radius) => {
+                let cut = world.resource_mut::<Level>().carve_ball(center, radius);
+                self.note(&format!(
+                    "carved {:.1} m³ in {} pieces, {} props",
+                    cut.volume(),
+                    cut.pieces.len(),
+                    cut.props.len()
+                ));
+                false
+            }
+            Step::Blast(center, radius) => {
+                world.resource_mut::<Blasts>().push(Blast {
+                    center,
+                    radius,
+                    power: 1.0,
+                    by_player: true,
+                });
+                false
+            }
+            Step::Car(at, along_x) => {
+                world.resource_mut::<Parked>().0.push((at, along_x));
                 false
             }
             Step::Shot(name) => {
@@ -936,14 +1510,17 @@ impl Runner {
         })
     }
 
-    /// The check of the line being played: Ok, or what is there instead.
-    fn check(&mut self, world: &mut World) -> Result<(), String> {
-        let step = self
-            .at
+    /// The step of the line being played.
+    fn step(&self) -> Option<Step> {
+        self.at
             .checked_sub(1)
             .and_then(|i| self.lines.get(i))
-            .and_then(|l| l.step.clone().ok());
-        match step {
+            .and_then(|l| l.step.clone().ok())
+    }
+
+    /// The check of the line being played: Ok, or what is there instead.
+    fn check(&mut self, world: &mut World) -> Result<(), String> {
+        match self.step() {
             Some(Step::Expect(text)) => {
                 let shown = world.resource::<Watch>().message().to_string();
                 if holds(&shown, &text) || holds(&self.reply, &text) {
@@ -1113,8 +1690,13 @@ impl Runner {
     /// Writes the result and ends the game with it as the exit code.
     fn finish(&mut self, world: &mut World) {
         let seconds = self.begun.elapsed().as_secs_f32();
+        let skipped = if self.skipped > 0 {
+            format!(", {} skipped (the machine is busy)", self.skipped)
+        } else {
+            String::new()
+        };
         self.log.write(&format!(
-            "{} passed, {} failed; {} frames in {seconds:.1} s ({:.0} a second)",
+            "{} passed, {} failed{skipped}; {} frames in {seconds:.1} s ({:.0} a second)",
             self.passed,
             self.failed,
             self.frames,
@@ -1201,16 +1783,56 @@ mod tests {
             Ok(Step::ExpectPos(Vec3::new(30.0, 0.5, -12.0), 0.25))
         );
         assert_eq!(step("dump"), Ok(Step::Dump(false)));
+        assert_eq!(step("dump buildings"), Ok(Step::Buildings));
         assert_eq!(step("dump full"), Ok(Step::Dump(true)));
         assert_eq!(
             step("tp 30 0.5 -12"),
             Ok(Step::Tp(Vec3::new(30.0, 0.5, -12.0)))
         );
+        assert_eq!(
+            step("tp-to style:stilts"),
+            Ok(Step::TpTo("style:stilts".into(), Spot::Corner))
+        );
+        assert_eq!(
+            step("tp-to style:pyramids top"),
+            Ok(Step::TpTo("style:pyramids".into(), Spot::Top))
+        );
+        assert_eq!(
+            step("tp-to roof:spire view"),
+            Ok(Step::TpTo("roof:spire".into(), Spot::View))
+        );
+        for wrong in ["tp-to style:castle", "tp-to pyramid", "tp-to roof:spire up"] {
+            assert!(step(wrong).is_err(), "{wrong}");
+        }
         assert_eq!(step("look 90 -15"), Ok(Step::Look(90.0, -15.0)));
         assert_eq!(step("key KeyN"), Ok(Step::Key(KeyCode::KeyN, 0.0)));
         assert_eq!(step("key Digit2"), Ok(Step::Key(KeyCode::Digit2, 0.0)));
         assert_eq!(step("key KeyW 1.5"), Ok(Step::Key(KeyCode::KeyW, 1.5)));
         assert_eq!(step("click"), Ok(Step::Click));
+        assert_eq!(step("hold 1.5"), Ok(Step::Hold(1.5)));
+        assert_eq!(step("press"), Ok(Step::Press));
+        assert_eq!(step("release"), Ok(Step::Release));
+        assert!(step("hold").is_err() && step("hold 99").is_err());
+        assert_eq!(
+            step("carve 1 2.5 -3 1.5"),
+            Ok(Step::Carve(Vec3::new(1.0, 2.5, -3.0), 1.5))
+        );
+        assert!(step("carve 1 2 3").is_err());
+        assert!(step("carve 1 2 3 0").is_err());
+        assert_eq!(
+            step("blast 4 1 -2 3"),
+            Ok(Step::Blast(Vec3::new(4.0, 1.0, -2.0), 3.0))
+        );
+        assert!(step("blast 4 1 -2 31").is_err());
+        assert_eq!(
+            step("car 0 0 20 z"),
+            Ok(Step::Car(Vec3::new(0.0, 0.0, 20.0), false))
+        );
+        assert_eq!(
+            step("car 0 0 20"),
+            Ok(Step::Car(Vec3::new(0.0, 0.0, 20.0), true))
+        );
+        assert_eq!(counter("top:12.5:-3").map(|c| c.1), Some("12.5:-3"));
         assert_eq!(step("shot city-1"), Ok(Step::Shot("city-1".into())));
         assert_eq!(step("quit"), Ok(Step::Quit));
     }
@@ -1317,15 +1939,42 @@ mod tests {
             "chunks",
             "boxes",
             "marks",
+            "sticks",
             "artifacts",
             "carried",
             "kind",
             "bodies",
+            "enemies",
+            "neutrals",
+            "friends",
+            "helps",
+            "parts",
+            "falling",
+            "rubble",
+            "carves",
+            "top",
+            "debris",
+            "blasts",
+            "wrecks",
+            "health",
+            "weapons",
+            "projectiles",
+            "rounds",
+            "equipped",
+            "shots",
+            "size",
+            "car-speed",
+            "clouds",
+            "particles",
+            "weather",
+            "fov",
         ] {
             assert!(counter(name).is_some(), "{name}");
         }
         assert_eq!(counter("creatures:spider").map(|c| c.1), Some("spider"));
         assert_eq!(counter("creatures").map(|c| c.1), Some(""));
+        assert_eq!(counter("friends:bear").map(|c| c.1), Some("bear"));
+        assert_eq!(counter("neutrals:players").map(|c| c.1), Some("players"));
         assert!(counter("creature").is_none());
         let mut names: Vec<&str> = COUNTERS.iter().map(|c| c.0).collect();
         names.sort_unstable();
@@ -1370,21 +2019,24 @@ mod tests {
             args(&["--script", "smoke/step0.txt"]),
             Ok(Args {
                 script: Some("smoke/step0.txt".into()),
-                seed: None
+                seed: None,
+                busy: false
             })
         );
         assert_eq!(
             args(&["--seed", "42", "--script", "a.txt"]),
             Ok(Args {
                 script: Some("a.txt".into()),
-                seed: Some(42)
+                seed: Some(42),
+                busy: false
             })
         );
         assert_eq!(
             args(&["--seed", "7"]),
             Ok(Args {
                 script: None,
-                seed: Some(7)
+                seed: Some(7),
+                busy: false
             })
         );
         assert!(args(&["--script"]).is_err());
@@ -1392,6 +2044,26 @@ mod tests {
         assert!(args(&["--seed", "lots"]).is_err());
         assert!(args(&["--seed", "-3"]).is_err());
         assert!(args(&["step0.txt"]).unwrap_err().contains("--script"));
+        assert_eq!(
+            args(&["--script", "a.txt", "--busy"]),
+            Ok(Args {
+                script: Some("a.txt".into()),
+                seed: None,
+                busy: true
+            })
+        );
+    }
+
+    /// On a busy machine only a frame rate that falls short is skipped; without the flag nothing is.
+    #[test]
+    fn busy_machine_skips_frame_rates() {
+        let fps = step("expect-count fps >= 45").ok();
+        let creatures = step("expect-count creatures >= 3").ok();
+        assert!(skipped(fps.as_ref(), true));
+        assert!(!skipped(fps.as_ref(), false));
+        assert!(!skipped(creatures.as_ref(), true));
+        assert!(!skipped(step("expect done").ok().as_ref(), true));
+        assert!(!skipped(None, true));
     }
 
     /// A run's files sit next to its script, by the script's name without its ending; a script is never its

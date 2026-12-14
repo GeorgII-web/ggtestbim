@@ -1,0 +1,674 @@
+# Step 3 in the real game. First half (part 1): the city's look by typed lines (the rules, no AI) and by an agent's
+# answer: the colour of every material group, textures, glow and shine, the sky and its light, every palette by day
+# and some by night, the design again, undo, save / new game / load. Screenshots at two spots: above a crossing (C:
+# walls, streets, a plaza, a park, the sky) and in a street (B: street, grass, trees, walls, sky). Second half (part
+# 3): the city's form by typed lines: every style and roof, mixes, windows, doors, footprint, trees, 60 floors,
+# look and form in one line, walking into a stilts building and onto a pyramid, undo, save / new game / load.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+wait 2
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot look-designed
+tp 60 0.5 30
+look 90 0
+wait 0.3
+shot street-designed
+
+# A1: the colour of every group, one, several, random; the loaded city changes at once.
+say make all buildings red
+expect Done. The buildings are red.
+expect-doc /city/colors/walls "red"
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot red-buildings
+say paint the walls blue and yellow
+expect Done. The buildings are blue and yellow.
+expect-doc /city/colors/walls ["blue","yellow"]
+say red, white and blue buildings
+expect-doc /city/colors/walls ["red","white","blue"]
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot red-white-blue
+say random building colours
+expect Done. The buildings have random colours.
+say black streets
+expect Done. The streets are black.
+expect-doc /city/colors/streets "black"
+say pink grass
+expect Done. The grass is pink.
+say make the water green
+expect-doc /city/colors/water "green"
+say white floors
+expect-doc /city/colors/floors "white"
+say golden stairs
+expect-doc /city/colors/stairs "gold"
+say make the stone beige
+expect-doc /city/colors/stone "beige"
+say paint the inner walls orange
+expect-doc /city/colors/interior "orange"
+say silver railings
+expect Done. The railings are silver.
+expect-doc /city/colors/metal "silver"
+say make the tree trunks white
+expect-doc /city/colors/trunks "white"
+expect-doc /trees/color "natural"
+say light blue paving
+expect-doc /city/colors/paving "#889df1"
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot all-groups
+tp 60 0.5 30
+look 90 0
+wait 0.3
+shot street-groups
+# Indoors: the inner walls are orange, the floors white (the indoor copies of the materials).
+tp 45 0.5 15
+look 0 -30
+wait 0.3
+shot indoors
+
+# A2: textures, shine and glow, live.
+say brick buildings
+expect Done. The buildings are brick.
+expect-doc /city/textures/walls "brick"
+say wooden floors
+expect-doc /city/textures/floors "wood"
+say shiny buildings
+expect-doc /city/shine/walls 1
+say make the streets glow
+expect Done. The streets glow at strength 2.
+expect-doc /city/glow/streets 2
+say glowing buildings
+expect-doc /city/glow/walls 2
+wait 0.3
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot textures-glow
+
+# A3: the sky, fog, sun, clouds.
+say back to the normal colours
+expect Done. The city has its designed look again.
+expect-doc /city/colors/walls "natural"
+expect-doc /city/glow/walls 0
+say make the sky green
+expect Done. The sky is green by day.
+expect-doc /city/sky/day "green"
+say red fog
+expect Done. The fog is red.
+say purple sun
+expect-doc /city/sky/sun "purple"
+say pink clouds
+expect-doc /city/sky/clouds "pink"
+tp 60 0.5 30
+look 90 8
+wait 0.3
+shot sky
+say normal sky again
+expect-doc /city/sky/day "natural"
+expect-doc /city/sky/fog "sky"
+say why is the sky blue?
+expect-doc /city/sky/day "natural"
+say the sky is green
+expect-doc /city/sky/day "natural"
+
+# A9: an answer of the agent (the AI is off in a scripted run: the answer is given here).
+say give the city a japanese look
+agent {"city": {"colours": {"buildings": ["#c83c3c", "white"], "roofs": "black"}, "glow": {"paving": "1"}}, "say": "A Japanese street."}
+expect A Japanese street.
+expect-doc /city/colors/floors "black"
+expect-doc /city/colors/walls ["#c83c3c","white"]
+expect-doc /city/glow/paving 1
+
+# A4: every palette by day.
+say neon city
+expect Done. Neon city.
+expect-doc /city/glow/walls 2.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot neon
+say pastel city
+expect Done. Pastel city.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot pastel
+say snow world
+expect Done. Snow world.
+expect-doc /city/sky/fog "#eef3f8"
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot snow
+say make it a desert
+expect Done. Desert world.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot desert
+say lava world
+expect Done. Lava world.
+expect-doc /city/glow/water 3.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot lava
+say black and white world
+expect Done. Black and white world.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot noir
+say candy city
+expect Done. Candy city.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot candy
+say jungle city
+expect Done. Jungle city.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot jungle
+say toxic world
+expect Done. Toxic world.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot toxic
+say sunset city
+expect Done. Sunset city.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot sunset
+say ocean city
+expect Done. Ocean city.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot ocean
+say golden city
+expect Done. Golden city.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot gold
+say blood moon
+expect Done. Blood moon.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot blood-moon
+say autumn city
+expect Done. Autumn city.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot autumn
+
+# By night: a glowing city is visible; the brightness of the nights.
+say make it night
+say neon city
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot neon-night
+say lava world
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot lava-night
+say blood moon
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot blood-moon-night
+say normal city look
+expect Done. The city has its designed look again.
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot night-designed
+say brighter nights
+expect Done. The nights are 2 times brighter.
+expect-doc /city/sky/night_ambient 2
+expect-doc /city/sky/moon_brightness 2
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot night-brighter
+say darker nights
+expect Done. The nights are as bright as designed.
+say pitch black nights
+expect Done. The nights are pitch black.
+expect-doc /city/sky/night_ambient 0
+say make it noon
+say brighter days
+expect Done. The days are 1.5 times brighter.
+say normal sky again
+expect-doc /city/sky/sun_brightness 1
+
+# Undo takes a look change back.
+say make the streets glow
+expect-doc /city/glow/streets 2
+say undo
+expect Undone
+expect-doc /city/glow/streets 0
+
+# A10: saved with the game (random colours as the colours they made), a new game is the designed city.
+say lava world
+say random building colours
+say save game as hot city
+expect Saved as hot city.
+say new game
+expect-doc /city/colors/walls "natural"
+expect-doc /city/colors/grass "natural"
+say load game hot city
+expect Loaded hot city
+expect-doc /city/colors/grass "#ff4a00"
+expect-doc /city/glow/water 3.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot loaded
+say new game
+expect-doc /city/sky/day "natural"
+
+# ---- Second half: the city's form by typed lines (part 3). Each style and roof is shot from 9 m above the street
+# crossing at the corner of the nearest building of it (tp-to ... view), overviews from above the crossing at (15, 15).
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+expect-count chunks >= 25
+expect-count rebuilds = 0
+wait 1
+# The designed form's frame rate and box count (A11).
+dump
+
+# A5: every style alone by the rules' wordings; each change rebuilds the loaded world.
+say make the buildings pyramids
+expect Done. The buildings are pyramids now. The city is being rebuilt.
+expect-doc /city/form/styles/pyramid 1
+expect-doc /city/form/styles/blocks 0
+expect-count rebuilds = 1
+expect-count chunks = 25
+expect-count style:pyramid > 10
+expect-count style:blocks = 0
+tp-to style:pyramid view
+wait 0.3
+shot f-pyramid
+# Onto a pyramid: dropped above the middle of its block, the player stands on it (no fall through).
+tp-to style:pyramid top
+wait 4
+expect-count height > 6
+expect-count height < 80
+dump
+shot f-pyramid-top
+say stepped buildings
+expect The buildings are stepped now.
+expect-count style:stepped > 10
+tp-to style:stepped view
+wait 0.3
+shot f-stepped
+say put the houses on stilts
+expect The buildings are on stilts now.
+expect-count style:stilts > 10
+tp-to style:stilts view
+wait 0.3
+shot f-stilts
+# Under a stilts building: inside its south-east corner, walking a few metres across the open ground floor.
+tp-to style:stilts
+wait 0.3
+key KeyW 0.3
+wait 0.5
+dump
+expect-count covered = 1
+expect-count height < 30
+shot f-stilts-inside
+say thin towers
+expect The buildings are slender towers now.
+expect-count style:slender > 10
+tp-to style:slender view
+look 135 25
+wait 0.3
+shot f-slender
+say only bunkers
+expect The buildings are bunkers now.
+expect-count style:bunker > 10
+tp-to style:bunker view
+look 135 -5
+wait 0.3
+shot f-bunker
+say turn the city into ruins
+expect The buildings are ruins now.
+expect-count style:ruin > 10
+expect-count style:bunker = 0
+tp-to style:ruin view
+wait 0.3
+shot f-ruin
+say normal buildings again
+expect The buildings are plain blocks now.
+expect-count style:blocks > 10
+expect-count style:ruin = 0
+
+# A5: every roof alone.
+say pointed roofs
+expect Done. The roofs have spires. The city is being rebuilt.
+expect-doc /city/form/roofs/spire 1
+expect-count roof:spire > 10
+expect-count roof:flat = 0
+tp-to roof:spire view
+look 135 20
+wait 0.3
+shot f-roof-spire
+say gable roofs
+expect The roofs have gables.
+expect-count roof:gable > 10
+tp-to roof:gable above
+wait 0.3
+shot f-roof-gable
+say tiered roofs
+expect The roofs have tiers.
+expect-count roof:tiers > 10
+tp-to roof:tiers above
+wait 0.3
+shot f-roof-tiers
+say roofs without a parapet
+expect The roofs are open, without a parapet.
+expect-count roof:open > 10
+tp-to roof:open above
+wait 0.3
+shot f-roof-open
+say flat roofs
+expect The roofs are flat.
+expect-count roof:flat > 10
+expect-count roof:open = 0
+
+# A5: a mix by weight, every style and roof mixed.
+say half ruins half pyramids
+expect Done. Half of the buildings are pyramids, half are ruins. The city is being rebuilt.
+expect-count style:ruin > 0
+expect-count style:pyramid > 0
+expect-count style:blocks = 0
+say add some bunkers
+expect-doc /city/form/styles/bunker 1
+expect-count style:bunker > 0
+say mix all building styles and roofs
+expect The buildings are a mix of every style
+expect-doc /city/form/roofs/gable 1
+expect-count style:stilts > 0
+expect-count style:stepped > 0
+expect-count roof:spire > 0
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot f-mixed
+
+# A6: windows, doors, footprint, trees, parks and plazas.
+say normal city again
+expect-doc /city/form/styles/blocks 1
+expect-doc /city/form/roofs/flat 1
+expect-count style:blocks > 10
+say no windows
+expect Done. No building has windows now. The city is being rebuilt.
+expect-doc /city/form/windows/share 0
+tp-to style:blocks view
+wait 0.3
+shot f-no-windows
+say more windows
+expect-doc /city/form/windows/share 1
+say huge windows and wide doors
+expect-doc /city/form/windows/width 2
+expect-doc /city/form/doors/width 1.5
+tp-to style:blocks view
+wait 0.3
+shot f-huge-windows
+say smaller buildings
+expect-doc /city/form/footprint 0.75
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot f-smaller-buildings
+say normal city again
+expect-doc /city/form/footprint 1
+expect-doc /city/form/windows/width 1
+expect-count trees > 10
+say giant trees
+expect-doc /city/form/trees/size 5
+tp 15 50 15
+look 45 -30
+wait 0.5
+shot f-giant-trees
+say normal size trees
+expect-doc /city/form/trees/size 1
+say a forest
+expect-doc /city/form/trees/count 4
+expect-doc /city/form/parks 3
+expect-count trees > 100
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot f-forest
+say no trees
+expect The parks have no trees now.
+expect-count trees = 0
+# Undo brings the trees back (and rebuilds the city).
+say undo
+expect Undone
+expect The city is being rebuilt
+expect-count trees > 100
+say more plazas
+expect-doc /city/form/plazas 2
+say no parks
+expect There are no parks now.
+expect-count trees = 0
+
+# A6 / A11: 60-floor skyscrapers everywhere; frame rate and box count in the dump.
+say normal city again
+say sixty floors
+expect-doc /city/form/max_floors 60
+say skyscrapers everywhere
+expect-doc /settings/towers 3
+expect-doc /city/form/max_floors 60
+wait 1
+expect-count boxes < 125000
+expect-count cars < 40
+dump
+tp 0 90 0
+look 45 -12
+wait 0.5
+dump
+shot f-skyscrapers
+tp 60 0.5 30
+look 45 25
+wait 0.3
+shot f-skyscrapers-street
+
+# A8: look and form in one line; at night the neon pyramids glow.
+say normal city again
+expect-doc /settings/towers 1
+say neon pyramids
+expect-doc /city/form/styles/pyramid 1
+expect-count style:pyramid > 10
+say make it night
+tp-to style:pyramid view
+wait 0.3
+shot f-neon-pyramids-night
+say make it noon
+say a ruined city in the snow
+expect-doc /city/form/styles/ruin 1
+expect-count style:ruin > 10
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot f-ruined-snow
+say red pyramids with pointed roofs
+expect-doc /city/colors/walls "red"
+expect-doc /city/form/roofs/spire 1
+expect-count roof:spire > 10
+tp-to style:pyramid view
+wait 0.3
+shot f-red-pyramids
+# A question or a remark changes nothing.
+say are the buildings pyramids?
+expect-doc /city/form/styles/pyramid 1
+say the buildings are bunkers
+expect-doc /city/form/styles/bunker 0
+
+# A10: saved with the game; a new game is the designed city, loading brings form and look back.
+say lava world
+say save game as lava pyramids
+expect Saved as lava pyramids.
+say new game
+expect-doc /city/form/styles/pyramid 0
+expect-doc /city/form/roofs/spire 0
+expect-doc /city/colors/grass "natural"
+expect-count style:blocks > 10
+say load game lava pyramids
+expect Loaded lava pyramids
+expect-doc /city/form/styles/pyramid 1
+expect-doc /city/form/roofs/spire 1
+expect-doc /city/colors/grass "#ff4a00"
+expect-count style:pyramid > 10
+expect-count roof:spire > 10
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot f-loaded
+say new game
+expect-doc /city/form/styles/blocks 1
+expect-count style:blocks > 10
+
+# Review fixes: spires stand on the pyramids' small tops.
+say pyramids with spires
+expect-doc /city/form/roofs/spire 1
+expect-count roof:spire > 10
+expect-count roof:flat = 0
+tp-to roof:spire view
+wait 0.3
+shot fix-pyramid-spires
+say normal city again
+expect-count style:blocks > 10
+# A glow said of nothing else is the city's, never the creatures'; a size word next to it is the glow's.
+say glowing buildings
+expect-doc /city/glow/walls 2
+say make the buildings glow less
+expect-doc /city/glow/walls 1
+expect-doc /settings/building_density 1
+say turn off the glow
+expect-doc /city/glow/walls 0
+expect-doc /creatures/kinds/0/glow 0
+say make the windows glow
+expect I did not understand
+expect-doc /creatures/kinds/0/glow 0
+say set the glow of the streets to four
+expect-doc /city/glow/streets 4
+say make the buildings glow a little
+expect-doc /city/glow/walls 1
+expect-doc /city/form/footprint 1
+# The night's light and the dusk's colour, not the clock; "at night" is the night sky.
+say make the night brighter
+expect-doc /city/sky/night_ambient 2
+say make the sky purple at night
+expect-doc /city/sky/night "purple"
+expect-doc /city/sky/day "natural"
+say make the dusk purple
+expect-doc /city/sky/dusk "purple"
+# A second review: a glow remark is no wish, an off wish never makes a creature glow, how long the nights
+# last is not read, a night wish next to a creature wish, "at night" of creatures named, "default colours".
+say the streets glow too much
+expect-doc /city/glow/streets 4
+expect-doc /creatures/kinds/0/glow 0
+say the buildings glow too much, make them glow less
+expect-doc /city/glow/walls 0.5
+expect-doc /creatures/kinds/0/glow 0
+say turn off the glow
+expect-doc /city/glow/streets 0
+say turn off the glow of the dogs
+expect-doc /creatures/kinds/0/glow 0
+say make the dogs glow
+expect-doc /creatures/kinds/0/glow 0.8
+say stop glowing
+expect-doc /creatures/kinds/0/glow 0
+say make the night longer
+expect I did not understand
+say make the days shorter
+expect I did not understand
+expect-doc /city/sky/night_ambient 2
+say make the night brighter and the dogs faster
+expect-doc /city/sky/night_ambient 4
+expect-doc /settings/creature_speed 1.5
+say make the dogs faster at night
+expect I did not understand: at night
+expect-doc /settings/creature_speed 2.25
+say purple dogs
+expect-doc /creatures/kinds/0/color "purple"
+say default colors
+expect-doc /creatures/kinds/0/color "natural"
+expect-doc /city/sky/dusk "natural"
+# Numbers of the form, short wishes, a slip of speech.
+say three times more trees
+expect-doc /city/form/trees/count 3
+say make trees twice as big
+expect-doc /city/form/trees/size 2
+say neon citty
+expect Neon city.
+say autumn colours
+expect Autumn city.
+say tall skinny buildings
+expect-doc /city/form/styles/slender 1
+# "reset the city": form and look as designed; "mostly" keeps the others; no open blocks.
+say reset the city
+expect-doc /city/form/styles/blocks 1
+expect-doc /city/colors/walls "natural"
+expect-doc /city/form/trees/count 1
+say mostly pyramids
+expect-doc /city/form/styles/pyramid 3
+expect-doc /city/form/styles/blocks 1
+expect-count style:blocks > 0
+expect-count style:pyramid > 0
+say no parks and no plazas
+expect every block has a building
+# The agent's form change is announced; "roofs" next to "styles" is the form.
+say give the city a medieval look
+agent {"city": {"form": {"styles": "stepped", "roofs": "gable"}}, "say": "Medieval town."}
+expect Medieval town. The city is being rebuilt.
+expect-doc /city/form/roofs/gable 1
+say hmm
+agent {"city": {"styles": "pyramid", "roofs": "spire"}, "say": "Spiky pyramids."}
+expect-doc /city/form/roofs/spire 1
+expect-doc /city/colors/floors "natural"
+say new game
+expect-doc /city/form/styles/blocks 1
+# A third review: no part of a line is lost (a clock or fog part next to a creature wish), an "off" of another
+# part is not the glow's, a colour complained of or a comparison is no wish, a lower glow is said as one.
+say make it night and the dogs faster
+expect Time jumps to night
+expect-doc /settings/creature_speed 1.5
+say make the dogs glow and turn the flashlight off
+expect-doc /creatures/kinds/0/glow 0.8
+expect-count flashlight = 0
+expect-doc /settings/flashlight_range 1
+say make the dogs glow brighter and turn the fog off
+expect-doc /creatures/kinds/0/glow 1
+say the dogs glow too much, make them glow less
+expect The dogs glow less now.
+expect-doc /creatures/kinds/0/glow 0.5
+say the buildings are too red, make them blue
+expect-doc /city/colors/walls "blue"
+say the sky is too purple, make it blue
+expect-doc /city/sky/day "blue"
+say add spiders
+say the dogs glow more than the spiders
+expect-doc /creatures/kinds/0/glow 0.5
+say new game
+expect-doc /city/colors/walls "natural"

@@ -3,7 +3,8 @@
 # window, no sound, no mouse grab, AI off. Builds the debug exe, copies it to C:\dev\ggtestbim-smoke when it
 # changed (a running copy cannot be replaced; two scripts may run at once from two shells), runs each script
 # there in a folder of its own, brings its log and screenshots back to var/smoke-out/<script name>/ and prints
-# the log. Exit code 1 when a run failed, 2 when a script is missing.
+# the log. Exit code 1 when a run failed, 2 when a script is missing. When another copy of the game runs
+# (scripts/busy.sh) the runs get `--busy`: a frame rate that falls short is logged as SKIP, not FAIL.
 # Usage: scripts/play-script.sh <file>...        (the scripts of the steps live in scripts/smoke/*.txt)
 set -uo pipefail
 if [ $# -eq 0 ]; then
@@ -41,6 +42,12 @@ if [ ! -f "$dest/ggtestbim.exe" ] || [ "$sum" != "$(cat "$dest/ggtestbim.exe.sha
 fi
 
 fail=0
+# Another copy of the game takes cores and the GPU: a frame rate that falls short is then only skipped.
+busy=()
+if scripts/busy.sh; then
+    busy=(--busy)
+    echo "the machine is busy with another game: frame rates are only checked loosely (--busy)"
+fi
 for script in "${scripts[@]}"; do
     file=$(basename "$script")
     name="${file%.*}"
@@ -52,7 +59,7 @@ for script in "${scripts[@]}"; do
     : > "$run/$name.log"
     echo "== $name"
     # The game ends by itself (its watchdog after 185 s at the latest); the timeout is a last resort.
-    (cd "$dest" && timeout 240 ./ggtestbim.exe --script "$name/$file") > "$back/$name.out" 2>&1
+    (cd "$dest" && timeout 240 ./ggtestbim.exe --script "$name/$file" "${busy[@]}") > "$back/$name.out" 2>&1
     code=$?
     cp "$run/$name.log" "$back/"
     cat "$back/$name.log"

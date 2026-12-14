@@ -1,0 +1,120 @@
+# Step 6 (everything else), part 3b: the player by typed lines the rules read (no AI): the body, flying and
+# ghost mode, every teleport, things called and cleared; undo of a setting, and what undo cannot take back.
+say arrange
+agent {"settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0}, "say": "Quiet."}
+expect Quiet.
+tp 0 0 15
+look 0 0
+wait 2
+
+# The body.
+say make me a giant
+expect You are 3 times your size
+expect-doc /settings/player_size 3
+expect-count size > 400
+shot p-giant
+say normal size
+expect your normal size
+expect-count size = 165
+say make me tiny
+expect-doc /settings/player_size 0.3
+shot p-tiny
+say normal size
+say make me twice as big
+expect-doc /settings/player_size 2
+say undo
+expect Undone
+expect-doc /settings/player_size 1
+say give me 500 health
+expect-count health-max = 500
+say double my health
+expect-count health-max = 1000
+say double jump
+expect-doc /settings/jumps 2
+say single jump
+expect-doc /settings/jumps 1
+say no fall damage
+expect-doc /settings/fall_damage false
+say fall damage on
+expect-doc /settings/fall_damage true
+say I am too big
+expect-doc /settings/player_size 1
+
+# Flying and ghost mode.
+say let me fly
+expect You can fly: Space up, Ctrl down.
+expect-count flying = 1
+key Space 2
+expect-count height >= 4
+shot p-flying
+say fly faster
+expect-doc /settings/fly_speed 1.5
+say land
+expect-doc /settings/fly false
+wait 3
+expect-count height < 2
+say ghost mode
+expect-doc /settings/ghost true
+say ghost mode off
+expect-doc /settings/ghost false
+say can I fly?
+expect-doc /settings/fly false
+
+# Teleports.
+tp-to style:blocks view
+say put me on top of that building
+expect You are on the roof
+shot p-roof
+say take me to the highest tower
+expect You are on the highest place near you
+say put me on the street
+expect You are on the street
+say take me home
+expect You are back at the start.
+say take me to a pit
+expect pit
+say take me to the nearest artifact
+expect You are next to an artifact
+say back to the start
+expect You are back at the start.
+dump
+say move me 100 meters north
+expect You are
+expect-pos 0 0 -100 3
+say back to the start
+say lift me 50 meters
+expect let me fly
+say let me fly
+say lift me 50 meters
+expect 50 m up
+expect-count height >= 48
+say undo
+expect cannot be undone
+say land
+
+# Things called and cleared.
+say take me home
+say spawn three enemy players
+expect Three enemy players are in front of you
+expect-count enemies:players >= 3
+shot p-players
+say kill all players
+expect-count rivals = 0
+say bring two friendly soldiers
+expect-count friends:players >= 2
+say kill all players
+expect-count rivals = 0
+say spawn a stranger
+expect-count strangers >= 1
+say remove the strangers
+expect-count strangers = 0
+say spawn ten cars
+expect-count cars >= 10
+say remove all cars
+expect-count cars = 0
+say drop five artifacts here
+expect Five artifacts are in front of you
+expect-count artifacts >= 5
+shot p-artifacts
+say undo
+expect cannot be undone

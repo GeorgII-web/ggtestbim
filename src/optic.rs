@@ -1,7 +1,8 @@
 //! Rifle-scope optic: the right mouse button puts it up (easing in to 10x) and takes it down again; the
 //! mouse wheel zooms smoothly between `MIN_ZOOM` and `MAX_ZOOM` while it is up. Zoom narrows the camera's field of view and slows the
 //! mouse look by the same factor. The view is a full-screen overlay: black around a round lens with a dark
-//! rim, a thin crosshair with thick posts from the edge and mil dots, and the zoom under the lens.
+//! rim, a thin crosshair with thick posts from the edge and mil dots, and the zoom under the lens. A weapon
+//! with a scope (`Optic::scope`, set by `weapon`) brings the optic up at its zoom.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
@@ -19,6 +20,7 @@ impl Plugin for OpticPlugin {
             zoom: 1.0,
             target: 1.0,
             last: START_ZOOM(),
+            scope: 0.0,
         })
         .add_systems(Startup, setup_optic)
         .add_systems(Update, (optic, layout));
@@ -79,6 +81,8 @@ pub struct Optic {
     target: f32,
     /// Zoom the optic had when last put down; it comes up at this zoom again (first time `START_ZOOM`).
     last: f32,
+    /// The scope of the weapon in hand (`weapon`): above 0 the optic comes up at this zoom.
+    pub(crate) scope: f32,
 }
 
 #[derive(Component)]
@@ -165,8 +169,10 @@ fn layout(window: Single<&Window>, mut parts: Query<(&Part, &mut Node)>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn optic(
     time: Res<Time>,
+    tuning: Res<crate::tuning::Tuning>,
     mouse: Res<ButtonInput<MouseButton>>,
     scroll: Res<AccumulatedMouseScroll>,
     mut state: ResMut<Optic>,
@@ -178,7 +184,11 @@ fn optic(
         state.on = !state.on;
         // Up: zooms in smoothly from 1x to the remembered zoom. Down: back to the plain view at once.
         if state.on {
-            state.target = state.last;
+            state.target = if state.scope > 0.0 {
+                state.scope.clamp(MIN_ZOOM(), MAX_ZOOM())
+            } else {
+                state.last
+            };
         } else {
             state.last = state.target;
             state.target = 1.0;
@@ -201,11 +211,16 @@ fn optic(
             zoom
         };
     }
-    if !state.is_changed() {
+    if !state.is_changed() && !tuning.is_changed() {
         return;
     }
+    // The field of view setting is the plain view; the zoom narrows it.
+    let base = fov(&tuning);
     if let Projection::Perspective(p) = projection.as_mut() {
-        p.fov = 2.0 * ((FOV / 2.0).tan() / state.zoom).atan();
+        let want = 2.0 * ((base / 2.0).tan() / state.zoom).atan();
+        if p.fov != want {
+            p.fov = want;
+        }
     }
     **view = if state.on {
         Visibility::Inherited
@@ -213,6 +228,17 @@ fn optic(
         Visibility::Hidden
     };
     label.0 = format!("{:.1}x", state.zoom);
+}
+
+/// The plain view's vertical field of view (radians): the setting (`Knob::Fov`, 75 degrees as designed,
+/// `FOV`).
+pub(crate) fn fov(t: &crate::tuning::Tuning) -> f32 {
+    let deg = t.get(crate::tuning::Knob::Fov);
+    if deg == crate::tuning::Knob::Fov.default_value() {
+        FOV
+    } else {
+        deg.to_radians()
+    }
 }
 
 /// Square RGBA reticle: opaque black outside the lens, a dark rim fading inward, a thin crosshair with a gap

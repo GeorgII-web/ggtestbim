@@ -1,0 +1,142 @@
+# Step 5 (weapons by voice), part 2b: weapons changed by typed lines the rules read. The pistol changed and
+# its confirmation, the weapon in hand ("my gun"), explosive bullets for the rifle, the friend ray turning
+# spawned hostile spiders into friends, the shrink and growth rays (before and after), weapons made by name by
+# a line and by the agent, the other players' weapon, undo, save / new game / load. Lines about other things
+# keep their meaning.
+say arrange the stage
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet streets."}
+expect Quiet streets.
+tp 60 0.5 30
+look 90 -10
+wait 1
+
+# The pistol changed by name, then by "my gun".
+say make the pistol automatic with 50 rounds
+expect Done. The pistol is automatic and holds 50 rounds.
+expect-doc /weapons/weapons/0/automatic true
+expect-doc /weapons/weapons/0/magazine 50
+key KeyR
+wait 1.5
+expect-count rounds = 50
+hold 1
+expect-count shots >= 5
+say make my gun red and put a scope on it
+expect-doc /weapons/weapons/0/scope 4
+wait 0.3
+shot c-red-pistol
+say no recoil and faster fire rate
+expect-doc /weapons/weapons/0/recoil 0
+say make my gun kill with one shot
+expect-doc /weapons/weapons/0/kills true
+say undo
+expect-doc /weapons/weapons/0/kills false
+say redo
+expect-doc /weapons/weapons/0/kills true
+
+# Explosive bullets for the rifle; lines of other things keep their meaning.
+say give me a rifle
+expect Done. You have a rifle on key
+say explosive bullets for the rifle
+expect Done. The rifle's bullets explode.
+expect-doc /weapons/weapons/2/blast 2
+say give me 5 artifacts
+expect-count carried = 5
+say make the dogs faster
+expect-doc /settings/creature_speed 1.5
+say how do I get a shotgun?
+expect-count weapons = 3
+say the shotgun is too loud
+expect-count weapons = 3
+
+# The friend ray turns spawned hostile spiders into friends. The kinds are made slow first, so they stay in
+# the line of fire.
+say slow kinds
+agent {"creatures": [{"name": "spider", "share": 0, "speed": 0.1}, {"name": "rat", "share": 0, "speed": 0.1}, {"name": "bear", "share": 0, "speed": 0.1}, {"name": "horse", "share": 0, "speed": 0.1}], "say": "Slow kinds."}
+expect Slow kinds.
+say give me a friend ray
+say switch to the friend ray
+expect-count equipped:friend-ray = 1
+look 90 -9
+wait 0.5
+say spawn five spiders
+expect-count enemies:spider = 5
+shot c-spiders-hostile
+hold 1.5
+expect-count friends:spider = 5
+shot c-spiders-friends
+say kill all creatures
+wait 4
+
+# The shrink ray and the growth ray, each on one fresh creature.
+say a gun that shrinks creatures
+expect You have a shrink ray on key
+expect-count equipped:friend-ray = 1
+say switch to the shrink ray
+expect-count equipped:shrink-ray = 1
+wait 0.5
+say spawn a bear
+expect-count enemies:bear = 1
+expect-count size:bear > 70
+shot c-bear-before
+hold 1
+expect-count size:bear < 60
+wait 0.3
+shot c-bear-shrunk
+say kill all creatures
+wait 4
+say growth ray
+expect You have a growth ray on key
+say use the growth ray
+expect-count equipped:growth-ray = 1
+wait 0.5
+say spawn a horse
+expect-count enemies:horse = 1
+expect-count size:horse < 120
+shot c-horse-before
+hold 1
+expect-count size:horse > 130
+wait 0.3
+shot c-horse-grown
+say kill all creatures
+
+# Weapons made by name: by a line and by the agent.
+say create a gun called shredder: a minigun with explosive bullets and three barrels
+expect New weapon: shredder, on key
+expect-doc /weapons/weapons/6/base "minigun"
+expect-doc /weapons/weapons/6/barrels 3
+say switch to the shredder
+expect-count equipped:shredder = 1
+look 90 -10
+wait 0.5
+hold 1
+expect-count blasts >= 1
+shot c-shredder
+say make me a peacemaker
+agent {"weapons": [{"name": "peacemaker", "base": "friend ray", "scope": 6, "glow": "green"}], "equipped": "peacemaker", "say": "A peacemaker."}
+expect A peacemaker.
+expect-count equipped:peacemaker = 1
+wait 0.5
+shot c-peacemaker
+say rename the pistol to old faithful
+expect-doc /weapons/weapons/0/name "old faithful"
+
+# The other players' weapon.
+say give the other players shotguns
+expect-doc /rival_weapon "shotgun"
+
+# Save, new game, load: the arsenal comes back.
+say save game as voice arsenal
+expect-title WATCH - voice arsenal
+say new game
+expect-count weapons = 2
+expect-doc /rival_weapon "pistol"
+say load game voice arsenal
+expect-count weapons = 8
+expect-count equipped:peacemaker = 1
+expect-doc /rival_weapon "shotgun"
+expect-doc /weapons/weapons/0/name "old faithful"
+say players use pistols again
+expect-doc /rival_weapon "pistol"
+say reset my weapons
+expect-count weapons = 2
+dump

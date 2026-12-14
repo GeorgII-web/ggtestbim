@@ -1,6 +1,7 @@
 //! What the creatures are, as data. A creature `Kind` (name, `Body`, size from nano 0.05 to colossal 30, share
 //! in the spawn mix, its own factors for speed, bite, health, sight, smartness and pack size, the pitch of its
-//! voice) is one entry of `Tuning::kinds`; several kinds live in the world at once (`dogs`).
+//! voice, its sides: enemy, neutral, friend or a mix, `targets::Sides`) is one entry of `Tuning::kinds`;
+//! several kinds live in the world at once (`dogs`).
 //! A `Body` is parametric: it starts from a base preset (`Species`: the nine old ones and snake, centipede,
 //! ant, crab, scorpion, dragon, dinosaur, horse, giraffe, elephant, humanoid, ghost, worm, frog) and every
 //! number of it (`BodyField`: legs 0-16, their length, thickness and splay, the body's length, width and
@@ -23,6 +24,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use bevy::prelude::*;
 
 use crate::game::Form;
+use crate::targets::Sides;
 
 /// A base preset of a body.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1074,6 +1076,14 @@ pub(crate) struct Extent {
     pub(crate) span: f32,
 }
 
+impl Extent {
+    /// How big the body is at a size against a designed dog of size 1 (1): the mean of how tall and how long
+    /// it is, so a rat of size 1 is a fraction, a bear more than one.
+    pub(crate) fn bulk(&self, scale: f32) -> f32 {
+        (self.top.max(0.0) / DOG_TALL * self.reach.max(0.0) / DOG_REACH).sqrt() * scale
+    }
+}
+
 impl Body {
     /// The body of a preset as designed.
     pub(crate) fn preset(base: Species) -> Body {
@@ -1655,7 +1665,7 @@ const KIND_FIELDS: [FieldDef; KindField::COUNT] = [
     def(
         "voice",
         "the voice pitch",
-        "pitch of its barks and steps (0 = by its size: big is deep, small squeaks; else 0.3 deep to 3 high)",
+        "pitch of its sounds (0 = by its size; else 0.3 deep to 3 high)",
         Form::Number,
         (0.0, 3.0),
         0.0,
@@ -1685,7 +1695,8 @@ impl KindField {
 /// A kind of creature: its name as spoken (unique, lower case: "dog", "giant spider", "shredder"), its body,
 /// its size (times each creature's own size and the size setting), its share in the spawn mix (0: never
 /// comes by itself, still there for pets), its factors on top of the settings (speed, bite, health, sight,
-/// smartness, pack size) and the pitch of its voice (0: by its size).
+/// smartness, pack size), the pitch of its voice (0: by its size) and its sides (as designed enemies; each pack
+/// rolls one side, read live).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Kind {
     pub(crate) name: String,
@@ -1699,6 +1710,7 @@ pub(crate) struct Kind {
     pub(crate) smart: f32,
     pub(crate) pack: f32,
     pub(crate) voice: f32,
+    pub(crate) sides: Sides,
 }
 
 impl Kind {
@@ -1716,6 +1728,7 @@ impl Kind {
             smart: 1.0,
             pack: 1.0,
             voice: 0.0,
+            sides: Sides::ENEMY,
         }
     }
 
@@ -2217,6 +2230,18 @@ mod tests {
         // What the dogs' bite range and height were measured for.
         let dog = Body::preset(Species::Dog).extent();
         assert!((dog.reach - DOG_REACH).abs() < 1e-4 && (dog.top - DOG_TALL).abs() < 1e-4);
+    }
+
+    /// A body's bulk (how hard it fights) follows its real size: a dog of size 1 is 1, a rat far less, a bear
+    /// more, and the size multiplies it.
+    #[test]
+    fn bulk_follows_the_body() {
+        let bulk = |s: Species, scale: f32| Body::preset(s).extent().bulk(scale);
+        assert!((bulk(Species::Dog, 1.0) - 1.0).abs() < 1e-3);
+        let (rat, bear) = (bulk(Species::Rat, 1.0), bulk(Species::Bear, 1.0));
+        assert!(rat < 0.6, "rat {rat}");
+        assert!(bear > 1.2, "bear {bear}");
+        assert!((bulk(Species::Bear, 2.0) - 2.0 * bulk(Species::Bear, 1.0)).abs() < 1e-4);
     }
 
     /// Every preset still stands with any field at its extremes: no legs, 16 legs, an odd count, 8

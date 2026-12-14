@@ -8,7 +8,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 const SIZE: usize = 256;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Tex {
     Plaster,
     Brick,
@@ -42,6 +42,99 @@ pub const WALL_KINDS: [Tex; 8] = [
     Tex::Mosaic,
 ];
 pub const FLOOR_KINDS: [Tex; 4] = [Tex::Wood, Tex::Tiles, Tex::Carpet, Tex::Concrete];
+
+impl Tex {
+    /// Every kind, in the order of the enum.
+    pub(crate) const ALL: [Tex; 18] = [
+        Tex::Plaster,
+        Tex::Brick,
+        Tex::Tiles,
+        Tex::Asphalt,
+        Tex::Grass,
+        Tex::Wood,
+        Tex::Concrete,
+        Tex::Stone,
+        Tex::Leaves,
+        Tex::Water,
+        Tex::Bark,
+        Tex::Siding,
+        Tex::Panels,
+        Tex::Corrugated,
+        Tex::Checker,
+        Tex::Stripes,
+        Tex::Mosaic,
+        Tex::Carpet,
+    ];
+
+    /// Its name in the game document ("brick").
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Tex::Plaster => "plaster",
+            Tex::Brick => "brick",
+            Tex::Tiles => "tiles",
+            Tex::Asphalt => "asphalt",
+            Tex::Grass => "grass",
+            Tex::Wood => "wood",
+            Tex::Concrete => "concrete",
+            Tex::Stone => "stone",
+            Tex::Leaves => "leaves",
+            Tex::Water => "water",
+            Tex::Bark => "bark",
+            Tex::Siding => "siding",
+            Tex::Panels => "panels",
+            Tex::Corrugated => "corrugated",
+            Tex::Checker => "checker",
+            Tex::Stripes => "stripes",
+            Tex::Mosaic => "mosaic",
+            Tex::Carpet => "carpet",
+        }
+    }
+
+    /// How a surface of it is said: "the floors are wooden".
+    pub(crate) fn adjective(self) -> &'static str {
+        match self {
+            Tex::Tiles => "tiled",
+            Tex::Grass => "grassy",
+            Tex::Wood => "wooden",
+            Tex::Leaves => "leafy",
+            Tex::Water => "watery",
+            Tex::Siding => "clad in siding",
+            Tex::Panels => "panelled",
+            Tex::Checker => "checkered",
+            Tex::Stripes => "striped",
+            Tex::Carpet => "carpeted",
+            other => other.id(),
+        }
+    }
+
+    /// The kind a word names: its id, its adjective or a near word ("bricks", "wooden", "marble").
+    pub(crate) fn from_word(word: &str) -> Option<Tex> {
+        let w = word.trim().to_lowercase();
+        if let Some(t) = Tex::ALL.iter().find(|t| t.id() == w || t.adjective() == w) {
+            return Some(*t);
+        }
+        Some(match w.as_str() {
+            "bricks" | "brickwork" => Tex::Brick,
+            "tile" | "tiling" => Tex::Tiles,
+            "wooden" | "timber" | "planks" | "boards" => Tex::Wood,
+            "marble" | "stones" | "stony" | "cobble" | "cobbles" | "cobblestone" => Tex::Stone,
+            "panel" | "paneled" | "metal" => Tex::Panels,
+            "tin" | "sheet" => Tex::Corrugated,
+            "checkers" | "checked" | "chequered" | "checkerboard" | "chess" => Tex::Checker,
+            "stripe" | "stripy" => Tex::Stripes,
+            "carpets" | "rug" => Tex::Carpet,
+            "plastered" | "stucco" => Tex::Plaster,
+            "mosaics" => Tex::Mosaic,
+            "cladding" | "clapboard" => Tex::Siding,
+            _ => return None,
+        })
+    }
+
+    /// A kind of nature: only the material group it was made for takes it (grass, leaves, water, bark).
+    pub(crate) fn natural_only(self) -> bool {
+        matches!(self, Tex::Grass | Tex::Leaves | Tex::Water | Tex::Bark)
+    }
+}
 
 pub fn image(tex: Tex, seed: u32) -> Image {
     let mut level: Vec<[f32; 3]> = (0..SIZE * SIZE)

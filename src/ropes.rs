@@ -6,7 +6,7 @@
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
-use crate::level::Level;
+use crate::level::{Level, WorldCut};
 use crate::player::{HANG, Player, PlayerSet, Ride};
 use crate::sound::{Sfx, SoundQueue};
 
@@ -55,8 +55,20 @@ fn setup_ropes(
     });
 }
 
-/// The rope goes once the player is off it.
-fn remove_used(mut commands: Commands, player: Single<&Player>, ropes: Query<Entity, With<Rope>>) {
+/// A rope tied where the world changed (its hold cut away or fallen) lets go; the rope goes once the player is
+/// off it.
+fn remove_used(
+    mut commands: Commands,
+    mut player: Single<&mut Player>,
+    ropes: Query<Entity, With<Rope>>,
+    mut cuts: MessageReader<WorldCut>,
+) {
+    let tied = player.rope.as_ref().map(|r| r.b);
+    if let Some(b) = tied
+        && cuts.read().any(|c| c.near(b, 0.3))
+    {
+        player.rope = None;
+    }
     if player.rope.is_none() {
         for e in &ropes {
             commands.entity(e).despawn();

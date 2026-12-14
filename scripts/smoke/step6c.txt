@@ -1,0 +1,201 @@
+# Step 6 (everything else), part 2a: the player's body, flying and ghost mode, teleports and things on call, by
+# the agent's answers. Through a wall in ghost mode first (the world round the start is the same in every run),
+# out of a box when ghost mode ends; flying up 50 m; a tiny and a giant player; more health, fall damage off and
+# on; every teleport; enemy and friendly players and strangers on call; cars called and cleared; artifacts and
+# light sticks on call.
+say arrange
+agent {"settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0, "fly": true}, "say": "Quiet and flying."}
+expect Quiet and flying.
+expect-doc /settings/fly true
+expect-count flying = 1
+
+# A ceiling stops a flying player inside a building; in ghost mode the player passes up through every floor.
+tp-to style:blocks
+look 90 0
+wait 1
+expect-count covered = 1
+expect-count height <= 4
+key Space 2
+expect-count covered = 1
+expect-count height <= 6
+say ghost
+agent {"settings": {"ghost": true}, "say": "Ghost."}
+expect Ghost.
+key Space 2
+expect-count height >= 20
+shot p-ghost-up
+
+# Ghost mode ends inside the street's ground box: the player is put on the free place above.
+tp 0 -0.8 15
+wait 1
+expect-pos 0 -0.8 15 0.3
+say ghost off
+agent {"settings": {"ghost": false}, "say": "Solid."}
+expect Solid.
+wait 1
+expect-pos 0 0 15 0.5
+
+# Flying straight up for 5 s at run speed.
+tp 0 1 15
+look 0 0
+key Space 5
+expect-count height >= 50
+expect-count flying = 1
+shot p-flying
+say land
+agent {"settings": {"fly": false}, "say": "Down."}
+expect Down.
+wait 5
+expect-count height <= 1
+expect-count flying = 0
+
+# A tiny and a giant player, then the normal size.
+say arrange body
+agent {"do": [{"teleport": "home"}], "say": "Home."}
+expect back at the start
+wait 1
+expect-pos 0 0 0 1
+expect-count size >= 160
+expect-count size <= 170
+look 0 0
+say tiny
+agent {"settings": {"player_size": 0.3}, "say": "Tiny."}
+expect Tiny.
+wait 1
+expect-count size <= 55
+expect-count size >= 45
+shot p-tiny
+say giant
+agent {"settings": {"player_size": 4}, "say": "Giant."}
+expect Giant.
+wait 1
+expect-count size >= 600
+shot p-giant
+say normal size
+agent {"settings": {"player_size": 1}, "say": "Normal."}
+expect Normal.
+wait 1
+expect-count size >= 160
+expect-count size <= 170
+
+# Five times the health, three jumps; a 30 m fall without and with fall damage.
+say health
+agent {"settings": {"max_health": 5, "jumps": 3, "fall_damage": false, "god_mode": false}, "say": "Tough."}
+expect Tough.
+expect-count health-max = 500
+expect-count health = 500
+expect-doc /settings/jumps 3
+tp 0 30 15
+wait 4
+expect-count height <= 1
+expect-count health = 500
+say fall damage
+agent {"settings": {"fall_damage": true}, "say": "Careful."}
+expect Careful.
+tp 0 30 15
+wait 4
+expect-count health < 500
+expect-count health > 0
+agent {"settings": {"max_health": 1, "jumps": 1, "god_mode": true}, "say": "Back."}
+expect Back.
+expect-count health-max = 100
+
+# Every teleport.
+tp-to style:blocks view
+say roof
+agent {"do": [{"teleport": "roof"}], "say": "Roof."}
+expect You are on the roof
+expect-count height >= 3
+expect-count covered = 0
+shot t-roof
+say highest
+agent {"do": [{"teleport": "highest"}], "say": "Up."}
+expect You are on the highest place near you
+expect-count height >= 20
+expect-count covered = 0
+say street
+agent {"do": [{"teleport": "street"}], "say": "Down."}
+expect You are on the street
+expect-count height <= 1
+expect-count covered = 0
+say pit
+agent {"do": [{"teleport": "pit rim"}], "say": "Pit."}
+expect You are at the rim of a pit
+expect-count covered = 0
+say pit floor
+agent {"do": [{"teleport": "pit floor"}], "say": "Floor."}
+expect You are on the floor of a pit
+shot t-pit-floor
+say home
+agent {"do": [{"teleport": "home"}], "say": "Home."}
+expect You are back at the start.
+expect-pos 0 0 0 1
+say north
+agent {"settings": {"fly": true}, "do": [{"teleport": {"north": 40, "up": 20}}], "say": "Off."}
+expect m up.
+expect-pos 0 20 -40 1.5
+expect-count height >= 20
+say up without flying
+agent {"settings": {"fly": false}, "do": [{"teleport": {"up": 30}}], "say": "Up."}
+wait 4
+expect-count height <= 25
+say there
+look 0 -10
+agent {"do": [{"teleport": "there"}], "say": "There."}
+expect You are there
+say too far
+agent {"do": [{"teleport": {"east": 2000}}], "say": "Far."}
+expect That is too far
+agent {"do": [{"teleport": "home"}], "say": "Home."}
+expect You are back at the start.
+
+# Artifacts and light sticks on call, then a teleport to an artifact.
+say artifacts
+look 0 0
+agent {"do": [{"spawn": {"what": "artifacts", "count": 2}}, {"spawn": {"what": "light sticks", "count": 4}}]}
+expect Two artifacts are in front of you
+wait 1
+expect-count artifacts >= 2
+expect-count sticks = 4
+say to the artifact
+agent {"do": [{"teleport": "artifact"}], "say": "There."}
+expect You are next to an artifact
+
+# Enemy and friendly players, strangers.
+say players
+agent {"do": [{"teleport": "home"}, {"spawn": {"what": "players", "count": 3, "side": "enemy"}}, {"spawn": {"what": "players", "count": 2, "side": "friend"}}]}
+expect Three enemy players are in front of you
+wait 2
+expect-count enemies:players >= 3
+expect-count friends:players >= 2
+shot c-players
+say clear players
+agent {"do": [{"clear": "players"}], "say": "Gone."}
+expect Gone.
+wait 2
+expect-count rivals = 0
+say strangers
+agent {"do": [{"spawn": {"what": "strangers", "count": 2, "side": "friend"}}, {"spawn": {"what": "strangers", "count": 1, "side": "enemy"}}]}
+expect Two friendly strangers are in front of you
+wait 2
+expect-count friends:strangers >= 2
+expect-count enemies:strangers >= 1
+shot c-strangers
+agent {"do": [{"clear": "strangers"}], "say": "Gone."}
+expect Gone.
+wait 2
+expect-count strangers = 0
+
+# Cars on call and cleared.
+say cars
+agent {"settings": {"cars": 0}, "do": [{"spawn": {"what": "cars", "count": 5}}]}
+expect Five cars are in front of you
+wait 2
+expect-count cars >= 5
+shot c-cars
+say no cars
+agent {"do": [{"clear": "cars"}], "say": "Gone."}
+expect Gone.
+wait 1
+expect-count cars = 0
+quit

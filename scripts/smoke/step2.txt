@@ -1,0 +1,372 @@
+# Step 2 (sides). Part 1: sides in the world, set through the agent's answers. Part 2 (below): the same by
+# typed lines the rules read, spawns with a side, the call for friends, undo and redo. Kinds turn over live, friends fight enemies, neutrals are provoked by a hit, friendly fire, the
+# strangers' and the other players' sides, the document, save / load, reset.
+say arrange the sides
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet streets."}
+expect-doc /settings/provoke true
+expect-doc /settings/friendly_fire false
+expect-doc /settings/rival_neutral_share 0
+expect-doc /sides/strangers "enemy"
+expect-doc /creatures/kinds/0/side "enemy"
+tp 60 0.5 30
+look 90 0
+wait 1
+expect-count creatures = 0
+
+# A kind turns over live: spiders spawned as enemies become friends at once.
+say spawn five spiders
+expect-count kind:spider = 5
+expect-count enemies:spider = 5
+say arrange the sides
+agent {"creatures": [{"name": "spider", "side": "friendly"}], "say": "Spiders are friends."}
+expect Spiders are friends.
+expect-doc /creatures/kinds/1/side "friend"
+expect-count friends:spider = 5
+expect-count enemies:spider = 0
+expect-count friends:creatures = 5
+wait 0.5
+shot friendly-spiders
+say arrange the sides
+agent {"creatures": [{"name": "spider", "side": {"enemy": 1, "neutral": 1}}], "say": "Half."}
+expect-doc /creatures/kinds/1/side {"enemy": 0.5, "neutral": 0.5}
+expect-count friends:spider = 0
+say kill all creatures
+expect-count bodies = 0
+
+# Friends fight enemies: friendly bears against hostile rats, in front of the player.
+say arrange the sides
+agent {"creatures": [{"name": "bear", "share": 0, "side": "friend", "size": 1.5}, {"name": "rat", "share": 0, "health": 0.5}], "say": "Bears for you."}
+say spawn ten rats
+expect-count enemies:rat = 10
+say spawn eight bears
+expect-count friends:bear = 8
+wait 3
+shot bears-and-rats
+wait 9
+expect-count kind:rat < 10
+expect-count friends:bear > 0
+shot after-the-fight
+say kill all creatures
+expect-count bodies = 0
+
+# Neutral horses: a hit provokes the whole pack (enemies for good).
+say arrange the sides
+agent {"creatures": [{"name": "horse", "share": 0, "side": "neutral", "health": 4}], "say": "Horses."}
+look 90 -6
+say spawn three horses
+expect-count neutrals:horse = 3
+wait 0.5
+click
+expect-count enemies:horse = 3
+expect-count neutrals:horse = 0
+say kill all creatures
+expect-count bodies = 0
+
+# Provoking off: a hit neutral pack runs away and stays neutral.
+say arrange the sides
+agent {"settings": {"provoke": false}, "creatures": [{"name": "frog", "share": 0, "side": "neutral", "health": 4, "size": 2}], "say": "Frogs."}
+expect-doc /settings/provoke false
+look 90 -11
+say spawn three frogs
+expect-count neutrals:frog = 3
+wait 0.5
+click
+wait 2
+expect-count neutrals:frog = 3
+expect-count enemies:frog = 0
+say kill all creatures
+expect-count bodies = 0
+
+# Friends: the player's bullets pass them; with friendly fire on a hit provokes them.
+say arrange the sides
+agent {"settings": {"provoke": true}, "creatures": [{"name": "bear", "health": 4}], "say": "Bears again."}
+look 90 -6
+say spawn three bears
+expect-count friends:bear = 3
+wait 0.5
+click
+wait 1
+expect-count friends:bear = 3
+say arrange the sides
+agent {"sides": {"friendly_fire": true}, "say": "Careful."}
+expect Careful.
+expect-doc /settings/friendly_fire true
+wait 0.6
+click
+expect-count enemies:bear = 3
+say kill all creatures
+expect-count bodies = 0
+
+# Three sides at once, 45 creatures that fight (the frame rate of this run is in the log).
+say arrange the sides
+agent {"sides": {"friendly_fire": false}, "creatures": [{"name": "bear", "health": 3, "size": 1}, {"name": "rat", "health": 3, "size": 2}, {"name": "horse", "health": 3}], "say": "A crowd."}
+say spawn twenty rats
+expect-count enemies:rat = 20
+say spawn fifteen bears
+expect-count friends:bear = 15
+say spawn ten horses
+expect-count neutrals:horse = 10
+expect-count creatures >= 40
+wait 2
+expect-count creatures >= 30
+expect-count enemies:creatures >= 1
+expect-count friends:creatures >= 1
+expect-count neutrals:creatures >= 8
+wait 6
+shot three-sides
+say kill all creatures
+expect-count bodies = 0
+
+# The strangers: neutral ones, then friends; the document keeps them.
+say arrange the sides
+agent {"settings": {"strangers": 3}, "sides": {"strangers": "neutral"}, "say": "Neutral strangers."}
+expect-doc /sides/strangers "neutral"
+wait 25
+expect-count neutrals:strangers >= 1
+expect-count enemies:strangers = 0
+say arrange the sides
+agent {"sides": {"strangers": "friend"}, "say": "Friendly strangers."}
+expect Friendly strangers.
+wait 15
+expect-count friends:strangers >= 1
+
+# The other players: all neutral, then turned over live to friends.
+say arrange the sides
+agent {"settings": {"rivals": 2}, "sides": {"players": "neutral"}, "say": "Neutral players."}
+expect-doc /settings/rival_neutral_share 1
+wait 8
+expect-count neutrals:players >= 1
+expect-count enemies:players = 0
+say arrange the sides
+agent {"sides": {"players": "friend"}, "say": "Friendly players."}
+expect-doc /settings/rival_neutral_share 0
+expect-doc /settings/rival_enemy_share 0
+expect-count friends:players >= 1
+expect-count neutrals:players = 0
+dump
+
+# Saved and loaded with the game; a new game puts the design back.
+say arrange the sides
+agent {"creatures": [{"name": "dog", "side": "neutral"}], "sides": {"strangers": "friend"}, "say": "Set."}
+say save game as sided world
+expect Saved
+say new game
+expect-doc /sides/strangers "enemy"
+expect-doc /creatures/kinds/0/side "enemy"
+expect-doc /settings/rival_enemy_share 0.6
+expect-doc /settings/rival_neutral_share 0
+say load game sided world
+expect-doc /sides/strangers "friend"
+expect-doc /creatures/kinds/0/side "neutral"
+expect-doc /settings/rival_enemy_share 0
+say reset everything
+expect-doc /sides/strangers "enemy"
+expect-doc /creatures/kinds/0/side "enemy"
+expect-doc /settings/provoke true
+
+# Part 2: sides by typed lines (the rules, no AI). Quiet streets, three strangers to see the sides of.
+say arrange the stage
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 3, "creature_packs": 0}, "say": "Stage set."}
+tp 60 0.5 30
+look 90 0
+say make the strangers friendly
+expect Done. The strangers are on your side now.
+expect-doc /sides/strangers "friend"
+
+# A kind by voice, live: enemies, friends, neutral, enemies again, a mix.
+say spawn five spiders
+expect-count enemies:spider = 5
+say make the spiders friendly
+expect Done. The spiders are your friends now.
+expect-doc /creatures/kinds/1/side "friend"
+expect-count friends:spider = 5
+wait 0.5
+shot said-friendly-spiders
+say make the spiders neutral
+expect Done. The spiders are neutral now.
+expect-count neutrals:spider = 5
+wait 0.5
+shot said-neutral-spiders
+say the spiders are my enemies
+expect Done. The spiders are your enemies now.
+expect-count enemies:spider = 5
+say are the spiders friendly?
+expect I cannot answer questions without the AI.
+expect-count enemies:spider = 5
+say make the wolves friendly
+expect There are no wolves.
+say half of the spiders are friendly
+expect Done. Half of the spiders are your friends, half are enemies now.
+expect-doc /creatures/kinds/1/side {"enemy": 0.5, "friend": 0.5}
+say kill all creatures
+expect-count bodies = 0
+say spawn ten spiders
+expect-count kind:spider = 10
+expect-count friends:spider = 5
+expect-count enemies:spider >= 2
+wait 0.5
+shot said-half-spiders
+say kill all creatures
+expect-count bodies = 0
+
+# Friends and enemies spawned by voice really fight; the friends are left standing (the other players left
+# from part 1 are made friends, so no enemy player shoots the bears).
+say players are my friends
+expect-doc /settings/rival_enemy_share 0
+say spawn eight friendly bears
+expect friendly bears are in front of you: they fight for you.
+expect-count friends:bear = 8
+say spawn ten hostile rats
+expect-count enemies:rat = 10
+wait 9
+expect-count kind:rat < 10
+expect-count friends:bear > 0
+shot said-bears-and-rats
+say kill all creatures
+expect-count bodies = 0
+
+# A neutral pack spawned by voice: shot once, the whole pack turns hostile and the watch says so.
+look 90 -6
+say spawn three neutral horses
+expect-count neutrals:horse = 3
+wait 0.5
+shot said-neutral-horses
+click
+expect-count enemies:horse = 3
+expect You made the horses angry.
+say kill all creatures
+expect-count bodies = 0
+look 90 0
+
+# The strangers turned friendly at the start: the new ones are on the player's side.
+expect-count friends:strangers >= 1
+say strangers leave me alone
+expect Done. The strangers are neutral now.
+expect-doc /sides/strangers "neutral"
+say the watchers are on my side
+expect-doc /sides/strangers "friend"
+
+# The other players by voice, live.
+say arrange the players
+agent {"settings": {"rivals": 2}, "say": "Players."}
+wait 8
+say make the players neutral
+expect Done. The other players are neutral now.
+expect-count neutrals:players >= 1
+expect-count enemies:players = 0
+say players are my friends
+expect-count friends:players >= 1
+expect-count neutrals:players = 0
+say half of the players are neutral
+expect-doc /settings/rival_neutral_share 0.5
+say players are my friends
+expect-doc /settings/rival_neutral_share 0
+expect-doc /settings/rival_enemy_share 0
+
+# The call for friends: friendly bears left behind come to the player and stay near.
+say spawn four friendly bears
+expect-count friends:bear = 4
+tp 22 0.5 30
+wait 1
+expect-count near:bear = 0
+say friends, to me
+expect friends are coming.
+wait 9
+expect-count near:bear >= 3
+shot said-rally
+say kill all creatures
+expect-count bodies = 0
+
+# Everyone at once: friends, peace, war; the switches.
+say everyone is my friend
+expect Done. Everyone is your friend now.
+expect-doc /sides/strangers "friend"
+expect-doc /creatures/kinds/0/side "friend"
+expect-doc /settings/rival_enemy_share 0
+say world peace
+expect Done. Everyone is neutral now
+expect-doc /settings/rival_neutral_share 1
+expect-doc /sides/strangers "neutral"
+say war
+expect Done. Everyone is your enemy now.
+expect-doc /settings/rival_enemy_share 1
+expect-doc /settings/rival_neutral_share 0
+expect-doc /creatures/kinds/0/side "enemy"
+say friendly fire on
+expect Done. Friendly fire is on.
+expect-doc /settings/friendly_fire true
+say neutrals never fight back
+expect-doc /settings/provoke false
+say neutrals fight back again
+expect-doc /settings/provoke true
+say friendly fire off
+expect-doc /settings/friendly_fire false
+say who is on my side?
+expect Against you: the strangers
+
+# (The dogs come by themselves no more: their packs are off, so they are on no side.)
+
+# Undo and redo: a misread line is easy to take back.
+say make the dogs neutral
+expect-doc /creatures/kinds/0/side "neutral"
+say make the strangers friendly
+expect-doc /sides/strangers "friend"
+say undo
+expect Undone: the strangers are your enemies now.
+expect-doc /sides/strangers "enemy"
+expect-doc /creatures/kinds/0/side "neutral"
+say take that back
+expect-doc /creatures/kinds/0/side "enemy"
+say redo
+expect Redone: the dogs are neutral now.
+expect-doc /creatures/kinds/0/side "neutral"
+say spawn two rats
+say undo
+expect cannot be undone
+expect-doc /creatures/kinds/0/side "neutral"
+say undo
+expect-doc /creatures/kinds/0/side "enemy"
+say kill all creatures
+expect-count bodies = 0
+
+# The agent's answers: a kind's side, the sides section, a pack with a side, the call, undo.
+say spiders fight for me, dogs stay away from me
+agent {"creatures": [{"name": "spider", "side": "ally"}, {"name": "dog", "side": "peaceful"}], "say": "Spiders for you, dogs away."}
+expect Spiders for you, dogs away.
+expect-doc /creatures/kinds/1/side "friend"
+expect-doc /creatures/kinds/0/side "neutral"
+say arrange the backup
+agent {"do": [{"spawn": {"kind": "bear", "count": 3, "side": "friend"}}, "rally"], "say": "Bears for you."}
+expect Bears for you.
+expect-count friends:bear = 3
+say everyone is my friend
+agent {"sides": {"everyone": "friendly"}, "say": "Peace."}
+expect-doc /sides/strangers "friend"
+expect-doc /settings/rival_enemy_share 0
+say take that back
+agent {"undo": true, "say": "Taken back."}
+expect Taken back.
+expect-doc /sides/strangers "enemy"
+say kill all creatures
+expect-count bodies = 0
+
+# Saved and loaded with the game by voice; a new game puts the design back.
+say make the dogs friendly
+say make the strangers neutral
+say half of the players are neutral
+say save game as voice sides
+expect Saved
+say new game
+expect-doc /creatures/kinds/0/side "enemy"
+expect-doc /sides/strangers "enemy"
+expect-doc /settings/rival_neutral_share 0
+say load game voice sides
+expect-doc /creatures/kinds/0/side "friend"
+expect-doc /sides/strangers "neutral"
+expect-doc /settings/rival_neutral_share 0.5
+say undo
+expect-doc /sides/strangers "enemy"
+say reset everything
+expect-doc /creatures/kinds/0/side "enemy"
+dump
+quit

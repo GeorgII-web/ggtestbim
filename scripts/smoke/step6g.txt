@@ -1,0 +1,103 @@
+# Step 6 (everything else), part 3c: the rules of a game by typed lines the rules read (no AI): goals, time
+# limits, lives, the start of a round, a new round, "what is my goal?" answered without the AI; then a small
+# game made by voice from the design, saved, a new game, loaded and played to its win.
+say arrange
+agent {"settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0}, "say": "Quiet."}
+expect Quiet.
+
+# Goals.
+say what is my goal?
+expect You have no goal
+say the goal is to collect ten artifacts
+expect The goal: collect 10 artifacts
+expect-doc /rules/goal artifacts
+expect-doc /rules/count 10
+say win by killing twenty spiders
+expect-doc /rules/goal kills
+expect-doc /rules/kind spider
+expect-doc /rules/count 20
+say survive for five minutes
+expect-doc /rules/goal survive
+expect-doc /rules/count 5
+say I win when I reach 200 meters
+expect-doc /rules/goal height
+expect-doc /rules/count 200
+say what is my goal?
+expect Your goal
+say no goal
+expect There is no goal now.
+expect-doc /rules/goal none
+
+# Time, lives and the start of a round.
+say a time limit of three minutes
+expect-doc /rules/time_limit 3
+say no time limit
+expect-doc /rules/time_limit 0
+say three lives
+expect Three lives
+expect-doc /rules/lives 3
+expect-count lives = 3
+say one life
+expect-doc /rules/lives 1
+say endless lives
+expect-doc /rules/lives 0
+say the game starts at midnight
+expect A round starts at midnight.
+expect-doc /rules/start_hour 0
+say start with 50 health
+expect-doc /rules/start_health 0.5
+# Every change of the rules started a new round: 13 so far.
+expect-count round = 13
+say restart the round
+expect A new round starts.
+expect-count round = 14
+say I have three lives
+expect-doc /rules/lives 0
+say the goal is too hard
+expect-doc /rules/goal none
+say undo
+expect cannot be undone
+say undo
+expect Undone
+expect-doc /rules/start_health 1
+say what is my goal?
+expect You have no goal
+
+# A small game by voice from the design.
+say new game
+expect-doc /rules/lives 0
+say snow city
+expect Snow world.
+expect-doc /city/colors/grass "#f6f9fc"
+say giant spiders, hostile
+expect Spiders join the dogs
+expect-doc /creatures/kinds/1/base spider
+expect-doc /creatures/kinds/1/size 2
+expect-doc /creatures/kinds/1/side enemy
+say the goal is to collect two artifacts
+expect The goal: collect 2 artifacts
+say three lives
+expect-count lives = 3
+say save game as spider winter
+expect-title WATCH - spider winter
+say new game
+expect-doc /rules/goal none
+say load game spider winter
+expect-doc /rules/goal artifacts
+expect-doc /rules/count 2
+expect-doc /rules/lives 3
+expect-doc /city/colors/grass "#f6f9fc"
+expect-doc /creatures/kinds/1/size 2
+say what is my goal?
+expect Your goal: collect 2 artifacts
+tp 0 0 15
+look 0 0
+wait 1
+say drop two artifacts here
+expect Two artifacts are in front of you
+wait 1
+shot g-spider-winter
+key KeyW 1
+expect-count progress = 2
+expect-count won = 1
+shot g-won

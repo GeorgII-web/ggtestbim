@@ -102,7 +102,8 @@ expect-count kind:wisp = 6
 look 90 8
 wait 0.3
 shot wisps
-agent {"pet_kind": "titan", "settings": {"pets": 2}, "say": "Titans."}
+# Size-30 titans would smash the city since step 4 (and bury the zoo); here they only stand and are counted.
+agent {"pet_kind": "titan", "settings": {"pets": 2, "smash_size": 0}, "say": "Titans."}
 expect-doc /pet_kind titan
 wait 3
 expect-count pets = 2
@@ -212,7 +213,7 @@ expect New game. Everything is as designed.
 agent {"params": {"dogs_grace": 0, "dogs_spawn_every": 0.5}, "settings": {"tame_share": 1, "god_mode": true, "rivals": 0}, "say": "Stage set."}
 expect Stage set.
 say add giant spiders
-expect Done. Spiders join the dogs.
+expect Done. Spiders join the dogs, the spiders are 2 times their normal size.
 expect-doc /creatures/kinds/0/name dog
 expect-doc /creatures/kinds/1/name spider
 expect-doc /creatures/kinds/1/size 2
@@ -619,4 +620,213 @@ say spawn 30 rats
 expect No room for more creatures: 100 live already.
 say kill all creatures
 expect Done. Every creature around you drops dead.
+
+# What a second review found read wrongly. A number next to the packs is the number of packs, as before.
+say new game
+expect New game. Everything is as designed.
+agent {"params": {"dogs_grace": 0}, "settings": {"creature_packs": 0, "tame_share": 1, "god_mode": true, "rivals": 0}, "say": "Stage set."}
+expect Stage set.
+tp 60 0.5 30
+look 90 -3
+say set 3 dog packs
+expect The number of packs is at 3
+expect-doc /settings/creature_packs 3
+say give me 5 minutes without dogs
+expect The number of packs is zero now
+expect-doc /settings/creature_packs 0
+say kill all creatures
+expect Done. Every creature around you drops dead.
+
+# Pets: an ordinary word is no creature, an unknown creature before "pet" is one, a "no" or "drop" that
+# does not govern the pets sends none away.
+say give me a pet quickly
+expect A pet is coming to you
+expect-doc /settings/pets 1
+say give me a unicorn as a pet
+expect I know no creature called unicorn.
+expect-doc /settings/pets 1
+say no, give me a pet dragon
+expect your pets are dragons
+expect-doc /pet_kind dragon
+expect-doc /settings/pets 2
+say drop a pet dragon here
+expect-doc /settings/pets 3
+say I have no pets, give me two
+expect-doc /settings/pets 2
+say no pets
+expect Done. No pets now.
+
+# A line that says how things are, and a question about what creatures can do, change nothing.
+say add spiders and bears
+expect-count kinds = 4
+say there are no spiders here
+expect I cannot answer questions without the AI.
+say I see no spiders
+expect I cannot answer questions without the AI.
+say the dogs are more dangerous than the spiders
+expect I cannot answer questions without the AI.
+say the spiders have more legs than the dogs
+expect I cannot answer questions without the AI.
+say the dogs want to kill me
+expect I cannot answer questions without the AI.
+say Can spiders have no legs?
+expect I cannot answer questions without the AI.
+expect-count kinds = 4
+expect-doc /creatures/kinds/0/bite 1
+expect-doc /creatures/kinds/2/name spider
+expect-doc /creatures/kinds/2/legs 8
+expect-doc /creatures/kinds/2/share 1
+
+# The pack size of one kind is its own number, not its body's size.
+say set the pack size of the spiders to 3
+expect The pack size of the spiders is 3 times normal
+expect-doc /creatures/kinds/2/pack_size 3
+expect-doc /creatures/kinds/2/size 1
+say make the packs of the spiders twice as big
+expect-doc /creatures/kinds/2/pack_size 4
+expect-doc /creatures/kinds/2/size 1
+
+# What a line says of two kinds, or of creatures and trees, both get.
+say make the dogs purple and the spiders too
+expect-doc /creatures/kinds/0/color purple
+expect-doc /creatures/kinds/2/color purple
+expect-doc /creatures/kinds/3/color natural
+say make the bears blue and the trees red
+expect-doc /creatures/kinds/3/color blue
+expect-doc /trees/color red
+say I want the bears to be rats
+expect The bears are gone, rats join
+expect-doc /creatures/kinds/3/name rat
+
+# Who is spared lives: a kill with an exception ends the others, and a part that says who stays takes
+# nothing away.
+say spawn three spiders
+wait 0.7
+say spawn three rats
+wait 0.7
+expect-count kind:spider = 3
+expect-count kind:rat = 3
+say kill the spiders and spare the rats
+expect Done. The spiders around you drop dead.
+expect-count kind:spider = 0
+expect-count kind:rat = 3
+say spawn three spiders
+wait 0.7
+say kill everything except the spiders
+expect The rats around you drop dead
+expect-count kind:rat = 0
+expect-count kind:spider = 3
+say spawn three rats
+wait 0.7
+say kill all but the rats
+expect-count kind:spider = 0
+expect-count kind:rat = 3
+say kill the rats, my pets stay
+expect Done. The rats around you drop dead.
+say remove the dogs, keep the spiders and the rats
+expect Done. The dogs are gone.
+expect-count kinds = 3
+say add dogs
+say remove everything except the spiders and the rats
+expect Done. The creatures are spiders and rats.
+expect-count kinds = 2
+expect-doc /creatures/kinds/0/name spider
+expect-doc /creatures/kinds/1/name rat
+say add dogs
+say keep only the spiders and rats
+expect Done. The creatures are spiders and rats.
+expect-count kinds = 2
+say kill the spiders spare the rats
+expect I do not understand that wish without the AI.
+expect-count kinds = 2
+
+# What a third review found read wrongly. The list after "only" or an exception goes on over "and": every
+# kind named stays, and so do the kinds named right before those that stay.
+say add dogs
+expect-count kinds = 3
+say only the spiders and the rats should stay
+expect Done. The creatures are spiders and rats.
+expect-count kinds = 2
+say add dogs
+say except for the spiders and the rats remove everything
+expect Done. The creatures are spiders and rats.
+expect-count kinds = 2
+say add dogs
+say remove the dogs, the spiders and the rats stay
+expect Done. The dogs are gone.
+expect-count kinds = 2
+expect-doc /creatures/kinds/0/name spider
+expect-doc /creatures/kinds/1/name rat
+
+# "Off" before the pets turns them off, as the old rule has it.
+say give me two pets
+expect-doc /settings/pets 2
+say turn off the pets
+expect Done. No pets now.
+expect-doc /settings/pets 0
+
+# A kill with an exception the rules do not read kills nothing; with the pets excepted the kind named dies
+# alone.
+say spawn three spiders
+wait 0.7
+say spawn three rats
+wait 0.7
+say kill all spiders except one
+expect I did not understand: except.
+expect-count kind:spider = 3
+expect-count kind:rat = 3
+say kill the spiders except my pets
+expect Done. The spiders around you drop dead.
+expect-count kind:spider = 0
+expect-count kind:rat = 3
+
+# What the creatures do or got, and what the player sees, is no wish.
+say the rats kill me every time
+expect I cannot answer questions without the AI.
+say the spiders have no legs
+expect I cannot answer questions without the AI.
+say the spiders got more legs
+expect I cannot answer questions without the AI.
+say no spiders here
+expect I cannot answer questions without the AI.
+say my pets kill the rats
+expect I cannot answer questions without the AI.
+expect-count kinds = 2
+expect-count kind:rat = 3
+expect-doc /creatures/kinds/0/legs 8
+
+# A short wish after a remark is carried out, and what there is too much of is no wish for it; a staying
+# word about the player spares no creature.
+say the spiders are too big, half the size please
+expect Done. The spiders are 0.5 times their normal size.
+expect-doc /creatures/kinds/0/size 0.5
+say there are too many rats, fewer please
+expect The share of the rats is 0.67
+say I'm bored, more rats
+expect The share of the rats is 1
+say the spiders are too fast, no doubt
+expect I cannot answer questions without the AI.
+expect-doc /creatures/kinds/0/speed 1
+say kill the rats, I want to live
+expect Done. The rats around you drop dead. I did not understand: live.
+expect-count kind:rat = 0
+
+# What the pets shall be like is their kind's; a word after "my pets" is no creature's name.
+say give me a pet dragon
+expect-doc /pet_kind dragon
+say make my pets glow
+expect Done. The dragons glow now.
+expect-doc /creatures/kinds/0/glow 0
+expect-doc /creatures/kinds/2/glow 0.8
+say make my pet invisible
+expect I did not understand: invisible.
+expect-doc /settings/pets 1
+
+# What creatures shall do to another kind turns none into it.
+say I want the spiders to be eating the rats
+expect I did not understand: eating.
+expect-count kinds = 3
+expect-doc /creatures/kinds/0/name spider
+say no pets
+expect Done. No pets now.
 dump

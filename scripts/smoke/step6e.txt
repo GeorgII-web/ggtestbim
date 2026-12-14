@@ -1,0 +1,206 @@
+# Step 6 (everything else), part 3a: the world by typed lines the rules read (no AI): cars, weather and
+# clouds, strangers and other players, lights, sound and screen, the dogs' style; questions and remarks left
+# alone; undo of a setting; the frame rate with full weather, five times the cars and a flying player.
+say arrange
+agent {"settings": {"god_mode": true, "creature_packs": 0, "rivals": 0}, "say": "Quiet."}
+expect Quiet.
+tp 0 0 15
+look 0 0
+wait 2
+dump
+
+# Cars.
+say more cars
+expect Done.
+expect-doc /settings/cars 1.5
+say no cars
+expect-doc /settings/cars 0
+wait 1
+expect-count cars = 0
+say normal cars
+expect as many cars as designed
+expect-doc /settings/cars 1
+say twice as many cars
+expect-doc /settings/cars 2
+say faster cars
+expect-doc /settings/car_speed 1.5
+say slow traffic
+expect-doc /settings/car_speed 1
+say make the cars trucks
+expect The cars are trucks now
+expect-doc /settings/car_size 3
+say red and yellow cars
+expect red and yellow
+expect-doc /world/car_colors ["red","yellow"]
+say spawn ten cars
+expect Ten cars
+expect-count cars >= 10
+wait 1
+shot w-trucks
+say cars do not stop for me
+expect-doc /settings/reckless_cars true
+say stop the traffic
+expect-doc /settings/parked_cars true
+wait 2
+expect-count car-speed = 0
+say cars drive again
+expect-doc /settings/parked_cars false
+say tiny cars
+expect-doc /settings/car_size 0.5
+say the cars are too fast
+expect-doc /settings/car_speed 1
+say normal cars
+expect-doc /settings/car_size 1
+expect-doc /settings/reckless_cars false
+expect-doc /world/car_colors []
+say remove all cars
+expect-count cars = 0
+
+# Weather and clouds.
+say make it rain
+expect It is raining
+expect-doc /weather/kind rain
+expect-count weather:rain = 1
+wait 2
+expect-count particles > 100
+shot w-rain
+say heavy rain
+expect-doc /weather/strength 2.5
+say is it raining?
+expect-doc /weather/kind rain
+say stop the rain
+expect-doc /weather/kind clear
+expect-count weather:rain = 0
+expect-count weather:storm = 0
+say let it snow
+expect-count weather:snow = 1
+wait 2
+shot w-snow
+say a thunderstorm
+expect-count weather:storm = 1
+wait 2
+shot w-storm
+say clear weather
+expect-doc /weather/kind clear
+expect-count weather:rain = 0
+expect-count weather:storm = 0
+say more clouds
+expect-count clouds > 60
+say no clouds
+expect-count clouds = 0
+say cloudy
+expect-count clouds > 45
+say a clear sky
+expect-count clouds = 0
+say bigger clouds
+expect-doc /settings/cloud_size 1.5
+say low clouds
+expect-doc /settings/cloud_height 0.5
+say more wind
+expect-doc /settings/wind 1.5
+say sunny
+expect-doc /weather/kind clear
+
+# Strangers and other players.
+say giant strangers
+expect-doc /settings/stranger_size 2
+say red strangers
+expect-doc /world/stranger_color red
+say strangers with blue eyes
+expect-doc /world/stranger_eyes blue
+say faster strangers
+expect-doc /settings/stranger_speed 1.5
+say tougher strangers
+expect-doc /settings/stranger_health 1.5
+say giant soldiers
+expect-doc /settings/rival_size 2
+say small players
+expect-doc /settings/rival_size 0.7
+
+# Lights.
+say a red flashlight
+expect-doc /world/flashlight_color red
+say a brighter flashlight
+expect-doc /settings/flashlight_brightness 1.5
+say blue light sticks
+expect-doc /world/light_stick_color blue
+say brighter light sticks
+expect-doc /settings/light_stick_brightness 1.5
+say more light sticks at once
+expect-doc /settings/light_sticks 15
+say green artifacts
+expect-doc /world/artifact_color green
+say more artifacts in the pits
+expect-doc /settings/artifacts_per_pit 1.5
+say no artifacts
+expect-doc /settings/artifacts_per_pit 0
+
+# Sound and screen.
+say louder
+expect-doc /settings/volume 1.5
+say half volume
+expect-doc /settings/volume 0.5
+say mute the game
+expect-doc /settings/volume 0
+say sound on
+expect-doc /settings/volume 1
+say stop talking
+expect-doc /settings/voice false
+say talk again
+expect-doc /settings/voice true
+say speak slower
+expect-doc /settings/voice_speed -1
+say hide the radar
+expect-doc /settings/radar false
+say bigger radar range
+expect-doc /settings/radar_range 90
+say hide the compass
+expect-doc /settings/compass false
+say no crosshair
+expect-doc /settings/crosshair false
+shot w-no-radar
+say hide the hud
+expect-doc /settings/health_bar false
+shot w-clean-screen
+say show everything
+expect-doc /settings/radar true
+expect-doc /settings/compass true
+say field of view 100
+expect-count fov = 100
+say narrow view
+expect-count fov = 80
+say undo
+expect Undone
+expect-count fov = 100
+
+# The dogs' style.
+say make the packs hunters
+expect-doc /world/director hunters
+say give me a break
+expect-doc /world/director lull
+say let the dogs decide again
+expect-doc /world/director auto
+
+# The frame rate: the design here, then a storm at full strength, five times the cars (the world
+# around is made anew after a trip away, so every chunk gets its cars) and the player flying.
+say reset everything
+expect-doc /settings/cars 1
+tp 0 0 15
+look 0 0
+wait 4
+dump
+expect-count fps >= 55
+say a storm
+agent {"settings": {"cars": 5, "fly": true}, "weather": {"kind": "storm", "strength": 3}, "say": "Busy."}
+expect Busy.
+tp 600 30 15
+wait 3
+tp 0 10 15
+look 0 0
+wait 5
+expect-count cars > 15
+expect-count particles > 400
+expect-count flying = 1
+dump
+shot w-full-weather
+expect-count fps >= 55

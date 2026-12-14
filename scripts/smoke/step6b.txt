@@ -1,0 +1,116 @@
+# Step 6 (everything else), part 1b: strangers, other players, lights, artifacts, sound, the screen and the director
+# by the agent's answers. Giant red strangers with blue eyes, giant other players, a red flashlight at night, blue
+# light sticks, green artifacts, the HUD parts hidden and shown, a wide field of view (the optic's zoom on top),
+# the volume and the voice, a fixed dogs' style; undo; save / new game / load.
+say arrange scene one
+agent {"params": {"dogs_grace": 0, "watchers_spawn_every_lo": 0.5, "watchers_spawn_every_hi": 1, "rivals_spawn_every": 0.5}, "settings": {"god_mode": true, "creature_packs": 0}, "say": "Quiet streets."}
+expect Quiet streets.
+expect-doc /settings/stranger_size 1
+expect-doc /settings/field_of_view 75
+expect-count fov = 75
+
+# Giant red strangers with blue eyes; one looked at from above and off.
+say arrange scene two
+agent {"set": {"stranger_size": 3, "stranger_speed": 1.5, "stranger_health": 2, "strangers": 3}, "world": {"stranger_color": "red", "stranger_eyes": "blue"}, "say": "Giants."}
+expect Giants.
+expect-doc /world/stranger_color "red"
+expect-doc /world/stranger_eyes "blue"
+expect-doc /settings/stranger_size 3
+tp 60 0.5 30
+wait 8
+expect-count strangers >= 1
+tp-to stranger
+shot s-giant-stranger
+wait 2
+tp-to stranger
+shot s-giant-stranger-2
+
+# Giant other players, all enemies, looked at from above and off.
+say arrange scene three
+agent {"set": {"rival_size": 3, "rivals": 3, "strangers": 0}, "say": "Giant soldiers."}
+expect Giant soldiers.
+expect-doc /settings/rival_size 3
+wait 8
+expect-count rivals >= 1
+tp-to rival
+shot s-giant-rival
+wait 3
+tp-to rival
+shot s-giant-rival-2
+say arrange scene four
+agent {"set": {"rivals": 0, "rival_size": 1, "stranger_size": 1}, "say": "Gone."}
+expect Gone.
+
+# A red, brighter flashlight and blue light sticks at night.
+say make it night
+tp 60 0.5 30
+look 90 -10
+say arrange scene five
+agent {"set": {"flashlight_brightness": 2, "light_stick_brightness": 2, "light_sticks": 20}, "world": {"flashlight_color": "red", "light_stick_color": "blue"}, "say": "Lights."}
+expect Lights.
+expect-doc /world/flashlight_color "red"
+expect-doc /world/light_stick_color "blue"
+expect-doc /settings/light_sticks 20
+key KeyF
+wait 1
+shot s-red-flashlight
+key KeyF
+look 0 -20
+key Digit4
+wait 0.5
+look 120 -20
+key Digit4
+wait 0.5
+look 200 -20
+key Digit4
+wait 2
+look 120 -30
+shot s-blue-sticks
+
+# Green artifacts, three to a pit (new pits), by day.
+say make it noon
+say arrange scene six
+agent {"set": {"artifacts_per_pit": 3}, "world": {"artifact_color": "green"}, "say": "Green artifacts."}
+expect Green artifacts.
+expect-doc /world/artifact_color "green"
+expect-doc /settings/artifacts_per_pit 3
+
+# The parts of the screen hidden, then shown; a wide field of view, the optic's zoom on top of it.
+tp 60 0.5 30
+look 90 0
+say arrange scene seven
+agent {"set": {"radar": false, "compass": false, "crosshair": false, "fps_clock": false, "health_bar": false}, "say": "Clean screen."}
+expect Clean screen.
+expect-doc /settings/radar false
+wait 0.5
+shot s-hud-hidden
+say arrange scene eight
+agent {"set": {"radar": true, "compass": true, "crosshair": true, "fps_clock": true, "health_bar": true, "radar_range": 150, "field_of_view": 110}, "say": "Wide view."}
+expect Wide view.
+expect-count fov = 110
+expect-doc /settings/radar_range 150
+shot s-wide-view
+say undo
+expect-count fov = 75
+
+# The volume, the voice and the dogs' style (a scripted run stays silent whatever they say).
+say arrange scene nine
+agent {"set": {"volume": 0.5, "voice": false, "voice_speed": -2}, "world": {"director": "hunters"}, "say": "Quiet hunters."}
+expect Quiet hunters.
+expect-doc /settings/volume 0.5
+expect-doc /settings/voice false
+expect-doc /settings/voice_speed -2
+expect-doc /world/director "hunters"
+
+# Saved with the game; a new game is as designed; loading brings it back.
+say save game as world colours
+say new game
+expect-doc /world/stranger_color "natural"
+expect-doc /settings/radar_range 60
+say load game world colours
+expect-doc /world/stranger_color "red"
+expect-doc /world/director "hunters"
+expect-doc /world/light_stick_color "blue"
+expect-doc /settings/voice false
+say new game
+expect-doc /world/director "auto"

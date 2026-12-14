@@ -6,6 +6,13 @@
 //! along it toward / away from where the view points, Space lets go; at the rope's far end the player climbs
 //! onto the surface it is tied to when there is room (over a parapet or a ledge too), else lets go.
 //! Click grabs the mouse, Esc releases it.
+//! The body follows the player's settings (`Knob::PlayerSize`: eye height, width, crouch, step-up and jump
+//! scale with it; a size that does not fit where the player stands puts the player on the free place above,
+//! `free_above`), full health (`Knob::MaxHealth`, the health keeps its share), jumps in a row
+//! (`Knob::Jumps`: the extra ones in the air), fall damage (a switch) and the walk speed. Flying
+//! (`Knob::Fly`): no gravity, W / S / A / D along the view, Space up, Ctrl down, at the run speed times
+//! `Knob::FlySpeed`, collisions stay; ghost mode (`Knob::Ghost`) flies through every box and puts the player
+//! on the free place above when it ends inside one.
 
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
@@ -117,7 +124,10 @@ pub(crate) const FOV: f32 = 75.0 * std::f32::consts::PI / 180.0;
 fn MAX_SUBSTEP() -> f32 {
     crate::params::get(crate::params::PLAYER_MAX_SUBSTEP)
 }
-const SPAWN: Vec3 = Vec3::new(0.0, 0.5, 0.0);
+/// Where the player starts and respawns (a teleport "home" too).
+pub(crate) const SPAWN: Vec3 = Vec3::new(0.0, 0.5, 0.0);
+/// The deepest a ghost may fly (below the streets, the pits' floors are far above it).
+const GHOST_FLOOR: f32 = -100.0;
 /// Hands above the feet while hanging on a rope; speed along a rope.
 #[allow(non_snake_case)]
 #[inline]
@@ -185,6 +195,16 @@ pub struct Player {
     pub(crate) god: bool,
     /// On a rope.
     pub(crate) rope: Option<Ride>,
+    /// The body's size (`Knob::PlayerSize`, 1 as designed) and full health (`Knob::MaxHealth` × 100).
+    size: f32,
+    max_health: f32,
+    /// Jumps made in the air since the feet left the ground.
+    air_jumps: u32,
+    /// Flying (fly or ghost mode on), and passing through boxes (ghost mode).
+    flying: bool,
+    ghost: bool,
+    /// A hard landing hurts (`Knob::FallDamage`).
+    fall_damage: bool,
 }
 
 /// How the player moves right now, for the gun's spread.
@@ -209,8 +229,10 @@ fn FALL_DAMAGE() -> f32 {
     crate::params::get(crate::params::PLAYER_FALL_DAMAGE)
 }
 impl Player {
+    /// Takes `amount` of health. No damage (none, or god mode) is no hurt: health regeneration goes on (a
+    /// blast behind cover or the player's own blast with self damage off).
     pub(crate) fn hurt(&mut self, amount: f32) {
-        if self.god {
+        if self.god || amount.is_nan() || amount <= 0.0 {
             return;
         }
         self.health = (self.health - amount).max(0.0);
@@ -221,7 +243,7 @@ impl Player {
     pub(crate) fn respawn(&mut self) {
         self.pos = SPAWN;
         self.vel = Vec3::ZERO;
-        self.health = MAX_HEALTH;
+        self.health = self.max_health;
         self.since_hurt = f32::MAX;
         self.dead = false;
         self.since_spawn = 0.0;
@@ -238,6 +260,68 @@ impl Player {
         self.pos = pos;
         self.vel = Vec3::ZERO;
         self.rope = None;
+        self.air_jumps = 0;
+    }
+
+    /// The body's half width.
+    pub(crate) fn radius(&self) -> f32 {
+        RADIUS() * self.size
+    }
+
+    /// The standing body's height, and the eye's height above the feet when standing.
+    pub(crate) fn stand(&self) -> f32 {
+        STAND() * self.size
+    }
+    pub(crate) fn eye_height(&self) -> f32 {
+        (STAND() - EYE_DROP()) * self.size
+    }
+
+    /// Full health (100 × `Knob::MaxHealth`).
+    pub(crate) fn max_health(&self) -> f32 {
+        self.max_health
+    }
+
+    /// Flying (fly or ghost mode).
+    pub(crate) fn flying(&self) -> bool {
+        self.flying
+    }
+
+    /// The feet stand on something (not falling, not flying above the ground).
+    pub(crate) fn standing(&self) -> bool {
+        self.grounded && self.rope.is_none()
+    }
+
+    /// Where the view points (a unit vector).
+    pub(crate) fn view(&self) -> Vec3 {
+        Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, 0.0) * Vec3::NEG_Z
+    }
+
+    /// A blast's push: the speed is added and the player leaves the ground (a hard one, above 4 m/s, also
+    /// the rope).
+    pub(crate) fn push(&mut self, dv: Vec3) {
+        if !dv.is_finite() || self.dead {
+            return;
+        }
+        self.vel += dv;
+        if dv.y > 0.0 {
+            self.grounded = false;
+            self.air_time = JUMP_GRACE() + 1.0;
+        }
+        if dv.length() > 4.0 {
+            self.rope = None;
+        }
+    }
+
+    /// The body's box now (standing or crouched).
+    pub(crate) fn body(&self) -> Aabb {
+        body(self.pos, self.radius(), self.height)
+    }
+
+    /// Pushed out on top of what crushes it (god mode under a falling floor): the feet at `y`, not falling.
+    pub(crate) fn lift_to(&mut self, y: f32) {
+        self.pos.y = y;
+        self.vel.y = self.vel.y.max(0.0);
+        self.rope = None;
     }
 
     /// Turns the view (a scripted run's `look`): `heading` in degrees as the compass shows it (0 north = -z,
@@ -247,13 +331,18 @@ impl Player {
         self.pitch = pitch.to_radians().clamp(-1.54, 1.54);
     }
 
+    /// Kicks the view up by an angle in radians (a weapon's recoil).
+    pub(crate) fn kick(&mut self, rad: f32) {
+        self.pitch = (self.pitch + rad).clamp(-1.54, 1.54);
+    }
+
     /// Horizontal speed in m/s.
     pub(crate) fn ground_speed(&self) -> f32 {
         Vec2::new(self.vel.x, self.vel.z).length()
     }
 
     pub(crate) fn crouched(&self) -> bool {
-        self.height < STAND()
+        self.height < self.stand() - 1e-4
     }
 
     pub(crate) fn motion(&self) -> Motion {
@@ -306,6 +395,12 @@ fn spawn_player(mut commands: Commands) {
             since_spawn: 0.0,
             god: false,
             rope: None,
+            size: 1.0,
+            max_health: MAX_HEALTH,
+            air_jumps: 0,
+            flying: false,
+            ghost: false,
+            fall_damage: true,
         },
     ));
 }
@@ -390,12 +485,35 @@ fn walk(
     }
     p.god = tuning.on(Knob::God);
     let dt = time.delta_secs().min(1.0 / 30.0);
+    // The body as the settings have it: full health keeps the share of health there is.
+    let max = MAX_HEALTH * tuning.get(Knob::MaxHealth);
+    if max != p.max_health {
+        p.health = (p.health * max / p.max_health.max(1.0)).clamp(0.0, max);
+        if p.health <= 0.0 && !p.dead {
+            p.health = 1.0;
+        }
+        p.max_health = max;
+    }
+    p.fall_damage = tuning.on(Knob::FallDamage);
+    let was_ghost = p.ghost;
+    p.ghost = tuning.on(Knob::Ghost);
+    p.flying = p.ghost || tuning.on(Knob::Fly);
+    let resized = tuning.get(Knob::PlayerSize) != p.size;
+    if resized {
+        let k = tuning.get(Knob::PlayerSize) / p.size;
+        p.size = tuning.get(Knob::PlayerSize);
+        p.height = p.stand();
+        p.eye *= k;
+    }
+    if p.flying {
+        p.rope = None;
+    }
     // Dead: the body stays where it fell until the respawn.
     if p.dead {
         return;
     }
     p.since_spawn += dt;
-    if keys.just_pressed(KeyCode::KeyN) || p.pos.y < -30.0 {
+    if keys.just_pressed(KeyCode::KeyN) || (!p.flying && p.pos.y < -30.0) {
         p.pos = SPAWN;
         p.vel = Vec3::ZERO;
         p.since_spawn = 0.0;
@@ -407,13 +525,25 @@ fn walk(
         tf.translation = p.pos + Vec3::Y * (p.eye - p.dip);
         return;
     }
+    // A new size, or the end of ghost mode, inside a box: onto the free place above.
+    if (resized || (was_ghost && !p.ghost)) && !p.ghost {
+        let mut all = level.near(p.pos);
+        all.push(&cars.0);
+        all.push(&props.0);
+        let (r, h) = (p.radius(), p.height);
+        let free = free_above(&all, p.pos, r, h);
+        if free != p.pos {
+            p.pos = free;
+            p.vel = Vec3::ZERO;
+        }
+    }
     // One pass over the nearby chunks, cars and props keeps only the boxes this frame's move can touch;
     // the substeps then test a few dozen boxes instead of tens of thousands.
     let reach = {
         let span = p.vel.abs() * dt + Vec3::splat(2.0);
         Aabb {
-            min: p.pos - Vec3::new(RADIUS(), 0.0, RADIUS()) - span,
-            max: p.pos + Vec3::new(RADIUS(), STAND(), RADIUS()) + span,
+            min: p.pos - Vec3::new(p.radius(), 0.0, p.radius()) - span,
+            max: p.pos + Vec3::new(p.radius(), p.stand(), p.radius()) + span,
         }
     };
     let mut sources = level.near(p.pos);
@@ -425,6 +555,16 @@ fn walk(
         .collect();
     let near = [&local[..]];
 
+    if p.flying {
+        fly(&mut p, &keys, &tuning, &near, dt);
+        let target_eye = p.height - EYE_DROP() * p.size;
+        p.eye += (target_eye - p.eye) * (1.0 - (-12.0 * dt).exp());
+        p.dip *= (-6.0 * dt).exp();
+        tf.translation = p.pos + Vec3::Y * (p.eye - p.dip);
+        tf.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.0);
+        return;
+    }
+
     if let Some(ride) = p.rope.take() {
         ride_rope(&mut p, ride, &keys, &level, &near, dt);
         tf.translation = p.pos + Vec3::Y * (p.eye - p.dip);
@@ -432,15 +572,16 @@ fn walk(
         return;
     }
 
+    let (stand, crouch) = (p.stand(), CROUCH() * p.size);
     let crouch_key = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     // Crouching starts only on the ground (Ctrl in the air does nothing); a crouch begun on the ground holds
     // through a jump, for climbing into windows.
-    if crouch_key && (p.grounded || p.height < STAND()) {
-        p.height = CROUCH();
-    } else if p.height < STAND() && !hits(&near, p.pos, STAND()) {
-        p.height = STAND();
+    if crouch_key && (p.grounded || p.height < stand) {
+        p.height = crouch;
+    } else if p.height < stand && !hits(&near, p.pos, p.radius(), stand) {
+        p.height = stand;
     }
-    let crouched = p.height < STAND();
+    let crouched = p.height < stand;
 
     let forward = Vec3::new(-p.yaw.sin(), 0.0, -p.yaw.cos());
     let right = Vec3::new(p.yaw.cos(), 0.0, -p.yaw.sin());
@@ -457,14 +598,13 @@ fn walk(
     if keys.pressed(KeyCode::KeyA) {
         wish -= right;
     }
-    let speed = tuning.get(Knob::RunSpeed)
-        * if crouched {
-            CRAWL()
-        } else if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
-            WALK()
-        } else {
-            RUN()
-        };
+    let speed = if crouched {
+        CRAWL() * tuning.get(Knob::RunSpeed)
+    } else if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+        WALK() * tuning.get(Knob::WalkSpeed)
+    } else {
+        RUN() * tuning.get(Knob::RunSpeed)
+    };
     let wish = wish.normalize_or_zero() * speed;
     let horizontal = Vec2::new(p.vel.x, p.vel.z);
     let target = Vec2::new(wish.x, wish.z);
@@ -477,18 +617,29 @@ fn walk(
     p.vel.z = horizontal.y;
 
     p.air_time = if p.grounded { 0.0 } else { p.air_time + dt };
+    if p.grounded {
+        p.air_jumps = 0;
+    }
     p.jump_pressed = if keys.just_pressed(KeyCode::Space) {
         0.0
     } else {
         p.jump_pressed + dt
     };
+    // Jump height times `Knob::Jump` and the body's size under gravity times `Knob::Gravity`: speed ~
+    // sqrt(height * gravity).
+    let jump_speed = (tuning.get(Knob::Jump) * tuning.get(Knob::Gravity) * p.size).sqrt()
+        * if crouched { CROUCH_JUMP() } else { JUMP() };
     let held = keys.pressed(KeyCode::Space) && p.grounded;
+    let extra = (tuning.get(Knob::Jumps) as u32).saturating_sub(1);
     if (p.jump_pressed <= JUMP_GRACE() || held) && p.air_time <= JUMP_GRACE() && p.vel.y <= 0.0 {
-        // Jump height times `Knob::Jump` under gravity times `Knob::Gravity`: speed ~ sqrt(height * gravity).
-        p.vel.y = (tuning.get(Knob::Jump) * tuning.get(Knob::Gravity)).sqrt()
-            * if crouched { CROUCH_JUMP() } else { JUMP() };
+        p.vel.y = jump_speed;
         p.grounded = false;
         p.air_time = JUMP_GRACE() + 1.0;
+        p.jump_pressed = f32::MAX;
+    } else if keys.just_pressed(KeyCode::Space) && !p.grounded && p.air_jumps < extra {
+        // A jump in the air (a double or triple jump).
+        p.vel.y = jump_speed;
+        p.air_jumps += 1;
         p.jump_pressed = f32::MAX;
     }
     p.vel.y = (p.vel.y - GRAVITY() * tuning.get(Knob::Gravity) * dt).max(-MAX_FALL());
@@ -501,19 +652,63 @@ fn walk(
         substep(&mut p, &near, dt / n as f32);
     }
     if p.grounded && !was_grounded && fall_speed > 4.0 {
-        p.dip = (fall_speed * 0.02).min(0.3);
-        if fall_speed > SAFE_FALL() {
+        p.dip = (fall_speed * 0.02).min(0.3) * p.size;
+        if fall_speed > SAFE_FALL() && p.fall_damage {
             p.hurt((fall_speed - SAFE_FALL()) * FALL_DAMAGE());
         }
     }
 
     // Eye height (crouching) and the landing dip ease toward their targets.
-    let target_eye = p.height - EYE_DROP();
+    let target_eye = p.height - EYE_DROP() * p.size;
     p.eye += (target_eye - p.eye) * (1.0 - (-12.0 * dt).exp());
     p.dip *= (-6.0 * dt).exp();
 
     tf.translation = p.pos + Vec3::Y * (p.eye - p.dip);
     tf.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.0);
+}
+
+/// Flying: no gravity, W / S / A / D along the view, Space up, Ctrl down, at the run speed times the fly
+/// speed (Shift: the walk speed); a ghost passes through every box (never below `GHOST_FLOOR`), else the
+/// boxes stop the body as when walking.
+fn fly(p: &mut Player, keys: &ButtonInput<KeyCode>, tuning: &Tuning, near: &[&[Aabb]], dt: f32) {
+    p.height = p.stand();
+    p.air_jumps = 0;
+    p.air_time = 0.0;
+    p.jump_pressed = f32::MAX;
+    let view = p.view();
+    let right = Vec3::new(p.yaw.cos(), 0.0, -p.yaw.sin());
+    let mut wish = Vec3::ZERO;
+    for (key, dir) in [
+        (KeyCode::KeyW, view),
+        (KeyCode::KeyS, -view),
+        (KeyCode::KeyD, right),
+        (KeyCode::KeyA, -right),
+        (KeyCode::Space, Vec3::Y),
+        (KeyCode::ControlLeft, Vec3::NEG_Y),
+        (KeyCode::ControlRight, Vec3::NEG_Y),
+    ] {
+        if keys.pressed(key) {
+            wish += dir;
+        }
+    }
+    let base = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+        WALK() * tuning.get(Knob::WalkSpeed)
+    } else {
+        RUN() * tuning.get(Knob::RunSpeed)
+    };
+    p.vel = wish.normalize_or_zero() * base * tuning.get(Knob::FlySpeed);
+    if p.ghost {
+        p.pos += p.vel * dt;
+        p.pos.y = p.pos.y.max(GHOST_FLOOR);
+        p.grounded = false;
+        return;
+    }
+    let n = ((p.vel * dt).abs().max_element() / MAX_SUBSTEP())
+        .ceil()
+        .max(1.0) as usize;
+    for _ in 0..n {
+        substep(p, near, dt / n as f32);
+    }
 }
 
 /// Along the rope by W / S (the direction the view points along it), stopped by anything in the way; Space
@@ -529,7 +724,7 @@ fn ride_rope(
 ) {
     p.vel = Vec3::ZERO;
     p.grounded = false;
-    p.height = STAND();
+    p.height = p.stand();
     if keys.just_pressed(KeyCode::Space) {
         return;
     }
@@ -546,14 +741,14 @@ fn ride_rope(
     }
     let t = (ride.t + go * ROPE_SPEED() * dt / len).clamp(0.0, 1.0);
     let feet = ride.a.lerp(ride.b, t) - Vec3::Y * HANG();
-    let free = !hits(near, feet, STAND());
+    let free = !hits(near, feet, p.radius(), p.stand());
     if free {
         ride.t = t;
         p.pos = feet;
     }
     let left = (1.0 - ride.t) * len;
     if go > 0.0 && (left < 0.4 || (!free && left < 3.0)) {
-        if let Some(f) = climb_spot(level, ride.b, ride.nb) {
+        if let Some(f) = climb_spot(level, ride.b, ride.nb, p.radius(), p.stand()) {
             p.pos = f;
             p.grounded = true;
         }
@@ -567,9 +762,9 @@ fn ride_rope(
 
 /// Where to stand at a rope's end `b` on a surface with normal `n`: on it (a floor or roof), over the edge
 /// behind it (a parapet or ledge up to 2.5 m above), or on a floor in front of it; the body must fit.
-fn climb_spot(level: &Level, b: Vec3, n: Vec3) -> Option<Vec3> {
+fn climb_spot(level: &Level, b: Vec3, n: Vec3, radius: f32, stand: f32) -> Option<Vec3> {
     let near = level.near(b);
-    let fits = |f: Vec3| (!hits(&near, f, STAND())).then_some(f);
+    let fits = |f: Vec3| (!hits(&near, f, radius, stand)).then_some(f);
     let floor_under = |p: Vec3, drop: f32| {
         level
             .raycast(p, Vec3::NEG_Y, drop)
@@ -593,6 +788,7 @@ fn climb_spot(level: &Level, b: Vec3, n: Vec3) -> Option<Vec3> {
 /// Moves along x, then z (each blocked or stepped up on its own, so the player slides along walls), then y.
 fn substep(p: &mut Player, near: &[&[Aabb]], h: f32) {
     let was_grounded = p.grounded;
+    let (radius, step) = (p.radius(), STEP() * p.size);
     for axis in [0, 2] {
         let d = p.vel[axis] * h;
         if d == 0.0 {
@@ -600,9 +796,9 @@ fn substep(p: &mut Player, near: &[&[Aabb]], h: f32) {
         }
         let mut next = p.pos;
         next[axis] += d;
-        if !hits(near, next, p.height) {
+        if !hits(near, next, radius, p.height) {
             p.pos = next;
-        } else if let Some(y) = step_up(near, next, p.pos.y, p.height) {
+        } else if let Some(y) = step_up(near, next, p.pos.y, (radius, p.height), step) {
             p.pos = Vec3::new(next.x, y, next.z);
             p.vel.y = p.vel.y.max(0.0);
         } else {
@@ -612,12 +808,12 @@ fn substep(p: &mut Player, near: &[&[Aabb]], h: f32) {
 
     let mut next = p.pos;
     next.y += p.vel.y * h;
-    let body = body(next, p.height);
+    let body = body(next, radius, p.height);
     let touched: Vec<&Aabb> = boxes(near).filter(|b| overlap(&body, b)).collect();
     if touched.is_empty() {
         // Walking down stairs or off a low ledge: stay on the ground instead of a small fall.
         match (was_grounded && p.vel.y <= 0.0)
-            .then(|| ground_below(near, p.pos))
+            .then(|| ground_below(near, p.pos, radius, step))
             .flatten()
         {
             Some(y) => {
@@ -643,21 +839,28 @@ fn boxes<'a>(near: &'a [&'a [Aabb]]) -> impl Iterator<Item = &'a Aabb> {
     near.iter().flat_map(|s| s.iter())
 }
 
-/// Feet height on top of the boxes blocking `next`, when all are low enough to step on and the body fits there.
-fn step_up(near: &[&[Aabb]], next: Vec3, y: f32, height: f32) -> Option<f32> {
-    let body = body(next, height);
+/// Feet height on top of the boxes blocking `next`, when all are low enough to step on (`step` above `y`)
+/// and the body (half width, height) fits there.
+fn step_up(
+    near: &[&[Aabb]],
+    next: Vec3,
+    y: f32,
+    (radius, height): (f32, f32),
+    step: f32,
+) -> Option<f32> {
+    let body = body(next, radius, height);
     let top = boxes(near)
         .filter(|b| overlap(&body, b))
         .map(|b| b.max.y)
         .fold(f32::MIN, f32::max);
-    (top <= y + STEP() && !hits(near, Vec3::new(next.x, top, next.z), height)).then_some(top)
+    (top <= y + step && !hits(near, Vec3::new(next.x, top, next.z), radius, height)).then_some(top)
 }
 
 /// Highest floor within a step below the feet.
-fn ground_below(near: &[&[Aabb]], feet: Vec3) -> Option<f32> {
+fn ground_below(near: &[&[Aabb]], feet: Vec3, radius: f32, step: f32) -> Option<f32> {
     let probe = Aabb {
-        min: feet - Vec3::new(RADIUS(), STEP(), RADIUS()),
-        max: feet + Vec3::new(RADIUS(), 0.0, RADIUS()),
+        min: feet - Vec3::new(radius, step, radius),
+        max: feet + Vec3::new(radius, 0.0, radius),
     };
     let top = boxes(near)
         .filter(|b| overlap(&probe, b))
@@ -666,16 +869,51 @@ fn ground_below(near: &[&[Aabb]], feet: Vec3) -> Option<f32> {
     (top > f32::MIN && top <= feet.y).then_some(top)
 }
 
-fn body(feet: Vec3, height: f32) -> Aabb {
+/// The box of a body of this half width and height standing at `feet`.
+pub(crate) fn body(feet: Vec3, radius: f32, height: f32) -> Aabb {
     Aabb {
-        min: feet - Vec3::new(RADIUS(), 0.0, RADIUS()),
-        max: feet + Vec3::new(RADIUS(), height, RADIUS()),
+        min: feet - Vec3::new(radius, 0.0, radius),
+        max: feet + Vec3::new(radius, height, radius),
     }
 }
 
-fn hits(near: &[&[Aabb]], feet: Vec3, height: f32) -> bool {
-    let body = body(feet, height);
+/// A body of this half width and height at `feet` overlaps a box.
+pub(crate) fn hits(near: &[&[Aabb]], feet: Vec3, radius: f32, height: f32) -> bool {
+    let body = body(feet, radius, height);
     boxes(near).any(|b| overlap(&body, b))
+}
+
+/// The nearest place at or above `feet` (same x and z) where the body (half width, height) overlaps no box:
+/// the feet go onto the top of what they overlap, again until it is free (at most 200 times).
+pub(crate) fn free_above(near: &[&[Aabb]], feet: Vec3, radius: f32, height: f32) -> Vec3 {
+    let mut at = feet;
+    for _ in 0..200 {
+        let b = body(at, radius, height);
+        let top = boxes(near)
+            .filter(|x| overlap(&b, x))
+            .map(|x| x.max.y)
+            .fold(f32::MIN, f32::max);
+        if top == f32::MIN {
+            return at;
+        }
+        at.y = top + 0.01;
+    }
+    at
+}
+
+/// The full health, the body's size, flying and ghost mode as the settings have them (for tests and the
+/// teleports' checks), on a player standing at `pos`.
+#[cfg(test)]
+pub(crate) fn test_player(pos: Vec3, size: f32) -> Player {
+    let mut p = tests::player_at(pos);
+    p.size = size;
+    p.height = STAND() * size;
+    p
+}
+
+/// The body's half width and standing height at a size (the teleports find room for it).
+pub(crate) fn body_of(size: f32) -> (f32, f32) {
+    (RADIUS() * size, STAND() * size)
 }
 
 /// Strict overlap with a small margin, so touching faces (standing on a floor, leaning on a wall) don't count.
@@ -692,9 +930,26 @@ fn overlap(a: &Aabb, b: &Aabb) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::level::{FH, LANE, T, stair_x0, stair_x1, test_building, test_pit, test_terrace};
+    use crate::form::{Choice, Roof, Style};
+    use crate::level::{
+        FH, LANE, T, stair_x0, stair_x1, test_building, test_pit, test_styled, test_terrace,
+    };
 
-    fn player_at(pos: Vec3) -> Player {
+    /// No damage is no hurt: regeneration's wait is not started again; any damage starts it.
+    #[test]
+    fn no_damage_is_no_hurt() {
+        let mut p = player_at(Vec3::ZERO);
+        p.health = 50.0;
+        p.since_hurt = 9.0;
+        p.hurt(0.0);
+        assert_eq!((p.health, p.since_hurt), (50.0, 9.0));
+        p.hurt(f32::NAN);
+        assert_eq!((p.health, p.since_hurt), (50.0, 9.0));
+        p.hurt(5.0);
+        assert_eq!((p.health, p.since_hurt), (45.0, 0.0));
+    }
+
+    pub(crate) fn player_at(pos: Vec3) -> Player {
         Player {
             pos,
             vel: Vec3::ZERO,
@@ -712,6 +967,12 @@ mod tests {
             since_spawn: 0.0,
             god: false,
             rope: None,
+            size: 1.0,
+            max_health: MAX_HEALTH,
+            air_jumps: 0,
+            flying: false,
+            ghost: false,
+            fall_damage: true,
         }
     }
 
@@ -763,6 +1024,50 @@ mod tests {
                 "flight {k}: expected y {expected}, at {:?}",
                 p.pos
             );
+        }
+    }
+
+    /// Every building style, with a flat roof and with a spire: from the ground floor east of the stairwell
+    /// (under a building on stilts: outside its core, in through its door) along the free lane to the west
+    /// landing, up every flight to the highest floor there is (a ruin's broken floor), and onto it.
+    #[test]
+    fn climbs_every_style_to_the_top() {
+        let (sx0, sx1) = (stair_x0(0.0), stair_x1(0.0));
+        let lane_z = |lane: u32| T + (lane as f32 + 0.5) * LANE;
+        let (west, east) = ((T + sx0) / 2.0, sx1 + 1.0);
+        for style in Style::ALL {
+            for roof in [Roof::Flat, Roof::Spire] {
+                let t = test_styled(*style, roof, 6);
+                let near = [&t.boxes[..]];
+                let what = format!("{} with {}", style.id(), roof.id());
+                let mut p = player_at(Vec3::new(sx1 + 1.9, 0.05, lane_z(1)));
+                walk_to(&mut p, &near, Vec2::new(west, lane_z(1)), 4.0);
+                for k in 0..t.flights {
+                    let lane = k % 2;
+                    let (from, to) = if lane == 0 {
+                        (west, east)
+                    } else {
+                        (east, west)
+                    };
+                    walk_to(&mut p, &near, Vec2::new(from, lane_z(lane)), 3.0);
+                    walk_to(&mut p, &near, Vec2::new(to, lane_z(lane)), 6.0);
+                    let expected = (k + 1) as f32 * FH;
+                    assert!(
+                        (p.pos.y - expected).abs() < 0.1,
+                        "{what}, flight {k}: expected y {expected}, at {:?}",
+                        p.pos
+                    );
+                }
+                let x = p.pos.x;
+                walk_to(&mut p, &near, Vec2::new(x, t.top.z), 3.0);
+                walk_to(&mut p, &near, Vec2::new(t.top.x, t.top.z), 4.0);
+                assert!(
+                    (p.pos - t.top).length() < 0.1,
+                    "{what}: expected the top at {:?}, at {:?}",
+                    t.top,
+                    p.pos
+                );
+            }
         }
     }
 
@@ -825,6 +1130,33 @@ mod tests {
         assert!(p.pos.x > 1.5, "stuck at {:?}", p.pos);
     }
 
+    /// A blasted hole (a blocky ball cut out of a wall, slivers dropped) lets the player walk through upright.
+    #[test]
+    fn walks_through_a_carved_hole() {
+        let b = |min: Vec3, max: Vec3| Aabb { min, max };
+        let wall = b(Vec3::new(0.0, 0.0, -5.0), Vec3::new(0.3, 3.5, 5.0));
+        let mut pieces = vec![wall];
+        for cut in crate::carve::ball(Vec3::new(0.15, 1.25, 0.0), 1.3) {
+            pieces = pieces
+                .iter()
+                .flat_map(|p| crate::carve::subtract(p, &cut))
+                .filter(|p| !crate::carve::sliver(p, &wall))
+                .collect();
+        }
+        let mut boxes = vec![b(Vec3::new(-10.0, -1.0, -10.0), Vec3::new(10.0, 0.0, 10.0))];
+        boxes.extend(pieces);
+        let near = [&boxes[..]];
+        let mut p = player_at(Vec3::new(-1.0, 0.0, 0.0));
+        walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 3.0);
+        assert!(p.pos.x > 1.5 && p.pos.y.abs() < 0.1, "stuck at {:?}", p.pos);
+        // The same wall whole stops the player.
+        let whole = [boxes[0], wall];
+        let near = [&whole[..]];
+        let mut p = player_at(Vec3::new(-1.0, 0.0, 0.0));
+        walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 3.0);
+        assert!(p.pos.x < 0.0, "through a wall at {:?}", p.pos);
+    }
+
     /// Crouched, jump at a 1.5 m terrace ledge and walk on: up onto it.
     #[test]
     fn crouch_jumps_onto_a_terrace_ledge() {
@@ -840,5 +1172,57 @@ mod tests {
         p.grounded = false;
         walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 3.0);
         assert!(p.pos.x > 1.5 && p.pos.y > 1.4, "stuck at {:?}", p.pos);
+    }
+
+    /// A resized body: its box, step and jump scale with the size; a tiny player walks through a gap a
+    /// normal one does not fit (under a bench-high bar), a giant steps onto a ledge a normal one cannot.
+    #[test]
+    fn resized_bodies_fit_and_step() {
+        let b = |min: Vec3, max: Vec3| Aabb { min, max };
+        let floor = b(Vec3::new(-10.0, -1.0, -10.0), Vec3::new(10.0, 0.0, 10.0));
+        // A bar from 0.7 m up across the way.
+        let bar = b(Vec3::new(0.0, 0.7, -10.0), Vec3::new(0.3, 1.5, 10.0));
+        let boxes = [floor, bar];
+        let near = [&boxes[..]];
+        let tiny = test_player(Vec3::new(-1.0, 0.0, 0.0), 0.3);
+        assert!(tiny.body().max.y < 0.7 && (tiny.radius() - RADIUS() * 0.3).abs() < 1e-5);
+        let mut p = tiny;
+        walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 3.0);
+        assert!(p.pos.x > 1.5, "tiny stuck at {:?}", p.pos);
+        let mut p = test_player(Vec3::new(-1.0, 0.0, 0.0), 1.0);
+        walk_to(&mut p, &near, Vec2::new(2.0, 0.0), 3.0);
+        assert!(p.pos.x < 0.0, "normal through at {:?}", p.pos);
+        // A 1 m ledge: a giant (4×) steps onto it, a normal body does not.
+        let ledge = b(Vec3::new(0.0, 0.0, -10.0), Vec3::new(10.0, 1.0, 10.0));
+        let boxes = [floor, ledge];
+        let near = [&boxes[..]];
+        let mut p = test_player(Vec3::new(-2.0, 0.0, 0.0), 4.0);
+        walk_to(&mut p, &near, Vec2::new(3.0, 0.0), 3.0);
+        assert!(p.pos.y > 0.9 && p.pos.x > 2.0, "giant stuck at {:?}", p.pos);
+        let mut p = test_player(Vec3::new(-1.0, 0.0, 0.0), 1.0);
+        walk_to(&mut p, &near, Vec2::new(3.0, 0.0), 3.0);
+        assert!(p.pos.y < 0.1, "normal on the ledge at {:?}", p.pos);
+    }
+
+    /// A size that does not fit where the player stands (under a low ceiling) puts the player on the nearest
+    /// free place above; a free place stays where it is.
+    #[test]
+    fn grown_body_goes_to_the_free_place_above() {
+        let b = |min: Vec3, max: Vec3| Aabb { min, max };
+        let boxes = [
+            b(Vec3::new(-10.0, -1.0, -10.0), Vec3::new(10.0, 0.0, 10.0)),
+            b(Vec3::new(-10.0, 2.5, -10.0), Vec3::new(10.0, 2.8, 10.0)),
+            b(Vec3::new(-10.0, 3.2, -10.0), Vec3::new(10.0, 3.5, 10.0)),
+        ];
+        let near = [&boxes[..]];
+        let feet = Vec3::new(0.0, 0.0, 0.0);
+        let (r, h) = body_of(1.0);
+        assert_eq!(free_above(&near, feet, r, h), feet);
+        let (r, h) = body_of(4.0);
+        let up = free_above(&near, feet, r, h);
+        assert!(
+            !hits(&near, up, r, h) && (up.y - 3.51).abs() < 1e-3,
+            "{up:?}"
+        );
     }
 }

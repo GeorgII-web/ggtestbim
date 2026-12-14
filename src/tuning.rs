@@ -9,15 +9,23 @@
 //! gravity, god mode, health regrowth. Weapons (`weapon`): infinite ammo, pistol damage. World: the speed of
 //! time (`daylight`), light stick life (`lightsticks`); fog distance and flashlight range are applied here.
 //! City (`level::City`): building height, density, towers, pits and their depth, passages, wings, hills; a
-//! change rebuilds the world around the player.
+//! change rebuilds the world around the player. `city` is the city's look (`look::CityLook`), painted live;
+//! `form` is the city's form (`form::CityForm`: building styles, roofs, windows, sizes, trees), a change of
+//! it rebuilds the world like the city settings.
 //! Other players (`rivals`): count, enemy share, teamwork share, aim, damage, health, speed, smartness, rope
 //! use, night hiding share.
+//! Destruction (`level`, `destruction`): collapse, destructible, blast size and damage, debris amount and
+//! life, self damage, chain reactions of cars, the size from which creatures smash buildings, the blast
+//! radius of pistol bullets and of the artifact gun (the last three are plain numbers, `Unit::Number`).
 //! Each knob has an id (the AI agent's name for it), words for the watch, a range and a default.
 
 use bevy::prelude::*;
 
 use crate::creatures::{self, Kind, MAX_KINDS, Species};
+use crate::form::CityForm;
+use crate::look::CityLook;
 use crate::player::Player;
+use crate::targets::Sides;
 
 pub struct TuningPlugin;
 
@@ -74,6 +82,55 @@ pub(crate) enum Knob {
     RivalSmart,
     RivalRopes,
     RivalHide,
+    FriendlyFire,
+    Provoke,
+    RivalNeutral,
+    Collapse,
+    Destructible,
+    BlastSize,
+    BlastDamage,
+    DebrisAmount,
+    DebrisLife,
+    SelfDamage,
+    ChainReaction,
+    SmashSize,
+    BulletBlast,
+    ArtifactBlast,
+    Cars,
+    CarSpeed,
+    CarSize,
+    Reckless,
+    Parked,
+    Clouds,
+    CloudSize,
+    CloudHeight,
+    Wind,
+    StrangerSize,
+    StrangerSpeed,
+    StrangerHealth,
+    RivalSize,
+    FlashBright,
+    StickBright,
+    StickCount,
+    ArtifactCount,
+    Volume,
+    Voice,
+    VoiceRate,
+    Radar,
+    Compass,
+    Crosshair,
+    Corner,
+    HealthBar,
+    RadarRange,
+    Fov,
+    PlayerSize,
+    MaxHealth,
+    Jumps,
+    FallDamage,
+    WalkSpeed,
+    Fly,
+    FlySpeed,
+    Ghost,
 }
 
 /// How a knob's value reads.
@@ -81,16 +138,18 @@ pub(crate) enum Knob {
 pub(crate) enum Unit {
     /// Times the designed value (default 1).
     Factor,
-    /// On (1) or off (0, the default).
+    /// On (1) or off (0); off as designed unless `default_value` says otherwise.
     Switch,
     /// A share 0..1 (default 0).
     Share,
     /// A whole number (default 0).
     Count,
+    /// A plain number in its own measure (metres, a creature's size), its default from `default_value`.
+    Number,
 }
 
 impl Knob {
-    pub(crate) const COUNT: usize = 43;
+    pub(crate) const COUNT: usize = 92;
     pub(crate) const ALL: [Knob; Knob::COUNT] = [
         Knob::Dogs,
         Knob::PackSize,
@@ -135,6 +194,55 @@ impl Knob {
         Knob::RivalSmart,
         Knob::RivalRopes,
         Knob::RivalHide,
+        Knob::FriendlyFire,
+        Knob::Provoke,
+        Knob::RivalNeutral,
+        Knob::Collapse,
+        Knob::Destructible,
+        Knob::BlastSize,
+        Knob::BlastDamage,
+        Knob::DebrisAmount,
+        Knob::DebrisLife,
+        Knob::SelfDamage,
+        Knob::ChainReaction,
+        Knob::SmashSize,
+        Knob::BulletBlast,
+        Knob::ArtifactBlast,
+        Knob::Cars,
+        Knob::CarSpeed,
+        Knob::CarSize,
+        Knob::Reckless,
+        Knob::Parked,
+        Knob::Clouds,
+        Knob::CloudSize,
+        Knob::CloudHeight,
+        Knob::Wind,
+        Knob::StrangerSize,
+        Knob::StrangerSpeed,
+        Knob::StrangerHealth,
+        Knob::RivalSize,
+        Knob::FlashBright,
+        Knob::StickBright,
+        Knob::StickCount,
+        Knob::ArtifactCount,
+        Knob::Volume,
+        Knob::Voice,
+        Knob::VoiceRate,
+        Knob::Radar,
+        Knob::Compass,
+        Knob::Crosshair,
+        Knob::Corner,
+        Knob::HealthBar,
+        Knob::RadarRange,
+        Knob::Fov,
+        Knob::PlayerSize,
+        Knob::MaxHealth,
+        Knob::Jumps,
+        Knob::FallDamage,
+        Knob::WalkSpeed,
+        Knob::Fly,
+        Knob::FlySpeed,
+        Knob::Ghost,
     ];
 
     /// The AI agent's name for it.
@@ -183,6 +291,55 @@ impl Knob {
             Knob::RivalSmart => "rival_smartness",
             Knob::RivalRopes => "rival_ropes",
             Knob::RivalHide => "rival_night_hiding",
+            Knob::FriendlyFire => "friendly_fire",
+            Knob::Provoke => "provoke",
+            Knob::RivalNeutral => "rival_neutral_share",
+            Knob::Collapse => "collapse",
+            Knob::Destructible => "destructible",
+            Knob::BlastSize => "blast_size",
+            Knob::BlastDamage => "blast_damage",
+            Knob::DebrisAmount => "debris_amount",
+            Knob::DebrisLife => "debris_life",
+            Knob::SelfDamage => "self_damage",
+            Knob::ChainReaction => "chain_reaction",
+            Knob::SmashSize => "smash_size",
+            Knob::BulletBlast => "bullet_blast",
+            Knob::ArtifactBlast => "artifact_blast",
+            Knob::Cars => "cars",
+            Knob::CarSpeed => "car_speed",
+            Knob::CarSize => "car_size",
+            Knob::Reckless => "reckless_cars",
+            Knob::Parked => "parked_cars",
+            Knob::Clouds => "clouds",
+            Knob::CloudSize => "cloud_size",
+            Knob::CloudHeight => "cloud_height",
+            Knob::Wind => "wind",
+            Knob::StrangerSize => "stranger_size",
+            Knob::StrangerSpeed => "stranger_speed",
+            Knob::StrangerHealth => "stranger_health",
+            Knob::RivalSize => "rival_size",
+            Knob::FlashBright => "flashlight_brightness",
+            Knob::StickBright => "light_stick_brightness",
+            Knob::StickCount => "light_sticks",
+            Knob::ArtifactCount => "artifacts_per_pit",
+            Knob::Volume => "volume",
+            Knob::Voice => "voice",
+            Knob::VoiceRate => "voice_speed",
+            Knob::Radar => "radar",
+            Knob::Compass => "compass",
+            Knob::Crosshair => "crosshair",
+            Knob::Corner => "fps_clock",
+            Knob::HealthBar => "health_bar",
+            Knob::RadarRange => "radar_range",
+            Knob::Fov => "field_of_view",
+            Knob::PlayerSize => "player_size",
+            Knob::MaxHealth => "max_health",
+            Knob::Jumps => "jumps",
+            Knob::FallDamage => "fall_damage",
+            Knob::WalkSpeed => "walk_speed",
+            Knob::Fly => "fly",
+            Knob::FlySpeed => "fly_speed",
+            Knob::Ghost => "ghost",
         }
     }
 
@@ -232,6 +389,55 @@ impl Knob {
             Knob::RivalSmart => "the other players' smartness",
             Knob::RivalRopes => "the other players' rope use",
             Knob::RivalHide => "night hiding of other players",
+            Knob::FriendlyFire => "friendly fire",
+            Knob::Provoke => "turning neutrals hostile when hit",
+            Knob::RivalNeutral => "the share of neutral players",
+            Knob::Collapse => "how buildings collapse",
+            Knob::Destructible => "destructible buildings",
+            Knob::BlastSize => "the size of blasts",
+            Knob::BlastDamage => "blast damage",
+            Knob::DebrisAmount => "the amount of debris",
+            Knob::DebrisLife => "how long debris stays",
+            Knob::SelfDamage => "damage from your own blasts",
+            Knob::ChainReaction => "chain reactions of cars",
+            Knob::SmashSize => "the size from which creatures smash buildings",
+            Knob::BulletBlast => "the blast of pistol bullets",
+            Knob::ArtifactBlast => "the blast of the artifact gun",
+            Knob::Cars => "the number of cars",
+            Knob::CarSpeed => "car speed",
+            Knob::CarSize => "car size",
+            Knob::Reckless => "reckless driving",
+            Knob::Parked => "parked cars",
+            Knob::Clouds => "the number of clouds",
+            Knob::CloudSize => "cloud size",
+            Knob::CloudHeight => "cloud height",
+            Knob::Wind => "the wind",
+            Knob::StrangerSize => "stranger size",
+            Knob::StrangerSpeed => "stranger speed",
+            Knob::StrangerHealth => "stranger health",
+            Knob::RivalSize => "the other players' size",
+            Knob::FlashBright => "flashlight brightness",
+            Knob::StickBright => "light stick brightness",
+            Knob::StickCount => "the number of light sticks that may lie",
+            Knob::ArtifactCount => "the artifacts in a pit",
+            Knob::Volume => "the volume",
+            Knob::Voice => "the watch's voice",
+            Knob::VoiceRate => "the voice's speed",
+            Knob::Radar => "the radar",
+            Knob::Compass => "the compass",
+            Knob::Crosshair => "the crosshair",
+            Knob::Corner => "the fps and clock corner",
+            Knob::HealthBar => "the health bar",
+            Knob::RadarRange => "the radar's range",
+            Knob::Fov => "the field of view",
+            Knob::PlayerSize => "your size",
+            Knob::MaxHealth => "your full health",
+            Knob::Jumps => "your jumps in a row",
+            Knob::FallDamage => "fall damage",
+            Knob::WalkSpeed => "your walking speed",
+            Knob::Fly => "flying",
+            Knob::FlySpeed => "your flying speed",
+            Knob::Ghost => "ghost mode",
         }
     }
 
@@ -249,9 +455,7 @@ impl Knob {
             Knob::DogChase => "how long creatures chase without a trace",
             Knob::Barking => "how often creatures bark (0 = silent)",
             Knob::Size => "body size of creatures",
-            Knob::Tame => {
-                "share of wild creatures that are tame and never hunt the player (1 = all)"
-            }
+            Knob::Tame => "share of hostile creatures that are neutral instead (1 = all)",
             Knob::Pets => "pet creatures that follow the player and fight hostile ones",
             Knob::Strangers => "how many strangers watch",
             Knob::RunSpeed => "player run speed",
@@ -260,53 +464,155 @@ impl Knob {
             Knob::God => "player takes no damage",
             Knob::Regen => "how fast health regrows",
             Knob::Ammo => "magazine never empties",
-            Knob::PistolDamage => "damage of a pistol hit",
+            Knob::PistolDamage => "damage factor of every weapon",
             Knob::TimeSpeed => "speed of the day (0 = time stands still)",
             Knob::Fog => "how far the fog starts",
             Knob::Sticks => "how long light sticks glow",
             Knob::Flashlight => "how far the flashlight shines",
-            Knob::BuildingHeight => {
-                "floors of the buildings and towers (rebuilds the city around the player)"
-            }
-            Knob::BuildingDensity => {
-                "share of blocks with a building instead of plazas and parks (rebuilds)"
-            }
+            Knob::BuildingHeight => "floors of the buildings and towers (rebuilds)",
+            Knob::BuildingDensity => "share of blocks with a building (rebuilds)",
             Knob::Towers => "how often a building is a tower of 10-18 floors (rebuilds)",
             Knob::Pits => "how often a block is a deep pit with artifacts (0 = none; rebuilds)",
             Knob::PitDepth => "how deep the pits go (rebuilds)",
-            Knob::Passages => {
-                "corridors and bridges joining buildings over the streets (0 = none; rebuilds)"
-            }
+            Knob::Passages => "bridges and corridors between buildings (0 = none; rebuilds)",
             Knob::Wings => {
                 "wings that give buildings L, T, U and cross shapes (0 = plain boxes; rebuilds)"
             }
             Knob::Hills => "height of the terraced hills (0 = flat city; rebuilds)",
             Knob::Rivals => "how many other armed players roam (4 as designed; 0 = none)",
             Knob::RivalEnemy => {
-                "share of other players that are enemies hunting the player (the rest are friends; 1 = all enemies)"
+                "share of non-neutral other players that are enemies (the rest friends)"
             }
-            Knob::RivalTeam => {
-                "share of enemy players that team up in a squad to surround the player"
-            }
+            Knob::RivalTeam => "share of enemy players that team up to surround the player",
             Knob::RivalAim => "how well other players hit",
             Knob::RivalDamage => "damage of other players' shots",
             Knob::RivalHealth => "how many hits other players take",
             Knob::RivalSpeed => "how fast other players run",
             Knob::RivalSmart => "how well other players find paths, cover and react",
-            Knob::RivalRopes => {
-                "how often other players throw ropes to reach roofs and other buildings (0 = never)"
-            }
+            Knob::RivalRopes => "how often other players use ropes (0 = never)",
             Knob::RivalHide => "share of other players that hide in buildings at night",
+            Knob::FriendlyFire => "the player's bullets hit friends too",
+            Knob::Provoke => "a neutral the player hits turns hostile (off: it flees)",
+            Knob::RivalNeutral => "share of other players that are neutral",
+            Knob::Collapse => "what falls: 0 nothing, 1 parts cut off, 2 weak overhangs too",
+            Knob::Destructible => "blasts cut holes into the city (off: they only hurt and push)",
+            Knob::BlastSize => "radius of every blast (capped at 30 m)",
+            Knob::BlastDamage => "damage and push of every blast",
+            Knob::DebrisAmount => "how many pieces a blast or a collapse throws (0 = none)",
+            Knob::DebrisLife => "how long debris lies before it goes (20 s as designed)",
+            Knob::SelfDamage => "the player's own blasts hurt the player",
+            Knob::ChainReaction => "a car hit hard by a blast explodes itself",
+            Knob::SmashSize => {
+                "creatures at least this size smash through buildings (5 as designed; 0 = never)"
+            }
+            Knob::BulletBlast => "blast radius of a pistol bullet in metres (0 = none)",
+            Knob::ArtifactBlast => "blast radius of an artifact gun shot in metres",
+            Knob::Cars => "cars per street chunk (0 = no cars)",
+            Knob::CarSpeed => "how fast cars drive",
+            Knob::CarSize => "size of the cars (3 = trucks)",
+            Knob::Reckless => "cars do not brake for the player and hurt and push on a hit",
+            Knob::Parked => "the cars stand still (a parked city)",
+            Knob::Clouds => "how many clouds float (45 as designed)",
+            Knob::CloudSize => "size of the clouds",
+            Knob::CloudHeight => "how high the clouds float",
+            Knob::Wind => "how fast the wind drives clouds, rain and snow",
+            Knob::StrangerSize => "body size of the strangers (model and hit box)",
+            Knob::StrangerSpeed => "how fast the strangers creep and run",
+            Knob::StrangerHealth => "how many hits a stranger takes",
+            Knob::RivalSize => "body size of the other players (model, hit box, eye height)",
+            Knob::FlashBright => "how bright the flashlight is",
+            Knob::StickBright => "how bright light sticks glow",
+            Knob::StickCount => "how many light sticks may lie at once (the oldest goes)",
+            Knob::ArtifactCount => "artifacts in each new pit (0 = none)",
+            Knob::Volume => "volume of the game's sounds (0 = mute)",
+            Knob::Voice => "the watch reads its messages aloud (off: text only)",
+            Knob::VoiceRate => "speed of the watch's voice",
+            Knob::Radar => "the radar is shown",
+            Knob::Compass => "the compass strip is shown",
+            Knob::Crosshair => "the crosshair is shown",
+            Knob::Corner => "the fps, clock and artifact count are shown",
+            Knob::HealthBar => "the health bar is shown",
+            Knob::RadarRange => "how far the radar reaches in metres",
+            Knob::Fov => "the field of view in degrees",
+            Knob::PlayerSize => "the player's body: eye height, width, step and jump",
+            Knob::MaxHealth => "the player's full health (100 as designed)",
+            Knob::Jumps => "jumps in a row: 1 only from the ground, 2 a double jump in the air",
+            Knob::FallDamage => "a hard landing hurts the player",
+            Knob::WalkSpeed => "player walk speed (Shift)",
+            Knob::Fly => "no gravity: WASD along the view, Space up, Ctrl down",
+            Knob::FlySpeed => "how fast the player flies, times the run speed",
+            Knob::Ghost => "the player flies through walls (creatures still see and hurt)",
         }
     }
 
     pub(crate) fn unit(self) -> Unit {
         match self {
-            Knob::God | Knob::Ammo => Unit::Switch,
-            Knob::Tame | Knob::RivalEnemy | Knob::RivalTeam | Knob::RivalHide => Unit::Share,
-            Knob::Pets => Unit::Count,
+            Knob::God
+            | Knob::Ammo
+            | Knob::FriendlyFire
+            | Knob::Provoke
+            | Knob::Destructible
+            | Knob::SelfDamage
+            | Knob::ChainReaction
+            | Knob::Reckless
+            | Knob::Parked
+            | Knob::Voice
+            | Knob::Radar
+            | Knob::Compass
+            | Knob::Crosshair
+            | Knob::Corner
+            | Knob::HealthBar
+            | Knob::FallDamage
+            | Knob::Fly
+            | Knob::Ghost => Unit::Switch,
+            Knob::SmashSize
+            | Knob::BulletBlast
+            | Knob::ArtifactBlast
+            | Knob::RadarRange
+            | Knob::Fov => Unit::Number,
+            Knob::Tame
+            | Knob::RivalEnemy
+            | Knob::RivalTeam
+            | Knob::RivalHide
+            | Knob::RivalNeutral => Unit::Share,
+            Knob::Pets
+            | Knob::Collapse
+            | Knob::Clouds
+            | Knob::StickCount
+            | Knob::VoiceRate
+            | Knob::Jumps => Unit::Count,
             _ => Unit::Factor,
         }
+    }
+
+    /// A setting of the destructible world (the agent's prompt carries it only for a wish about destruction).
+    pub(crate) fn destruction(self) -> bool {
+        matches!(
+            self,
+            Knob::Collapse
+                | Knob::Destructible
+                | Knob::BlastSize
+                | Knob::BlastDamage
+                | Knob::DebrisAmount
+                | Knob::DebrisLife
+                | Knob::SelfDamage
+                | Knob::ChainReaction
+                | Knob::SmashSize
+                | Knob::BulletBlast
+                | Knob::ArtifactBlast
+        )
+    }
+
+    /// A setting of the rest of the world (cars, clouds, strangers' and players' bodies, lights, sound, the
+    /// screen): the agent's prompt carries it only for a wish about those things (`about_world`).
+    pub(crate) fn world(self) -> bool {
+        (Knob::Cars as usize..=Knob::Fov as usize).contains(&(self as usize))
+    }
+
+    /// A setting of the player's body and moves (size, health, jumps, flying): the agent's prompt carries it
+    /// only for a wish about them (`about_player`).
+    pub(crate) fn player(self) -> bool {
+        (self as usize) > Knob::Fov as usize
     }
 
     /// A switch (on / off) rather than an amount.
@@ -320,6 +626,27 @@ impl Knob {
             Knob::RivalEnemy => return 0.6,
             Knob::RivalTeam => return 0.6,
             Knob::RivalHide => return 0.7,
+            Knob::Provoke
+            | Knob::Collapse
+            | Knob::Destructible
+            | Knob::SelfDamage
+            | Knob::ChainReaction
+            | Knob::Voice
+            | Knob::Radar
+            | Knob::Compass
+            | Knob::Crosshair
+            | Knob::Corner
+            | Knob::HealthBar
+            | Knob::VoiceRate
+            | Knob::Jumps
+            | Knob::FallDamage => return 1.0,
+            Knob::SmashSize => return 5.0,
+            Knob::Clouds => return 45.0,
+            Knob::StickCount => return 10.0,
+            Knob::RadarRange => return 60.0,
+            Knob::Fov => return 75.0,
+            Knob::BulletBlast => return 0.0,
+            Knob::ArtifactBlast => return 2.5,
             _ => {}
         }
         if self.unit() == Unit::Factor {
@@ -359,24 +686,221 @@ impl Knob {
             Knob::Passages => (0.0, 2.0),
             Knob::Wings => (0.0, 3.0),
             Knob::Hills => (0.0, 3.0),
-            Knob::God | Knob::Ammo => (0.0, 1.0),
+            Knob::God
+            | Knob::Ammo
+            | Knob::FriendlyFire
+            | Knob::Provoke
+            | Knob::Destructible
+            | Knob::SelfDamage
+            | Knob::ChainReaction => (0.0, 1.0),
             Knob::Rivals => (0.0, 3.0),
-            Knob::RivalEnemy | Knob::RivalTeam | Knob::RivalHide => (0.0, 1.0),
+            Knob::RivalEnemy | Knob::RivalTeam | Knob::RivalHide | Knob::RivalNeutral => (0.0, 1.0),
             Knob::RivalAim | Knob::RivalSmart | Knob::RivalRopes => (0.0, 3.0),
             Knob::RivalDamage => (0.0, 5.0),
             Knob::RivalHealth => (0.1, 10.0),
             Knob::RivalSpeed => (0.3, 3.0),
+            Knob::Collapse => (0.0, 2.0),
+            Knob::BlastSize => (0.2, 5.0),
+            Knob::BlastDamage => (0.0, 5.0),
+            Knob::DebrisAmount => (0.0, 3.0),
+            Knob::DebrisLife => (0.1, 5.0),
+            Knob::SmashSize => (0.0, 40.0),
+            Knob::BulletBlast => (0.0, 3.0),
+            Knob::ArtifactBlast => (0.5, 10.0),
+            Knob::Cars => (0.0, 5.0),
+            Knob::CarSpeed => (0.2, 3.0),
+            Knob::CarSize | Knob::StrangerSize | Knob::RivalSize => (0.5, 3.0),
+            Knob::Reckless
+            | Knob::Parked
+            | Knob::Voice
+            | Knob::Radar
+            | Knob::Compass
+            | Knob::Crosshair
+            | Knob::Corner
+            | Knob::HealthBar => (0.0, 1.0),
+            Knob::Clouds => (0.0, 200.0),
+            Knob::CloudSize => (0.3, 4.0),
+            Knob::CloudHeight => (0.3, 3.0),
+            Knob::Wind => (0.0, 5.0),
+            Knob::StrangerSpeed => (0.3, 3.0),
+            Knob::StrangerHealth => (0.1, 10.0),
+            Knob::FlashBright | Knob::StickBright => (0.1, 5.0),
+            Knob::StickCount => (1.0, 40.0),
+            Knob::ArtifactCount => (0.0, 4.0),
+            Knob::Volume => (0.0, 2.0),
+            Knob::VoiceRate => (-5.0, 5.0),
+            Knob::RadarRange => (20.0, 200.0),
+            Knob::Fov => (50.0, 120.0),
+            Knob::PlayerSize => (0.3, 4.0),
+            Knob::MaxHealth => (0.1, 10.0),
+            Knob::Jumps => (1.0, 5.0),
+            Knob::FallDamage | Knob::Fly | Knob::Ghost => (0.0, 1.0),
+            Knob::WalkSpeed => (0.3, 3.0),
+            Knob::FlySpeed => (0.5, 10.0),
         }
     }
 }
 
+/// Words of a wish about the destructible world: its settings go into the agent's prompt then.
+const DESTRUCTION_WORDS: [&str; 32] = [
+    "collaps",
+    "destr",
+    "fall",
+    "gravit",
+    "rubble",
+    "debris",
+    "blast",
+    "blow",
+    "explo",
+    "crumbl",
+    "ruin",
+    "hole",
+    "break",
+    "support",
+    "bomb",
+    "boom",
+    "nuke",
+    "quake",
+    "meteor",
+    "level",
+    "flatten",
+    "demolish",
+    "rebuild",
+    "repair",
+    "smash",
+    "air strike",
+    "tear",
+    "wreck",
+    "rain fire",
+    "fire rain",
+    "from the sky",
+    "shatter",
+];
+
+/// Whether a line is about the destructible world (collapse, blasts, rubble ...).
+pub(crate) fn about_destruction(line: &str) -> bool {
+    let line = line.to_lowercase();
+    DESTRUCTION_WORDS.iter().any(|w| line.contains(w))
+}
+
+/// Words of a wish about the rest of the world (cars, clouds and weather, strangers, other players, lights,
+/// artifacts, sound, the screen, the dogs' director): a word of the line that starts with one of these.
+const WORLD_WORDS: [&str; 51] = [
+    "car",
+    "traffic",
+    "truck",
+    "vehicle",
+    "driv",
+    "park",
+    "reckless",
+    "cloud",
+    "weather",
+    "rain",
+    "snow",
+    "storm",
+    "thunder",
+    "lightning",
+    "wind",
+    "sunny",
+    "stranger",
+    "watcher",
+    "rival",
+    "soldier",
+    "player",
+    "people",
+    "flashlight",
+    "torch",
+    "lamp",
+    "stick",
+    "artifact",
+    "sound",
+    "volume",
+    "loud",
+    "quiet",
+    "mute",
+    "silen",
+    "voice",
+    "talk",
+    "speak",
+    "radar",
+    "compass",
+    "crosshair",
+    "hud",
+    "screen",
+    "fps",
+    "clock",
+    "fov",
+    "view",
+    "zoom",
+    "director",
+    "hunter",
+    "stalker",
+    "lull",
+    "bar",
+];
+
+/// Whether a line is about the rest of the world (`WORLD_WORDS`); "car" only as a word of its own (not
+/// "carry" or "scary"), "wind" not in "windows", "bar" (the health bar) alone.
+pub(crate) fn about_world(line: &str) -> bool {
+    let line = line.to_lowercase();
+    line.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        WORLD_WORDS.iter().any(|s| match *s {
+            "car" => w == "car" || w == "cars",
+            "bar" => w == "bar",
+            "wind" => w.starts_with("wind") && !w.starts_with("window"),
+            "park" => w == "parked" || w == "park" && line.contains("park the"),
+            "view" => w == "view",
+            s => w.starts_with(s),
+        })
+    })
+}
+
+/// Words of a wish about the player's body and moves: a word of the line that is one of these.
+const PLAYER_WORDS: [&str; 9] = [
+    "fly", "flight", "ghost", "noclip", "jump", "jumps", "myself", "teleport", "walking",
+];
+
+/// Whether a line is about the player's body and moves (`PLAYER_WORDS`; "flying" said of the player; health,
+/// size or speed said as "my", "max" or "full"; fall damage; "make me", "I want to be", "walk through").
+pub(crate) fn about_player(line: &str) -> bool {
+    let line = line.to_lowercase();
+    let w: Vec<&str> = line
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |x: &str| w.contains(&x);
+    PLAYER_WORDS.iter().any(|x| has(x))
+        || (has("flying") && (has("me") || has("i")))
+        || ((has("health") || has("size") || has("speed"))
+            && (has("my") || has("max") || has("full")))
+        || (has("fall") && has("damage"))
+        || ["make me", "i want to be", "walk through"]
+            .iter()
+            .any(|p| line.contains(p))
+}
+
 /// The settings: one value per knob, the kinds of creatures that live in the world (never none; as designed
-/// one kind, the dog) and the kind the pets are (None: the first kind).
+/// one kind, the dog), the kind the pets are (None: the first kind) and the sides of the strangers (each kind
+/// has its own; the other players' are two knobs).
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub(crate) struct Tuning {
     values: [f32; Knob::COUNT],
     kinds: Vec<Kind>,
     pet_kind: Option<String>,
+    strangers: Sides,
+    /// The look of the city (`look`): colours, textures, glow, shine of the materials, the sky and its light.
+    pub(crate) city: CityLook,
+    /// The form of the city (`form`): building styles, roofs, windows, doors, sizes, trees, parks and plazas
+    /// (a change rebuilds the loaded world).
+    pub(crate) form: CityForm,
+    /// The weapons the player carries, the one in hand and the other players' weapon (`arsenal`).
+    pub(crate) arsenal: crate::arsenal::Arsenal,
+    /// The colours and words of the rest of the world (`world`): cars, strangers, lights, the director.
+    pub(crate) world: crate::world::WorldLook,
+    /// The weather (`weather`): clear, rain, snow or a storm, and how strong.
+    pub(crate) weather: crate::weather::Weather,
+    /// The rules of a game (`rules`): the goal, the time limit, the lives, the start.
+    pub(crate) rules: crate::rules::GameRules,
 }
 
 impl Default for Tuning {
@@ -385,6 +909,13 @@ impl Default for Tuning {
             values: Knob::ALL.map(Knob::default_value),
             kinds: vec![Kind::preset(Species::Dog)],
             pet_kind: None,
+            strangers: Sides::ENEMY,
+            city: CityLook::default(),
+            form: CityForm::default(),
+            arsenal: crate::arsenal::Arsenal::default(),
+            world: crate::world::WorldLook::default(),
+            weather: crate::weather::Weather::default(),
+            rules: crate::rules::GameRules::default(),
         }
     }
 }
@@ -496,6 +1027,44 @@ impl Tuning {
         }
     }
 
+    /// Every kind of creature on these sides.
+    pub(crate) fn set_creature_sides(&mut self, sides: Sides) {
+        for kind in &mut self.kinds {
+            kind.sides = sides;
+        }
+    }
+
+    /// The sides of the strangers (each rolls its own when it appears).
+    pub(crate) fn strangers(&self) -> Sides {
+        self.strangers
+    }
+
+    pub(crate) fn set_strangers(&mut self, sides: Sides) {
+        self.strangers = sides;
+    }
+
+    /// The sides of the other players, from the neutral share and the enemy share of the rest.
+    pub(crate) fn players(&self) -> Sides {
+        let neutral = self.get(Knob::RivalNeutral);
+        let enemy = self.get(Knob::RivalEnemy);
+        Sides::new(
+            (1.0 - neutral) * enemy,
+            neutral,
+            (1.0 - neutral) * (1.0 - enemy),
+        )
+        .unwrap_or(Sides::ENEMY)
+    }
+
+    /// The other players on these sides: the neutral share, and the enemy share of the rest (kept when there
+    /// is no rest).
+    pub(crate) fn set_players(&mut self, sides: Sides) {
+        self.set(Knob::RivalNeutral, sides.neutral);
+        let rest = sides.enemy + sides.friend;
+        if rest > 0.0 {
+            self.set(Knob::RivalEnemy, sides.enemy / rest);
+        }
+    }
+
     /// The kinds in words: "dogs", "dogs and giant spiders", "dogs, wolves and bears".
     pub(crate) fn kinds_text(&self) -> String {
         let names: Vec<String> = self.kinds.iter().map(Kind::plural).collect();
@@ -523,6 +1092,30 @@ impl Tuning {
         }
         if let Some(name) = &self.pet_kind {
             list.push(format!("pet_kind {name}"));
+        }
+        if self.strangers != Sides::ENEMY {
+            list.push(format!("strangers {}", self.strangers.words()));
+        }
+        if !self.city.designed() {
+            list.push(format!("city look {}", self.city.changes()));
+        }
+        if !self.form.designed() {
+            list.push(format!("city form {}", self.form.json(false)));
+        }
+        if !self.arsenal.designed_weapons_carried() {
+            list.push(format!("weapons {}", self.arsenal.text()));
+        }
+        if let Some(name) = self.arsenal.rival_name() {
+            list.push(format!("rival_weapon {name}"));
+        }
+        if self.world != crate::world::WorldLook::default() {
+            list.push(format!("world {}", crate::world::json(&self.world, false)));
+        }
+        if self.weather != crate::weather::Weather::default() {
+            list.push(format!("weather {}", self.weather.words()));
+        }
+        if self.rules != crate::rules::GameRules::default() {
+            list.push(format!("rules: {}", self.rules.words()));
         }
         list.join(", ")
     }
@@ -565,6 +1158,49 @@ fn apply(
 mod tests {
     use super::*;
 
+    /// The collapse setting is a whole number 0-2, 1 as designed; the destruction settings go into the
+    /// agent's prompt only for a wish about destruction.
+    #[test]
+    fn collapse_setting() {
+        let mut t = Tuning::default();
+        assert_eq!(t.get(Knob::Collapse), 1.0);
+        t.set(Knob::Collapse, 1.7);
+        assert_eq!(t.get(Knob::Collapse), 2.0);
+        t.set(Knob::Collapse, 9.0);
+        assert_eq!(t.get(Knob::Collapse), 2.0);
+        assert!(Knob::Collapse.destruction() && !Knob::Gravity.destruction());
+        assert!(about_destruction("make the buildings collapse more easily"));
+        assert!(about_destruction("more debris"));
+        assert!(!about_destruction("giant purple spiders"));
+    }
+
+    /// The blast settings as designed: destructible, chain reactions and self damage on, creatures from
+    /// size 5 smash, bullets do not blast, the artifact gun's blast 2.5 m; numbers keep fractions and ranges.
+    #[test]
+    fn blast_settings() {
+        let mut t = Tuning::default();
+        assert!(t.on(Knob::Destructible) && t.on(Knob::ChainReaction) && t.on(Knob::SelfDamage));
+        assert_eq!(t.get(Knob::SmashSize), 5.0);
+        assert_eq!(t.get(Knob::BulletBlast), 0.0);
+        assert_eq!(t.get(Knob::ArtifactBlast), 2.5);
+        for k in [
+            Knob::BlastSize,
+            Knob::BlastDamage,
+            Knob::DebrisAmount,
+            Knob::DebrisLife,
+        ] {
+            assert_eq!(t.get(k), 1.0, "{}", k.id());
+            assert_eq!(k.unit(), Unit::Factor, "{}", k.id());
+        }
+        t.set(Knob::BulletBlast, 1.25);
+        assert_eq!(t.get(Knob::BulletBlast), 1.25);
+        t.set(Knob::BulletBlast, 9.0);
+        assert_eq!(t.get(Knob::BulletBlast), 3.0);
+        t.set(Knob::SmashSize, 0.0);
+        assert_eq!(t.get(Knob::SmashSize), 0.0);
+        assert!(Knob::ALL.iter().filter(|k| k.destruction()).count() == 11);
+    }
+
     /// Values stay in their ranges, switches follow 0 / 1, counts are whole, and get reads back what set wrote.
     #[test]
     fn knobs_keep_their_ranges() {
@@ -594,6 +1230,132 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), Knob::COUNT);
+    }
+
+    /// The settings of the rest of the world: as designed the screen parts and the voice on, 45 clouds, 10
+    /// light sticks, a 60 m radar and a 75 degree view; ranges clamp, counts are whole; they are the world's
+    /// group (the agent's prompt carries them only for a wish about the world) and the designed game shows no
+    /// change; the wishes about the world are told by their words.
+    #[test]
+    fn world_settings() {
+        let mut t = Tuning::default();
+        for k in [
+            Knob::Voice,
+            Knob::Radar,
+            Knob::Compass,
+            Knob::Crosshair,
+            Knob::Corner,
+            Knob::HealthBar,
+        ] {
+            assert!(t.on(k), "{}", k.id());
+        }
+        assert!(!t.on(Knob::Reckless) && !t.on(Knob::Parked));
+        let designed = [
+            (Knob::Clouds, 45.0),
+            (Knob::StickCount, 10.0),
+            (Knob::RadarRange, 60.0),
+            (Knob::Fov, 75.0),
+            (Knob::VoiceRate, 1.0),
+            (Knob::Cars, 1.0),
+            (Knob::CarSize, 1.0),
+            (Knob::Volume, 1.0),
+        ];
+        for (k, v) in designed {
+            assert_eq!(t.get(k), v, "{}", k.id());
+        }
+        assert_eq!(t.changes(), "");
+        t.set(Knob::CarSize, 9.0);
+        t.set(Knob::Clouds, 250.4);
+        t.set(Knob::VoiceRate, -7.0);
+        t.set(Knob::Fov, 100.0);
+        t.set(Knob::StickCount, 0.0);
+        assert_eq!(
+            (
+                t.get(Knob::CarSize),
+                t.get(Knob::Clouds),
+                t.get(Knob::VoiceRate),
+                t.get(Knob::Fov),
+                t.get(Knob::StickCount)
+            ),
+            (3.0, 200.0, -5.0, 100.0, 1.0)
+        );
+        t.set(Knob::Clouds, 12.6);
+        assert_eq!(t.get(Knob::Clouds), 13.0);
+        assert_eq!(
+            Knob::ALL.iter().filter(|k| k.world()).count(),
+            Knob::Fov as usize + 1 - Knob::Cars as usize
+        );
+        assert!(!Knob::ArtifactBlast.world() && Knob::Fov.world() && !Knob::Fly.world());
+        for line in [
+            "make the cars red",
+            "let it rain",
+            "giant strangers",
+            "a red flashlight",
+            "hide the radar",
+            "mute the game",
+            "wider view",
+            "bigger soldiers",
+            "blue light sticks",
+        ] {
+            assert!(about_world(line), "{line}");
+        }
+        for line in [
+            "giant purple spiders",
+            "carry five rats",
+            "make the city like tokyo at night",
+            "red buildings",
+            "turn the buildings into pyramids with spires and no windows",
+            "set the health of the spiders to 2",
+        ] {
+            assert!(!about_world(line), "{line}");
+        }
+    }
+
+    /// The player's knobs keep their ranges and designed values; a line about the player's body or moves
+    /// says so, a creature wish does not.
+    #[test]
+    fn player_settings() {
+        let mut t = Tuning::default();
+        assert_eq!(
+            Knob::ALL.iter().filter(|k| k.player()).count(),
+            Knob::COUNT - 1 - Knob::Fov as usize
+        );
+        assert!(Knob::Ghost.player() && !Knob::Fov.player() && !Knob::RunSpeed.player());
+        assert_eq!(
+            (t.get(Knob::Jumps), t.on(Knob::FallDamage), t.on(Knob::Fly)),
+            (1.0, true, false)
+        );
+        t.set(Knob::PlayerSize, 9.0);
+        t.set(Knob::Jumps, 0.0);
+        t.set(Knob::FlySpeed, 2.4);
+        assert_eq!(
+            (
+                t.get(Knob::PlayerSize),
+                t.get(Knob::Jumps),
+                t.get(Knob::FlySpeed)
+            ),
+            (4.0, 1.0, 2.4)
+        );
+        for line in [
+            "let me fly",
+            "ghost mode",
+            "triple jump",
+            "no fall damage",
+            "double my health",
+            "make me tiny",
+            "I want to be a giant",
+            "let me walk through walls",
+        ] {
+            assert!(about_player(line), "{line}");
+        }
+        for line in [
+            "flying spiders",
+            "set the health of the spiders to 2",
+            "give me five spiders",
+            "make the buildings taller",
+        ] {
+            assert!(!about_player(line), "{line}");
+        }
     }
 
     /// The kinds are never none and one per name; the old single species and its colours still work on

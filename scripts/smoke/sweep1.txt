@@ -1,0 +1,129 @@
+# Sweep 1: every part of a line is carried out only for the thing it is about (`commands::leaning`).
+# A part that leans on the part before it is spelled out and read as a line of its own; it is never read
+# as said and never by another thing's rules. The AI is off, so what the rules do not read is named.
+
+# Three parts, joined by commas and "and": every part is done.
+say paint the grass blue, the water too, and the stairs too
+expect Done. The grass is blue. The water is blue. The stairs are blue.
+expect-doc /city/colors/grass "blue"
+expect-doc /city/colors/water "blue"
+expect-doc /city/colors/stairs "blue"
+say new game
+say paint the grass blue, the water too and the stairs too
+expect Done. The grass is blue. The water is blue. The stairs are blue.
+expect-doc /city/colors/water "blue"
+expect-doc /city/colors/stairs "blue"
+say make the sky red, the fog too, and the clouds too
+expect Done. The sky is red by day. The fog is red. The clouds are red.
+expect-doc /city/sky/fog "red"
+expect-doc /city/sky/clouds "red"
+say new game
+
+# "The pets too" is no pet more: the pets have no speed, and are friends already.
+say give me two pets
+say make the dogs faster and the pets too
+expect Done. Creature speed is at 1.5 times normal. I did not understand: pets.
+expect-doc /settings/pets 2
+expect-doc /settings/creature_speed 1.5
+say make the dogs friendly and the pets too
+expect Done. The dogs are your friends now. Your pets are always your friends.
+expect-doc /settings/pets 2
+say new game
+
+# Dogs, bears and trees are purple, and nobody is gone.
+say add bears
+say make the dogs purple, the bears too, and the trees too
+expect Done. The dogs are purple. The bears are purple. Every tree is purple now.
+expect-doc /creatures/kinds/0/name "dog"
+expect-doc /creatures/kinds/0/color "purple"
+expect-doc /creatures/kinds/1/color "purple"
+expect-count kinds = 2
+say new game
+
+# A kind that is not there is answered as when asked alone, never added.
+say make the dogs friendly and the spiders too
+expect Done. The dogs are your friends now. There are no spiders.
+expect-count kinds = 1
+expect-doc /creatures/kinds/0/side "friend"
+say new game
+say make the dogs blue and their eyes too
+expect-doc /creatures/kinds/0/color "blue"
+expect-doc /creatures/kinds/0/eye_color "blue"
+say new game
+
+# What a "make them ..." part does after an add or a spawn is told.
+say add spiders and make them blue
+expect Done. Spiders join the dogs, the spiders are blue.
+say add wolves and make them huge and purple
+expect the wolves are purple, the wolves are 3 times their normal size.
+say spawn two bears, make them purple and give them wings
+expect the bears are purple, the bears have wings 3.64 m wide now. Two bears are in front of you.
+say kill all creatures
+say new game
+
+# The strangers' speed is their own setting (step 6), never their number.
+say make the strangers faster
+expect Stranger speed is 1.5 times normal
+expect-doc /settings/strangers 1
+say make the dogs slower and the strangers too
+expect Done. Creature speed is at 0.67 times normal. Stranger speed is 1 times normal.
+expect-doc /settings/strangers 1
+say new game
+
+# "Them" after the pets is the pets: pet dragons, the dogs stay dogs.
+say give me two pets and make them dragons
+expect your pets are dragons
+expect-doc /pet_kind "dragon"
+expect-doc /settings/pets 2
+expect-doc /creatures/kinds/0/base "dog"
+say new game
+
+# A part that names nothing is about the thing of the part before, also of a remark.
+say make the buildings stronger and taller
+expect Done. Nothing collapses now: what loses its hold stays up. Building height is at 1.5 times normal.
+expect-doc /settings/building_height 1.5
+expect-doc /settings/collapse 0
+say the debris stays too long, make it shorter
+expect Done. How long debris stays is at 0.67 times normal.
+expect-doc /settings/debris_life 0.667
+say new game
+
+# The destruction settings by their names, and a wish said as "it is time for".
+say set collapse to zero
+expect-doc /settings/collapse 0
+say set the smash size to 8
+expect-doc /settings/smash_size 8
+say it is time for an earthquake
+expect Done. The earth shakes.
+say new game
+
+# Second review: after a remark, "the X too" is part of the remark; nothing is added or changed.
+say the dogs are boring and the bears too
+expect I cannot answer questions without the AI.
+expect-count kinds = 1
+say the dogs are slow and the pets too
+expect I cannot answer questions without the AI.
+expect-doc /settings/pets 0
+expect-doc /creatures/kinds/0/speed 1
+# "Me too" is the player's wish, never a kind added.
+say make the dogs faster and me too
+expect Creature speed is at 1.5 times normal.
+expect-doc /settings/creature_speed 1.5
+expect-doc /settings/run_speed 1.5
+say new game
+say make the bears faster and me too
+expect There are no bears.
+expect-count kinds = 1
+expect-doc /settings/run_speed 1.5
+say new game
+# A first part the rules leave unread is named when the "too" part after it is done.
+say make the walls metal and the dogs too
+expect I did not understand: walls metal.
+expect-doc /creatures/kinds/0/metal true
+say new game
+# The railings are the city's metal: no creature becomes metal.
+say make the railings metal
+expect I do not understand that wish without the AI.
+expect-doc /creatures/kinds/0/metal false
+dump
+quit

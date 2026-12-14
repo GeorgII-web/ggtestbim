@@ -9,8 +9,18 @@
 //! The player's building settings (`City`, from `Tuning`: height, density, towers, pits and their depth,
 //! passages, wings, hills) scale every chunk's theme; a change rebuilds the loaded world in place
 //! (`rebuild_city`) and counts up `Level::epoch`, so the player, strangers and artifacts start over there.
+//! The city's form (`form::CityForm`, in `City`) gives each building a style (blocks, stepped, pyramid,
+//! slender, stilts, bunker, ruin) and a roof (flat, tiers, spire, gable, open) by weight, and sizes its windows,
+//! doors, footprint, floors and the parks' trees; a change rebuilds like the settings. The designed form rolls
+//! nothing extra, so a seed still makes the old city.
+//! `paint_city` paints the shared materials (and their indoor copies) with the city's look (`look`) when it
+//! changes, without rebuilding a chunk.
 //! Faces inside a building or covered corridor get an indoor copy of their material that lets in only
 //! `INDOOR_AMBIENT` of the sky's ambient light: rooms are lit by the sun through windows and doors.
+//! The world is destructible: a chunk keeps its parts (box, material, terrain or not) and rooms, and collider
+//! and meshes always come from them. `Level::carve` / `carve_ball` cut a region out (`carve`), the touched
+//! materials' meshes are rebuilt (`REMESH_PER_FRAME` chunks a frame), and the support check (`settle`) lets
+//! what lost its hold fall as bodies that land as rubble; `WorldCut` and `Crumbled` tell the other modules.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -18,6 +28,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
+use crate::carve;
+use crate::form::{Choice, CityForm, Roof, Style};
+use crate::look::{self, Group, Natural};
 use crate::player::Player;
 use crate::textures::{self, Tex};
 use crate::tuning::{Knob, Tuning};
@@ -26,43 +39,65 @@ pub struct LevelPlugin;
 
 impl Plugin for LevelPlugin {
     fn build(&self, app: &mut App) {
-        let seed = world_seed();
-        app.insert_resource(Level {
-            chunks: HashMap::new(),
-            rng: Rng(seed),
-            new_chunks: Vec::new(),
-            new_spots: Vec::new(),
-            rival_spots: Vec::new(),
-            new_artifacts: Vec::new(),
-            city: City::default(),
-            epoch: 0,
-        })
-        .insert_resource(PropBoxes(Vec::new()))
-        .insert_resource(TreeLook::default())
-        .add_systems(Startup, (setup_palette, initial_load).chain())
-        .add_systems(
-            Update,
-            (
-                (rebuild_city, regenerate, stream_chunks).chain(),
-                prop_boxes,
-                (haunt, tree_look).chain(),
-            ),
-        );
+        app.insert_resource(Level::new(world_seed()))
+            .insert_resource(PropBoxes(Vec::new()))
+            .insert_resource(TreeLook::default())
+            .add_message::<WorldCut>()
+            .add_message::<Crumbled>()
+            .add_systems(Startup, (setup_palette, initial_load).chain())
+            .add_systems(
+                Update,
+                (
+                    (rebuild_city, regenerate, stream_chunks, settle).chain(),
+                    prop_boxes,
+                    (haunt, tree_look).chain(),
+                    paint_city,
+                ),
+            );
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aabb {
     pub min: Vec3,
     pub max: Vec3,
 }
 
-/// The loaded chunks: their collision boxes and render entities. A chunk that is unloaded and later
-/// needed again is generated anew with a fresh random seed.
+/// The loaded chunks: their parts, collision boxes and render entities; the bodies falling now. A chunk that
+/// is unloaded and later needed again is generated anew with a fresh random seed (its damage is gone).
 #[derive(Resource)]
 pub struct Level {
     chunks: HashMap<IVec2, Chunk>,
+    /// Rolls of what happens on a clock (cars, strangers, haunted props); never a chunk's seed.
     pub(crate) rng: Rng,
+    /// Rolls what a landing destroys (apart from `rng`, so damage does not change the chunks' seeds).
+    bits: Rng,
+    /// Groups of parts falling now (at most `BODY_CAP`).
+    bodies: Vec<Body>,
+    /// The boxes of the falling bodies where they are now (colliders, `near`), and each body's range of them
+    /// with its speed.
+    moving: Vec<Aabb>,
+    falls: Vec<(std::ops::Range<usize>, f32)>,
+    /// Chunks whose support is checked in the next `settle`, with the regions cut there (collapse 2 looks
+    /// only near them).
+    unsettled: Vec<(IVec2, Vec<Aabb>)>,
+    /// Chunks whose meshes are rebuilt, with a bit per material index.
+    remesh: Vec<(IVec2, u32)>,
+    /// Regions changed since `settle` last told the other modules (`WorldCut`).
+    cuts: Vec<Aabb>,
+    /// Landings since `settle` last told the other modules (`Crumbled`).
+    crumbled: Vec<Crumbled>,
+    /// Entities to despawn (props cut away, meshes of landed bodies).
+    despawn: Vec<Entity>,
+    /// How many carves were asked for (a scripted run's `carves`).
+    pub(crate) carves: usize,
+    /// The chunks that were at `PART_CAP` when the carve began (all of a blast's cuts treat them alike).
+    full: Vec<IVec2>,
+    /// Counts up with every change of the parts, so falling bodies look again where they land.
+    version: u64,
+    /// Gravity of falling parts (m/s²) and the collapse setting, taken from the settings every frame.
+    gravity: f32,
+    collapse: u8,
     /// Chunks generated since the cars module last took them, to put cars on their streets.
     pub(crate) new_chunks: Vec<IVec2>,
     /// Watcher spots of the chunks generated since the watchers module last took them.
@@ -75,10 +110,47 @@ pub struct Level {
     city: City,
     /// Counts the in-place rebuilds after a building setting changed.
     pub(crate) epoch: u32,
+    /// Counts the worlds: N and every rebuild (of the settings or "rebuild the city") make a new one, and what
+    /// still waits to happen to the old one (blasts, bombs, debris) is dropped.
+    pub(crate) world: u32,
+    /// The player asked for the city rebuilt as it is set ("rebuild the city"): the next `rebuild_city`
+    /// generates the loaded world anew, the damage gone.
+    pub(crate) repair: bool,
+    /// The world seed: with the chunk, the epoch and the chunk's visits it makes each chunk's seed
+    /// (`chunk_seed`), so the world does not depend on what else drew from `rng` and when.
+    seed: u64,
+    /// How often each chunk was generated in this world so far (a revisited area is new).
+    visits: HashMap<IVec2, u32>,
+}
+
+/// The seed of a chunk: a pure function of the world seed, the chunk, the city's epoch and how often the chunk
+/// was generated before.
+pub(crate) fn chunk_seed(world: u64, c: IVec2, epoch: u32, visits: u32) -> u64 {
+    let mut r = Rng(world);
+    for v in [
+        c.x as u32 as u64,
+        c.y as u32 as u64,
+        epoch as u64,
+        visits as u64,
+    ] {
+        r.0 ^= v.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+        r.next();
+    }
+    r.next()
+}
+
+/// A building of the loaded chunks as it stands now: its block's low corner (x, terrace height, z) and the
+/// bound of its standing parts in the block (no terrain, no rubble).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Standing {
+    pub(crate) block: Vec3,
+    pub(crate) bound: Aabb,
 }
 
 /// The player's building settings, factors on each chunk's theme (1 = as designed): floors, share of
-/// buildings among the blocks, towers, pits, pit depth, passages between buildings, wings, hill height.
+/// buildings among the blocks, towers, pits, pit depth, passages between buildings, wings, hill height; and
+/// the city's form (`form`: building styles, roofs, windows, doors, footprint, most floors, trees, benches,
+/// parks and plazas).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct City {
     height: f32,
@@ -89,6 +161,7 @@ pub(crate) struct City {
     passages: f32,
     wings: f32,
     hills: f32,
+    form: CityForm,
 }
 
 impl Default for City {
@@ -102,12 +175,14 @@ impl Default for City {
             passages: 1.0,
             wings: 1.0,
             hills: 1.0,
+            form: CityForm::default(),
         }
     }
 }
 
 impl City {
-    fn of(t: &Tuning) -> Self {
+    /// The building settings and the form the game has now.
+    pub(crate) fn of(t: &Tuning) -> Self {
         City {
             height: t.get(Knob::BuildingHeight),
             density: t.get(Knob::BuildingDensity),
@@ -117,26 +192,52 @@ impl City {
             passages: t.get(Knob::Passages),
             wings: t.get(Knob::Wings),
             hills: t.get(Knob::Hills),
+            form: t.form,
         }
     }
 
-    /// The theme with these settings applied.
+    /// The theme with these settings applied. The form's most floors scale the towers (the design's tallest
+    /// are `TOWER.1` floors) and cap the other buildings; the height factor multiplies on top, and no building
+    /// has more than `MOST_FLOORS`. Parks and plazas share the blocks without a building by their factors.
     fn apply(&self, t: Theme) -> Theme {
-        let building = (t.building * self.density).min(0.97);
+        let form = &self.form;
+        // No parks and no plazas: every block without a pit has a building.
+        let open = form.parks() > 0.0 || form.plazas() > 0.0;
+        let building = if open {
+            (t.building * self.density).min(0.97)
+        } else {
+            1.0
+        };
         let rest = 1.0 - t.building;
-        let floors = |f: u32| ((f as f32 * self.height).round() as u32).max(1);
+        let floors = |f: u32| ((f as f32 * self.height).round() as u32).clamp(1, MOST_FLOORS);
+        let most = form.max_floors();
+        let cap = |f: u32| if most == TOWER.1 { f } else { f.min(most) };
+        let tower = |f: u32| {
+            if most == TOWER.1 {
+                f
+            } else {
+                ((f as f32 * most as f32 / TOWER.1 as f32).round() as u32).max(1)
+            }
+        };
+        let mut plaza = if rest > 0.0 { t.plaza / rest } else { 0.0 };
+        if form.plazas() != 1.0 || form.parks() != 1.0 {
+            let (a, b) = (plaza * form.plazas(), (1.0 - plaza) * form.parks());
+            if a + b > 0.0 {
+                plaza = a / (a + b);
+            }
+        }
         Theme {
             building,
-            plaza: if rest > 0.0 {
-                t.plaza / rest * (1.0 - building)
-            } else {
-                0.0
-            },
+            plaza: plaza * (1.0 - building),
             floors: (
-                floors(t.floors.0),
-                floors(t.floors.1).max(floors(t.floors.0)),
+                floors(cap(t.floors.0)),
+                floors(cap(t.floors.1)).max(floors(cap(t.floors.0))),
             ),
-            tower_floors: (floors(t.tower_floors.0), floors(t.tower_floors.1)),
+            tower_floors: (
+                floors(tower(t.tower_floors.0)),
+                floors(tower(t.tower_floors.1)),
+            ),
+            most: floors(most),
             peak: t.peak * self.hills,
             hills: t.hills,
             connect: (t.connect * self.passages).min(1.0),
@@ -146,13 +247,470 @@ impl City {
     }
 }
 
+/// One box of a chunk's world: its place, material, whether it is terrain that never falls (streets,
+/// terraces, pit walls and floors, the earth under the streets) and whether it is rubble (landed).
+#[derive(Clone, Copy)]
+struct Part {
+    b: Aabb,
+    mat: Mat,
+    ground: bool,
+    rubble: bool,
+}
+
+/// A prop of a chunk: its root entity, its boxes' bounds and its parts in the world (material index).
+struct ChunkProp {
+    root: Entity,
+    bound: Aabb,
+    parts: Vec<(Aabb, usize)>,
+}
+
 struct Chunk {
+    /// What the chunk is made of; `boxes` are their boxes in the same order (the collider).
+    parts: Vec<Part>,
     boxes: Vec<Aabb>,
-    entities: Vec<Entity>,
+    /// The boxes by place, for the queries (`Index`); None while the boxes changed this frame (the queries then
+    /// test every box, `Level::reindex` builds it once a frame).
+    index: Option<Index>,
+    /// The indoor volumes and how much of each was carved away (a room mostly carved is dropped).
+    rooms: Vec<Aabb>,
+    room_cut: Vec<f32>,
+    /// The pits' holes down to their floors (the earth under the streets is never made there) and the earth
+    /// made so far.
+    voids: Vec<Aabb>,
+    dug: Vec<Aabb>,
+    /// The mesh entities of each material index: outdoor and indoor faces.
+    meshes: Vec<[Option<Entity>; 2]>,
+    /// The parts no longer overlap each other (`untangle`, done once at the first change).
+    untangled: bool,
+    props: Vec<ChunkProp>,
+    /// The style and roof of each building of the chunk, its block's low corner (x, terrace height, z) and
+    /// the building's far corner on the ground plan (its largest x and z).
+    buildings: Vec<(Style, Roof, Vec3, Vec2)>,
+}
+
+impl Chunk {
+    /// A chunk of these parts and rooms with no entities yet.
+    fn of(parts: Vec<Part>, rooms: Vec<Aabb>, voids: Vec<Aabb>) -> Chunk {
+        let mut c = Chunk {
+            boxes: Vec::new(),
+            index: None,
+            parts,
+            room_cut: vec![0.0; rooms.len()],
+            rooms,
+            voids,
+            dug: Vec::new(),
+            meshes: vec![[None, None]; MATS],
+            untangled: false,
+            props: Vec::new(),
+            buildings: Vec::new(),
+        };
+        c.sync();
+        c
+    }
+
+    /// Before its first change the chunk's parts are made to touch instead of overlap (`untangle`), so a cut
+    /// never opens twin faces; the bits of the materials changed.
+    fn untangle_once(&mut self) -> u32 {
+        if self.untangled {
+            return 0;
+        }
+        self.untangled = true;
+        let all = Aabb {
+            min: Vec3::splat(-1.0e5),
+            max: Vec3::splat(1.0e5),
+        };
+        untangle(&mut self.parts, &all)
+    }
+
+    /// The collider follows the parts.
+    fn sync(&mut self) {
+        self.boxes.clear();
+        self.boxes.extend(self.parts.iter().map(|p| p.b));
+        self.index = None;
+    }
+
+    /// Calls `f` once with each box that may reach `region` (by the index, or every box while it is being
+    /// rebuilt) until it returns true; true then.
+    fn query(&self, region: &Aabb, mut f: impl FnMut(&Aabb) -> bool) -> bool {
+        match &self.index {
+            Some(index) => index.any(&self.boxes, region, f),
+            None => self.boxes.iter().any(&mut f),
+        }
+    }
+
+    /// Makes the earth under the streets where `region` digs below them (the region widened by 1 m, inside
+    /// the chunk, down to `EARTH`), leaving out what is there already, the pits and the earth made before.
+    /// True when earth was made.
+    fn dig(&mut self, c: IVec2, region: &Aabb) -> bool {
+        let o = c.as_vec2() * CHUNK_SIZE;
+        let e = Aabb {
+            min: Vec3::new(
+                (region.min.x - 1.0).max(o.x),
+                EARTH,
+                (region.min.z - 1.0).max(o.y),
+            ),
+            max: Vec3::new(
+                (region.max.x + 1.0).min(o.x + CHUNK_SIZE),
+                STREET_BOTTOM,
+                (region.max.z + 1.0).min(o.y + CHUNK_SIZE),
+            ),
+        };
+        if (e.max - e.min).min_element() <= 0.01 {
+            return false;
+        }
+        let mut pieces = vec![e];
+        let taken = self.boxes.iter().chain(&self.voids).chain(&self.dug);
+        for t in taken.filter(|t| carve::overlap(t, &e)) {
+            pieces = pieces
+                .iter()
+                .flat_map(|p| carve::subtract(p, t))
+                .filter(|p| (p.max - p.min).min_element() > 0.01)
+                .collect();
+        }
+        self.dug.push(e);
+        for b in &pieces {
+            self.parts.push(Part {
+                b: *b,
+                mat: Mat::Stone,
+                ground: true,
+                rubble: false,
+            });
+        }
+        self.sync();
+        !pieces.is_empty()
+    }
+}
+
+/// A group of parts falling as one body: the parts where they were, how far it fell, its speed, the height of
+/// what is under each part (worked out again when the world changed), its mesh entity.
+struct Body {
+    parts: Vec<(Aabb, Mat)>,
+    drop: f32,
+    speed: f32,
+    rests: Vec<f32>,
+    seen: u64,
+    entity: Option<Entity>,
+}
+
+impl Body {
+    /// Its boxes where they are now.
+    fn now(&self) -> impl Iterator<Item = Aabb> + '_ {
+        let d = Vec3::Y * self.drop;
+        self.parts.iter().map(move |(b, _)| Aabb {
+            min: b.min - d,
+            max: b.max - d,
+        })
+    }
+}
+
+/// What a carve cut away: the pieces (box and material index, for debris) and the props it took (their parts
+/// in the world).
+#[derive(Default)]
+pub(crate) struct Carved {
+    pub(crate) pieces: Vec<(Aabb, usize)>,
+    pub(crate) props: Vec<Vec<(Aabb, usize)>>,
+}
+
+impl Carved {
+    /// The volume cut away, m³.
+    pub(crate) fn volume(&self) -> f32 {
+        self.pieces.iter().map(|(b, _)| carve::volume(b)).sum()
+    }
+}
+
+/// A region of the world changed (carved, or parts fell away or landed there): bullet marks on it go, watcher
+/// spots there are checked again, ropes tied there let go, light sticks resting there fall, cars there go.
+#[derive(Message, Clone, Copy, Debug)]
+pub(crate) struct WorldCut(pub(crate) Aabb);
+
+impl WorldCut {
+    /// Whether `p` lies within `margin` of the changed region.
+    pub(crate) fn near(&self, p: Vec3, margin: f32) -> bool {
+        p.cmpgt(self.0.min - margin).all() && p.cmplt(self.0.max + margin).all()
+    }
+}
+
+/// A falling body landed: the boxes destroyed into debris (the landing's share and what its impact punched
+/// out, with material index) and how fast it hit. The debris module throws them.
+#[derive(Message, Clone, Debug)]
+pub(crate) struct Crumbled {
+    pub(crate) pieces: Vec<(Aabb, usize)>,
+    pub(crate) speed: f32,
+}
+
+/// Most parts a chunk keeps: at the cap a carve removes whole parts instead of splitting them.
+const PART_CAP: usize = 4000;
+/// Terrain is never cut below this height (bedrock), so a hole never opens to the void; pits go deeper as
+/// they are.
+const BEDROCK: f32 = -6.0;
+/// The earth under the streets is made down to this where a cut reaches below the street slab.
+const EARTH: f32 = -7.0;
+/// The street slab's underside.
+const STREET_BOTTOM: f32 = -1.0;
+/// Most bodies falling at once; beyond it a group drops to its landing place at once.
+const BODY_CAP: usize = 12;
+/// Chunk mesh rebuilds per frame.
+const REMESH_PER_FRAME: usize = 2;
+/// A body landing faster than this (m/s) punches into what it lands on (not the terrain).
+const PUNCH: f32 = 7.0;
+/// A body landing this fast or faster is destroyed whole; slower at least 30 % of it.
+const SHATTER: f32 = 15.0;
+/// A body landing slower than this (m/s, a drop under half a metre) only settles: nothing of it breaks.
+const SETTLE: f32 = 3.0;
+/// Gravity of falling parts at the gravity setting 1, m/s².
+const FALL_G: f32 = 9.81;
+/// A body that fell this far without landing (off the loaded world) is gone.
+const FALL_MOST: f32 = 300.0;
+/// Every material index's bit.
+const ALL_MATS: u32 = (1 << MATS) - 1;
+
+/// Puts a chunk's mesh rebuild in the queue (once per chunk, the materials joined).
+fn queue_remesh(queue: &mut Vec<(IVec2, u32)>, c: IVec2, mask: u32) {
+    match queue.iter_mut().find(|q| q.0 == c) {
+        Some(q) => q.1 |= mask,
+        None => queue.push((c, mask)),
+    }
+}
+
+/// Puts a chunk's support check in the queue (once per chunk, the regions joined).
+fn queue_settle(queue: &mut Vec<(IVec2, Vec<Aabb>)>, c: IVec2, region: Aabb) {
+    match queue.iter_mut().find(|q| q.0 == c) {
+        Some(q) => q.1.push(region),
+        None => queue.push((c, vec![region])),
+    }
+}
+
+/// The cell size of a chunk's `Index`, m.
+const CELL: f32 = 4.0;
+/// A box that reaches more cells than this is one of an `Index`'s big ones (a street, a slab).
+const SMALL_CELLS: i32 = 16;
+
+/// A chunk's boxes by place, so a sight line, a ray or a region tests the boxes near it instead of all of the
+/// chunk's (up to `PART_CAP` after carving; dozens of creatures ask every frame): a box that reaches at most
+/// `SMALL_CELLS` cells of `CELL` m is listed in each of them, a bigger one in `big`, which every query tests.
+/// Built again once a frame after the chunk's boxes changed (`Level::reindex`).
+#[derive(Default)]
+struct Index {
+    lo: Vec3,
+    dims: IVec3,
+    /// Where each cell's list starts in `items` (one more entry than cells).
+    start: Vec<u32>,
+    items: Vec<u32>,
+    big: Vec<u32>,
+}
+
+impl Index {
+    /// The index of these boxes.
+    fn new(boxes: &[Aabb]) -> Index {
+        let Some(all) = bound(boxes.iter().copied()) else {
+            return Index::default();
+        };
+        let d = ((all.max - all.min) / CELL).ceil().max(Vec3::ONE);
+        let mut index = Index {
+            lo: all.min,
+            dims: d.as_ivec3(),
+            ..Index::default()
+        };
+        let cells = (index.dims.x * index.dims.y * index.dims.z) as usize;
+        let mut count = vec![0u32; cells + 1];
+        let mut small = vec![None; boxes.len()];
+        for (i, b) in boxes.iter().enumerate() {
+            let Some((a, z)) = index.cells(b) else {
+                continue;
+            };
+            let n = z - a + 1;
+            if n.x * n.y * n.z > SMALL_CELLS {
+                index.big.push(i as u32);
+                continue;
+            }
+            small[i] = Some((a, z));
+            index.each(a, z, |c| count[c] += 1);
+        }
+        let mut sum = 0;
+        for c in count.iter_mut() {
+            let n = *c;
+            *c = sum;
+            sum += n;
+        }
+        let mut fill = count.clone();
+        let mut items = vec![0u32; sum as usize];
+        for (i, range) in small.iter().enumerate() {
+            if let Some((a, z)) = range {
+                index.each(*a, *z, |c| {
+                    items[fill[c] as usize] = i as u32;
+                    fill[c] += 1;
+                });
+            }
+        }
+        index.start = count;
+        index.items = items;
+        index
+    }
+
+    /// The cells a box reaches, clamped to the grid (None: it reaches none).
+    fn cells(&self, b: &Aabb) -> Option<(IVec3, IVec3)> {
+        let a = ((b.min - self.lo) / CELL)
+            .floor()
+            .as_ivec3()
+            .max(IVec3::ZERO);
+        let z = ((b.max - self.lo) / CELL)
+            .floor()
+            .as_ivec3()
+            .min(self.dims - 1);
+        a.cmple(z).all().then_some((a, z))
+    }
+
+    /// Calls `f` with the number of every cell from `a` to `z`.
+    fn each(&self, a: IVec3, z: IVec3, mut f: impl FnMut(usize)) {
+        for y in a.y..=z.y {
+            for zz in a.z..=z.z {
+                for x in a.x..=z.x {
+                    f(self.cell(IVec3::new(x, y, zz)));
+                }
+            }
+        }
+    }
+
+    /// The number of a cell.
+    fn cell(&self, c: IVec3) -> usize {
+        ((c.y * self.dims.z + c.z) * self.dims.x + c.x) as usize
+    }
+
+    /// Calls `f` once with each of `boxes` (the boxes the index was made of) that may reach `region`, until
+    /// it returns true; true then.
+    fn any(&self, boxes: &[Aabb], region: &Aabb, mut f: impl FnMut(&Aabb) -> bool) -> bool {
+        if self.big.iter().any(|&i| f(&boxes[i as usize])) {
+            return true;
+        }
+        let Some((a, z)) = self.cells(region) else {
+            return false;
+        };
+        for y in a.y..=z.y {
+            for zz in a.z..=z.z {
+                for x in a.x..=z.x {
+                    let here = IVec3::new(x, y, zz);
+                    let c = self.cell(here);
+                    for &i in &self.items[self.start[c] as usize..self.start[c + 1] as usize] {
+                        let b = &boxes[i as usize];
+                        // Each box once: in the first cell it shares with the region.
+                        if self.cells(b).is_some_and(|(ba, _)| ba.max(a) == here) && f(b) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Whether box `o` under box `b` holds it: their ground plans overlap over a contact (`carve::CONTACT`) on
+/// both axes, as the support check counts a contact.
+fn holds(o: &Aabb, b: &Aabb) -> bool {
+    o.max.x.min(b.max.x) - o.min.x.max(b.min.x) >= carve::CONTACT
+        && o.max.z.min(b.max.z) - o.min.z.max(b.min.z) >= carve::CONTACT
+}
+
+/// The rubble of a landed body as a heap: each box (given lowest first, with the top of what stands under
+/// it) drops onto the highest of what stands under it and of the boxes laid before it, so no piece floats
+/// where the box under it broke away and the rest of a tower piles up where it fell. None for a box with
+/// nothing under it (`rests` far below) and for one that would lie on the edge of a laid box alone (less
+/// than a contact: it would fall again on the spot); boxes never overlap.
+fn heap(boxes: &[(Aabb, f32)]) -> Vec<Option<Aabb>> {
+    /// Cell size of the ground plan grid of laid boxes, m.
+    const PLAN: f32 = 2.0;
+    let cells = |b: &Aabb| {
+        let a = (Vec2::new(b.min.x, b.min.z) / PLAN).floor().as_ivec2();
+        let z = (Vec2::new(b.max.x, b.max.z) / PLAN).floor().as_ivec2();
+        (a, z)
+    };
+    let mut grid: HashMap<IVec2, Vec<usize>> = HashMap::new();
+    let mut laid: Vec<Aabb> = Vec::new();
+    let mut out = Vec::with_capacity(boxes.len());
+    for (b, rest) in boxes {
+        let (a, z) = cells(b);
+        // The highest laid box under it at all, and the highest that holds it.
+        let (mut any, mut held) = (*rest, *rest);
+        for x in a.x..=z.x {
+            for y in a.y..=z.y {
+                for &i in grid.get(&IVec2::new(x, y)).into_iter().flatten() {
+                    let o = &laid[i];
+                    let under = o.max.x > b.min.x + 1e-3
+                        && o.min.x < b.max.x - 1e-3
+                        && o.max.z > b.min.z + 1e-3
+                        && o.min.z < b.max.z - 1e-3;
+                    if under {
+                        any = any.max(o.max.y);
+                    }
+                    if holds(o, b) {
+                        held = held.max(o.max.y);
+                    }
+                }
+            }
+        }
+        let floor = any;
+        if floor < b.min.y - 1000.0 || any > held + 0.01 {
+            out.push(None);
+            continue;
+        }
+        let drop = (b.min.y - floor).max(0.0);
+        let at = Aabb {
+            min: b.min - Vec3::Y * drop,
+            max: b.max - Vec3::Y * drop,
+        };
+        for x in a.x..=z.x {
+            for y in a.y..=z.y {
+                grid.entry(IVec2::new(x, y)).or_default().push(laid.len());
+            }
+        }
+        laid.push(at);
+        out.push(Some(at));
+    }
+    out
+}
+
+/// The smallest box holding all of these.
+fn bound(boxes: impl Iterator<Item = Aabb>) -> Option<Aabb> {
+    boxes.reduce(|a, b| Aabb {
+        min: a.min.min(b.min),
+        max: a.max.max(b.max),
+    })
 }
 
 impl Level {
-    /// Collision boxes of the chunk under `p` and its eight neighbours.
+    /// An empty world of this seed.
+    fn new(seed: u64) -> Level {
+        Level {
+            chunks: HashMap::new(),
+            rng: Rng(seed),
+            bits: Rng(seed ^ 0x5EED),
+            bodies: Vec::new(),
+            moving: Vec::new(),
+            falls: Vec::new(),
+            unsettled: Vec::new(),
+            remesh: Vec::new(),
+            cuts: Vec::new(),
+            crumbled: Vec::new(),
+            despawn: Vec::new(),
+            carves: 0,
+            full: Vec::new(),
+            version: 0,
+            gravity: FALL_G,
+            collapse: 1,
+            new_chunks: Vec::new(),
+            new_spots: Vec::new(),
+            rival_spots: Vec::new(),
+            new_artifacts: Vec::new(),
+            city: City::default(),
+            epoch: 0,
+            world: 0,
+            repair: false,
+            seed,
+            visits: HashMap::new(),
+        }
+    }
+
+    /// Collision boxes of the chunk under `p` and its eight neighbours, and of the falling bodies.
     pub fn near(&self, p: Vec3) -> Vec<&[Aabb]> {
         let c = chunk_of(p);
         let mut v = Vec::new();
@@ -163,38 +721,753 @@ impl Level {
                 }
             }
         }
+        if !self.moving.is_empty() {
+            v.push(&self.moving[..]);
+        }
         v
     }
 
+    /// The standing boxes (of the chunks the region reaches, one ring more for rubble over a chunk's edge)
+    /// and the falling ones that overlap `region`, into `out` (cleared first): what debris in it may hit.
+    pub(crate) fn boxes_touching(&self, region: &Aabb, out: &mut Vec<Aabb>) {
+        out.clear();
+        let hit = |b: &&Aabb| b.max.cmpgt(region.min).all() && b.min.cmplt(region.max).all();
+        let (a, z) = (chunk_of(region.min), chunk_of(region.max));
+        for x in a.x - 1..=z.x + 1 {
+            for y in a.y - 1..=z.y + 1 {
+                if let Some(ch) = self.chunks.get(&IVec2::new(x, y)) {
+                    ch.query(region, |b| {
+                        if hit(&b) {
+                            out.push(*b);
+                        }
+                        false
+                    });
+                }
+            }
+        }
+        out.extend(self.moving.iter().filter(hit));
+    }
+
+    /// Cuts a box region out of the world (every loaded chunk it touches) and returns what it cut away; see
+    /// `cut`. (A sawn cut: a big blast's tiles, a big creature's body, the tests.)
+    pub(crate) fn carve(&mut self, region: Aabb) -> Carved {
+        let mut out = Carved::default();
+        let size = region.max - region.min;
+        if !(region.min.is_finite() && region.max.is_finite()) || size.min_element() <= 0.0 {
+            return out;
+        }
+        self.carves += 1;
+        self.note_full();
+        self.cut(region, false, &mut out);
+        out
+    }
+
+    /// Notes the chunks at `PART_CAP` before a carve begins.
+    fn note_full(&mut self) {
+        self.full = self
+            .chunks
+            .iter()
+            .filter(|(_, ch)| ch.parts.len() >= PART_CAP)
+            .map(|(c, _)| *c)
+            .collect();
+    }
+
+    /// A blasted hole: a blocky ball of `radius` around `center` (`carve::ball`) cut out of the world.
+    pub(crate) fn carve_ball(&mut self, center: Vec3, radius: f32) -> Carved {
+        let mut out = Carved::default();
+        if !center.is_finite() || radius.is_nan() || radius <= 0.0 {
+            return out;
+        }
+        self.carves += 1;
+        self.note_full();
+        for b in carve::ball(center, radius.min(50.0)) {
+            self.cut(b, false, &mut out);
+        }
+        out
+    }
+
+    /// Cuts `region` out of every part it overlaps: the part is replaced by what remains of it (`carve::
+    /// subtract`; slivers go with the cut). Terrain is cut only down to `BEDROCK` (none when `keep_ground`,
+    /// an impact), and where the cut reaches below the street slab the earth under it is made first. A chunk
+    /// at `PART_CAP` loses whole parts instead (never its terrain). Props in the region are taken, rooms
+    /// mostly carved are dropped; the chunks are queued for a mesh rebuild and a support check.
+    fn cut(&mut self, region: Aabb, keep_ground: bool, out: &mut Carved) {
+        self.version += 1;
+        self.cuts.push(region);
+        let (a, b) = (chunk_of(region.min), chunk_of(region.max));
+        // One ring more: rubble may lie over its chunk's edge.
+        for x in a.x - 1..=b.x + 1 {
+            for z in a.y - 1..=b.y + 1 {
+                self.cut_chunk(IVec2::new(x, z), &region, keep_ground, out);
+            }
+        }
+    }
+
+    /// `cut` in one chunk.
+    fn cut_chunk(&mut self, c: IVec2, region: &Aabb, keep_ground: bool, out: &mut Carved) {
+        let Some(ch) = self.chunks.get_mut(&c) else {
+            return;
+        };
+        let mut mask = 0u32;
+        let o = c.as_vec2() * CHUNK_SIZE;
+        let inside = region.max.x > o.x
+            && region.min.x < o.x + CHUNK_SIZE
+            && region.max.z > o.y
+            && region.min.z < o.y + CHUNK_SIZE;
+        // A cut that leaves less than a piece's least thickness of the street slab digs too (a ball's lowest
+        // layer may end right at or just above its underside), or the slab's last sliver goes and leaves a
+        // hole to the void.
+        if inside
+            && !keep_ground
+            && region.min.y < STREET_BOTTOM + carve::MIN_PIECE
+            && ch.dig(c, region)
+        {
+            mask |= 1 << Mat::Stone.index();
+        }
+        let cap = ch.parts.len() >= PART_CAP || self.full.contains(&c);
+        if !cap && ch.parts.iter().any(|p| carve::overlap(&p.b, region)) {
+            mask |= ch.untangle_once();
+        }
+        let mut kept = Vec::with_capacity(ch.parts.len() + 8);
+        for p in std::mem::take(&mut ch.parts) {
+            let mut r = *region;
+            if p.ground {
+                r.min.y = r.min.y.max(BEDROCK);
+            }
+            if !carve::overlap(&p.b, &r) || (p.ground && (keep_ground || cap)) {
+                kept.push(p);
+                continue;
+            }
+            let i = p.mat.index();
+            mask |= 1 << i;
+            if cap {
+                out.pieces.push((p.b, i));
+                continue;
+            }
+            out.pieces
+                .extend(carve::intersect(&p.b, &r).map(|x| (x, i)));
+            for q in carve::subtract(&p.b, &r) {
+                if carve::sliver(&q, &p.b) {
+                    out.pieces.push((q, i));
+                } else {
+                    kept.push(Part { b: q, ..p });
+                }
+            }
+        }
+        ch.parts = kept;
+        let despawn = &mut self.despawn;
+        ch.props.retain(|p| {
+            let hit = carve::overlap(&p.bound, region);
+            if hit {
+                despawn.push(p.root);
+                out.props.push(p.parts.clone());
+            }
+            !hit
+        });
+        for (k, room) in ch.rooms.iter().enumerate() {
+            if let Some(x) = carve::intersect(room, region) {
+                ch.room_cut[k] += carve::volume(&x);
+            }
+        }
+        if drop_rooms(ch) {
+            mask = ALL_MATS;
+        }
+        if mask != 0 {
+            ch.sync();
+            queue_remesh(&mut self.remesh, c, mask);
+            queue_settle(&mut self.unsettled, c, *region);
+        }
+    }
+
+    /// The support check of the queued chunks (`carve::falling`; the parts of the neighbouring chunks that
+    /// reach this one hold it like terrain), then the groups that lost their hold start to fall.
+    fn settle_chunks(&mut self) {
+        for (c, rims) in std::mem::take(&mut self.unsettled) {
+            self.settle_chunk(c, &rims);
+        }
+    }
+
+    /// The support check of one chunk.
+    fn settle_chunk(&mut self, c: IVec2, rims: &[Aabb]) {
+        let Some(ch) = self.chunks.get(&c) else {
+            return;
+        };
+        let n = ch.parts.len();
+        let mut boxes = ch.boxes.clone();
+        let mut anchor: Vec<bool> = ch.parts.iter().map(|p| p.ground).collect();
+        let o = c.as_vec2() * CHUNK_SIZE;
+        let (lo, hi) = (o - 0.01, o + CHUNK_SIZE + 0.01);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if (dx, dz) == (0, 0) {
+                    continue;
+                }
+                let Some(nb) = self.chunks.get(&(c + IVec2::new(dx, dz))) else {
+                    continue;
+                };
+                for b in &nb.boxes {
+                    if b.max.x >= lo.x && b.min.x <= hi.x && b.max.z >= lo.y && b.min.z <= hi.y {
+                        boxes.push(*b);
+                        anchor.push(true);
+                    }
+                }
+            }
+        }
+        let groups = carve::falling(&boxes, &anchor, self.collapse, rims);
+        if groups.is_empty() {
+            return;
+        }
+        let Some(ch) = self.chunks.get_mut(&c) else {
+            return;
+        };
+        let mut gone = vec![false; n];
+        let mut mask = 0u32;
+        let mut falling = Vec::new();
+        for g in &groups {
+            let parts: Vec<(Aabb, Mat)> = g
+                .iter()
+                .filter(|&&i| i < n)
+                .map(|&i| {
+                    gone[i] = true;
+                    mask |= 1 << ch.parts[i].mat.index();
+                    (ch.parts[i].b, ch.parts[i].mat)
+                })
+                .collect();
+            let Some(bb) = bound(parts.iter().map(|p| p.0)) else {
+                continue;
+            };
+            // The rooms of a building that falls go with it.
+            for (k, room) in ch.rooms.iter().enumerate() {
+                if let Some(x) = carve::intersect(room, &bb) {
+                    ch.room_cut[k] += carve::volume(&x);
+                }
+            }
+            falling.push((parts, bb));
+        }
+        let mut k = 0;
+        ch.parts.retain(|_| {
+            k += 1;
+            !gone[k - 1]
+        });
+        mask |= ch.untangle_once();
+        for (parts, bb) in &mut falling {
+            let mut own: Vec<Part> = parts
+                .iter()
+                .map(|&(b, mat)| Part {
+                    b,
+                    mat,
+                    ground: false,
+                    rubble: false,
+                })
+                .collect();
+            untangle(&mut own, bb);
+            *parts = own.into_iter().map(|p| (p.b, p.mat)).collect();
+        }
+        if drop_rooms(ch) {
+            mask = ALL_MATS;
+        }
+        ch.sync();
+        queue_remesh(&mut self.remesh, c, mask);
+        for (parts, bb) in falling {
+            self.cuts.push(bb);
+            // What leaned on the group in a neighbouring chunk is checked too.
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let nc = c + IVec2::new(dx, dz);
+                    let no = nc.as_vec2() * CHUNK_SIZE;
+                    let touches = bb.max.x >= no.x - 0.01
+                        && bb.min.x <= no.x + CHUNK_SIZE + 0.01
+                        && bb.max.z >= no.y - 0.01
+                        && bb.min.z <= no.y + CHUNK_SIZE + 0.01;
+                    if nc != c && touches && self.chunks.contains_key(&nc) {
+                        queue_settle(&mut self.unsettled, nc, bb);
+                    }
+                }
+            }
+            self.start_fall(parts);
+        }
+        self.version += 1;
+    }
+
+    /// A group starts to fall; at the cap of bodies it drops to its landing place at once.
+    fn start_fall(&mut self, parts: Vec<(Aabb, Mat)>) {
+        let mut body = Body {
+            parts,
+            drop: 0.0,
+            speed: 0.0,
+            rests: Vec::new(),
+            seen: u64::MAX,
+            entity: None,
+        };
+        if self.bodies.len() < BODY_CAP {
+            self.bodies.push(body);
+            return;
+        }
+        body.rests = self.rests(&body);
+        let gap = gap(&body);
+        if gap > FALL_MOST {
+            return;
+        }
+        body.drop = gap.max(0.0);
+        body.speed = (2.0 * self.gravity * body.drop).sqrt();
+        self.land(body);
+    }
+
+    /// The height of the highest standing top under each box of a body (none: far below).
+    fn rests(&self, body: &Body) -> Vec<f32> {
+        let now: Vec<Aabb> = body.now().collect();
+        let Some(bb) = bound(now.iter().copied()) else {
+            return Vec::new();
+        };
+        let (a, b) = (chunk_of(bb.min), chunk_of(bb.max));
+        let mut under = Vec::new();
+        for x in a.x - 1..=b.x + 1 {
+            for z in a.y - 1..=b.y + 1 {
+                if let Some(ch) = self.chunks.get(&IVec2::new(x, z)) {
+                    under.extend(ch.boxes.iter().filter(|o| {
+                        o.min.y < bb.max.y
+                            && o.max.x > bb.min.x
+                            && o.min.x < bb.max.x
+                            && o.max.z > bb.min.z
+                            && o.min.z < bb.max.z
+                    }));
+                }
+            }
+        }
+        let far = -10_000.0;
+        if under.is_empty() {
+            return vec![far; now.len()];
+        }
+        let mut grid = carve::Grid::new(&under);
+        let mut near = Vec::new();
+        now.iter()
+            .map(|b| {
+                let column = Aabb {
+                    min: Vec3::new(b.min.x, far, b.min.z),
+                    max: Vec3::new(b.max.x, b.min.y + 0.01, b.max.z),
+                };
+                grid.near(&column, &mut near);
+                near.iter()
+                    .map(|&j| &under[j as usize])
+                    .filter(|o| {
+                        o.max.y <= b.min.y + 0.01
+                            && o.max.x > b.min.x + 1e-3
+                            && o.min.x < b.max.x - 1e-3
+                            && o.max.z > b.min.z + 1e-3
+                            && o.min.z < b.max.z - 1e-3
+                    })
+                    .map(|o| o.max.y)
+                    .fold(far, f32::max)
+            })
+            .collect()
+    }
+
+    /// The falling bodies move `dt` under gravity; one that reaches what is under it lands.
+    fn fall(&mut self, dt: f32) {
+        let mut i = 0;
+        while i < self.bodies.len() {
+            if self.bodies[i].seen != self.version {
+                let rests = self.rests(&self.bodies[i]);
+                let b = &mut self.bodies[i];
+                b.rests = rests;
+                b.seen = self.version;
+            }
+            let g = self.gravity;
+            let b = &mut self.bodies[i];
+            b.speed += g * dt;
+            let step = b.speed * dt;
+            let gap = gap(b);
+            if step >= gap {
+                b.drop += gap.max(0.0);
+                let body = self.bodies.remove(i);
+                self.land(body);
+                continue;
+            }
+            b.drop += step;
+            if b.drop > FALL_MOST {
+                let body = self.bodies.remove(i);
+                self.despawn.extend(body.entity);
+                continue;
+            }
+            i += 1;
+        }
+        self.moving.clear();
+        self.falls.clear();
+        for b in &self.bodies {
+            let start = self.moving.len();
+            self.moving.extend(b.now());
+            self.falls.push((start..self.moving.len(), b.speed));
+        }
+    }
+
+    /// A body lands: a share of its boxes (30 % slow, more the faster it hit, all from `SHATTER`, none when it
+    /// only settles) becomes debris; landing faster than `PUNCH` first cuts into what it landed on (not the
+    /// terrain), so a falling floor punches through the floor below; the rest lies as a heap of rubble
+    /// (`heap`) in the chunk under each box.
+    fn land(&mut self, mut body: Body) {
+        self.despawn.extend(body.entity.take());
+        let speed = body.speed;
+        let share = if speed >= SHATTER {
+            1.0
+        } else if speed < SETTLE {
+            0.0
+        } else {
+            (0.3 + 0.7 * (speed / SHATTER).powi(2)).clamp(0.3, 1.0)
+        };
+        let depth = (0.1 * speed).clamp(0.3, 1.5);
+        let mut debris = Vec::new();
+        let now: Vec<Aabb> = body.now().collect();
+        let mut impact: Option<Aabb> = None;
+        if speed > PUNCH {
+            for (b, rest) in now.iter().zip(&body.rests) {
+                if b.min.y - rest < 0.02 {
+                    let hit = Aabb {
+                        min: Vec3::new(b.min.x, rest - depth, b.min.z),
+                        max: Vec3::new(b.max.x, *rest, b.max.z),
+                    };
+                    impact = bound(impact.into_iter().chain([hit]));
+                }
+            }
+        }
+        // The impact before the rubble lies down: it cuts what was hit, never the rubble, which then lies on
+        // what is left.
+        if let Some(r) = impact {
+            let mut out = Carved::default();
+            self.note_full();
+            self.cut(r, true, &mut out);
+            debris.extend(out.pieces);
+            debris.extend(out.props.into_iter().flatten());
+            body.rests = self.rests(&body);
+        }
+        let mut kept = Vec::new();
+        for ((b, (_, mat)), rest) in now.iter().zip(&body.parts).zip(&body.rests) {
+            if self.bits.unit() < share {
+                debris.push((*b, mat.index()));
+            } else {
+                kept.push((*b, *mat, *rest));
+            }
+        }
+        kept.sort_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y));
+        let placed = heap(&kept.iter().map(|k| (k.0, k.2)).collect::<Vec<_>>());
+        let mut touched: Vec<(IVec2, u32)> = Vec::new();
+        for ((b, mat, _), at) in kept.iter().zip(placed) {
+            let Some(b) = at else {
+                debris.push((*b, mat.index()));
+                continue;
+            };
+            let c = chunk_of((b.min + b.max) / 2.0);
+            let Some(ch) = self.chunks.get_mut(&c) else {
+                debris.push((b, mat.index()));
+                continue;
+            };
+            ch.parts.push(Part {
+                b,
+                mat: *mat,
+                ground: false,
+                rubble: true,
+            });
+            match touched.iter_mut().find(|t| t.0 == c) {
+                Some(t) => t.1 |= 1 << mat.index(),
+                None => touched.push((c, 1 << mat.index())),
+            }
+        }
+        let bb = bound(now.iter().copied());
+        for (c, mask) in touched {
+            if let Some(ch) = self.chunks.get_mut(&c) {
+                ch.sync();
+            }
+            queue_remesh(&mut self.remesh, c, mask);
+            if let Some(bb) = bb {
+                queue_settle(&mut self.unsettled, c, bb);
+            }
+        }
+        if let Some(bb) = bb {
+            self.cuts.push(bb);
+        }
+        self.version += 1;
+        self.crumbled.push(Crumbled {
+            pieces: debris,
+            speed,
+        });
+    }
+
+    /// The falling bodies now: their boxes and speed (m/s, down), for what they hit (the blasts' module).
+    pub(crate) fn falling(&self) -> impl Iterator<Item = (&[Aabb], f32)> {
+        self.falls
+            .iter()
+            .map(|(r, s)| (&self.moving[r.clone()], *s))
+    }
+
+    /// How many bodies fall now.
+    pub(crate) fn falling_count(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// How many parts the loaded chunks have.
+    pub(crate) fn part_count(&self) -> usize {
+        self.chunks.values().map(|c| c.parts.len()).sum()
+    }
+
+    /// How many parts of the loaded chunks are rubble (landed).
+    pub(crate) fn rubble_count(&self) -> usize {
+        self.chunks
+            .values()
+            .map(|c| c.parts.iter().filter(|p| p.rubble).count())
+            .sum()
+    }
+
+    /// The height of the highest standing part over (x, z), in its chunk.
+    pub(crate) fn top(&self, x: f32, z: f32) -> Option<f32> {
+        self.chunks
+            .get(&chunk_of(Vec3::new(x, 0.0, z)))?
+            .boxes
+            .iter()
+            .filter(|b| b.min.x <= x && x <= b.max.x && b.min.z <= z && z <= b.max.z)
+            .map(|b| b.max.y)
+            .reduce(f32::max)
+    }
+
+    /// A watcher spot after a change near it: the escapes that a box now blocks are dropped; it stays when it
+    /// still has a floor under it and an escape.
+    pub(crate) fn keep_spot(&self, spot: &mut Spot) -> bool {
+        let floor = self
+            .raycast(spot.pos + Vec3::Y * 0.3, Vec3::NEG_Y, 0.8)
+            .is_some_and(|(_, n)| n.y > 0.5);
+        // A spot without a floor goes at once: its escapes are not tested (a falling tower moves a hundred
+        // spots in one frame).
+        if !floor {
+            return false;
+        }
+        let chest = spot.pos + Vec3::Y * 1.2;
+        let mut inside = false;
+        let at = Aabb {
+            min: chest,
+            max: chest,
+        };
+        for ch in self.around(chest) {
+            inside |= ch.query(&at, |b| {
+                chest.cmpgt(b.min).all() && chest.cmplt(b.max).all()
+            });
+        }
+        if inside {
+            return false;
+        }
+        // The boxes about the spot and its escapes, gathered once for all their sight tests.
+        let mut reach = at;
+        for p in spot.escapes.iter().flatten() {
+            reach.min = reach.min.min(*p);
+            reach.max = reach.max.max(*p + Vec3::Y * 2.4);
+        }
+        reach.min = reach.min.min(spot.pos) - 0.1;
+        reach.max += 0.1;
+        let mut boxes = Vec::new();
+        for ch in self.around(spot.pos) {
+            ch.query(&reach, |b| {
+                if b.max.cmpgt(reach.min).all() && b.min.cmplt(reach.max).all() {
+                    boxes.push(*b);
+                }
+                false
+            });
+        }
+        spot.escapes.retain(|e| {
+            let mut from = spot.pos;
+            e.iter().all(|&to| {
+                let clear = [0.5, 1.2, 2.3]
+                    .iter()
+                    .all(|&h| !segment_blocked(&boxes, from + Vec3::Y * h, to + Vec3::Y * h));
+                from = to;
+                clear
+            })
+        });
+        !spot.escapes.is_empty()
+    }
+
+    /// The index of every chunk whose boxes changed is built again: once a frame, however often a chunk was
+    /// carved in it (a big blast cuts four tiles a frame, each touching a few chunks).
+    fn reindex(&mut self) {
+        for ch in self.chunks.values_mut() {
+            if ch.index.is_none() {
+                ch.index = Some(Index::new(&ch.boxes));
+            }
+        }
+    }
+
+    /// The world is dropped (a new world, a rebuilt city): chunks, bodies and what was queued for them.
+    fn clear(&mut self) {
+        self.world += 1;
+        self.chunks.clear();
+        self.bodies.clear();
+        self.moving.clear();
+        self.falls.clear();
+        self.unsettled.clear();
+        self.remesh.clear();
+        self.despawn.clear();
+    }
+}
+
+/// Parts that overlap with volume in `zone` (the generator lets thin floors run under walls and stairs, which
+/// hides their twin faces until a cut opens them) are made to touch instead: of each pair, the one that falls
+/// into fewer pieces is cut by the other (terrain is cut only by terrain; slivers dropped). Returns the bits
+/// of the materials changed.
+fn untangle(parts: &mut Vec<Part>, zone: &Aabb) -> u32 {
+    let mut mask = 0;
+    // Only the parts that overlap another take part (found with a grid; a chunk has few such pairs).
+    let cand: Vec<usize> = (0..parts.len())
+        .filter(|&i| carve::overlap(&parts[i].b, zone))
+        .collect();
+    let boxes: Vec<Aabb> = cand.iter().map(|&i| parts[i].b).collect();
+    let mut grid = carve::Grid::new(&boxes);
+    let mut near = Vec::new();
+    let mut idx = Vec::new();
+    for (k, b) in boxes.iter().enumerate() {
+        grid.near(b, &mut near);
+        if near
+            .iter()
+            .any(|&j| j as usize != k && carve::overlap(b, &boxes[j as usize]))
+        {
+            idx.push(cand[k]);
+        }
+    }
+    let mut gone = vec![false; parts.len()];
+    for _ in 0..4 {
+        let mut changed = false;
+        let mut a = 0;
+        while a < idx.len() {
+            let i = idx[a];
+            a += 1;
+            if gone[i] {
+                continue;
+            }
+            for b in a..idx.len() {
+                let j = idx[b];
+                if gone[j] || !carve::overlap(&parts[i].b, &parts[j].b) {
+                    continue;
+                }
+                let (pi, pj) = (parts[i], parts[j]);
+                let (cut_i, cut_j) = (carve::subtract(&pi.b, &pj.b), carve::subtract(&pj.b, &pi.b));
+                let victim_i = match (pi.ground, pj.ground) {
+                    (true, false) => false,
+                    (false, true) => true,
+                    _ => cut_i.len() <= cut_j.len(),
+                };
+                let (v, pieces) = if victim_i { (i, cut_i) } else { (j, cut_j) };
+                gone[v] = true;
+                mask |= 1 << parts[v].mat.index();
+                for q in pieces {
+                    if !carve::sliver(&q, &parts[v].b) {
+                        idx.push(parts.len());
+                        gone.push(false);
+                        parts.push(Part { b: q, ..parts[v] });
+                    }
+                }
+                changed = true;
+                if victim_i {
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if gone.iter().any(|&g| g) {
+        let mut k = 0;
+        parts.retain(|_| {
+            k += 1;
+            !gone[k - 1]
+        });
+    }
+    mask
+}
+
+/// How far a body can still fall before a box of it lands.
+fn gap(body: &Body) -> f32 {
+    body.parts
+        .iter()
+        .zip(&body.rests)
+        .map(|((b, _), r)| b.min.y - body.drop - r)
+        .fold(f32::MAX, f32::min)
+}
+
+/// Drops the rooms of a chunk that are mostly carved away or fell (so rubble there is lit as outdoors); true
+/// when one was dropped.
+fn drop_rooms(ch: &mut Chunk) -> bool {
+    let before = ch.rooms.len();
+    let (rooms, cut): (Vec<Aabb>, Vec<f32>) = ch
+        .rooms
+        .iter()
+        .zip(&ch.room_cut)
+        .filter(|(r, c)| **c < 0.5 * carve::volume(r))
+        .map(|(r, c)| (*r, *c))
+        .unzip();
+    ch.rooms = rooms;
+    ch.room_cut = cut;
+    ch.rooms.len() != before
+}
+
+impl Level {
     /// Whether a level box cuts the segment from `a` to `b` (line of sight). Only the chunks around `b` are
     /// tested, enough for sight lines up to about 60 m beyond their edge.
     pub fn blocked(&self, a: Vec3, b: Vec3) -> bool {
         let (lo, hi, d) = (a.min(b), a.max(b), b - a);
-        self.near(b).iter().any(|boxes| {
-            boxes.iter().any(|bx| {
-                !(bx.max.cmplt(lo).any() || bx.min.cmpgt(hi).any()) && segment_hits(a, d, bx)
-            })
-        })
+        let hit = |bx: &Aabb| {
+            !(bx.max.cmplt(lo).any() || bx.min.cmpgt(hi).any()) && segment_hits(a, d, bx)
+        };
+        let region = Aabb { min: lo, max: hi };
+        self.around(b).any(|ch| ch.query(&region, hit)) || self.moving.iter().any(hit)
     }
 
     /// Nearest level box the ray `o + t * dir` hits within `max` (the chunks around `o`): distance and face normal.
     pub fn raycast(&self, o: Vec3, dir: Vec3, max: f32) -> Option<(f32, Vec3)> {
-        self.near(o)
-            .iter()
-            .flat_map(|boxes| boxes.iter())
-            .filter_map(|bx| ray_box(o, dir, max, bx))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+        let end = o + dir * max;
+        let region = Aabb {
+            min: o.min(end),
+            max: o.max(end),
+        };
+        let mut best: Option<(f32, Vec3)> = None;
+        let mut take = |bx: &Aabb| {
+            if let Some(h) = ray_box(o, dir, max, bx)
+                && best.is_none_or(|b| h.0 < b.0)
+            {
+                best = Some(h);
+            }
+            false
+        };
+        for ch in self.around(o) {
+            ch.query(&region, &mut take);
+        }
+        self.moving.iter().for_each(|bx| {
+            take(bx);
+        });
+        best
+    }
+
+    /// The chunks around `p`: its own and the eight next to it, those that are loaded.
+    fn around(&self, p: Vec3) -> impl Iterator<Item = &Chunk> {
+        let c = chunk_of(p);
+        (-1..=1)
+            .flat_map(move |dx| (-1..=1).map(move |dz| c + IVec2::new(dx, dz)))
+            .filter_map(|k| self.chunks.get(&k))
     }
 
     /// Copies of the level boxes overlapping the region from `min` to `max` (the chunks around its center),
     /// for searches that test many short segments.
     pub fn boxes_in(&self, min: Vec3, max: Vec3) -> Vec<Aabb> {
-        self.near((min + max) / 2.0)
-            .iter()
-            .flat_map(|boxes| boxes.iter())
-            .filter(|b| b.max.cmpgt(min).all() && b.min.cmplt(max).all())
-            .copied()
-            .collect()
+        let region = Aabb { min, max };
+        let mut out = Vec::new();
+        let mut keep = |b: &Aabb| {
+            if b.max.cmpgt(min).all() && b.min.cmplt(max).all() {
+                out.push(*b);
+            }
+            false
+        };
+        for ch in self.around((min + max) / 2.0) {
+            ch.query(&region, &mut keep);
+        }
+        self.moving.iter().for_each(|b| {
+            keep(b);
+        });
+        out
     }
 
     /// Whether the ground under `p` exists yet (the player waits for it, cars outside it are removed).
@@ -210,6 +1483,89 @@ impl Level {
     /// How many collision boxes the loaded chunks have.
     pub(crate) fn box_count(&self) -> usize {
         self.chunks.values().map(|c| c.boxes.len()).sum()
+    }
+
+    /// How many buildings of the loaded chunks pass `keep` (by their style and roof).
+    pub(crate) fn building_count(&self, keep: impl Fn(Style, Roof) -> bool) -> usize {
+        self.chunks
+            .values()
+            .flat_map(|c| &c.buildings)
+            .filter(|(s, r, ..)| keep(*s, *r))
+            .count()
+    }
+
+    /// The bounds of the standing parts on a block that reach above `above` m over it (a scripted run's
+    /// `dump buildings`: the tall core of a building without its terraces and stairs).
+    pub(crate) fn bound_above(&self, block: Vec3, above: f32) -> Option<Aabb> {
+        let parts = self.chunks.values().flat_map(|c| &c.parts).filter(|p| {
+            let m = (p.b.min + p.b.max) / 2.0;
+            !p.ground
+                && !p.rubble
+                && p.b.max.y > block.y + above
+                && (block.x..=block.x + BLOCK).contains(&m.x)
+                && (block.z..=block.z + BLOCK).contains(&m.z)
+        });
+        bound(parts.map(|p| p.b))
+    }
+
+    /// The buildings of the loaded chunks that still stand: some part of them above 2 m over their block (a
+    /// building blown down to its stubs is none).
+    pub(crate) fn standing(&self) -> Vec<Standing> {
+        let mut out = Vec::new();
+        for ch in self.chunks.values() {
+            for &(_, _, block, _) in &ch.buildings {
+                let inside = |p: &&Part| {
+                    let m = (p.b.min + p.b.max) / 2.0;
+                    !p.ground
+                        && !p.rubble
+                        && (block.x..=block.x + BLOCK).contains(&m.x)
+                        && (block.z..=block.z + BLOCK).contains(&m.z)
+                };
+                if let Some(bound) = bound(ch.parts.iter().filter(inside).map(|p| p.b))
+                    && bound.max.y > block.y + 2.0
+                {
+                    out.push(Standing { block, bound });
+                }
+            }
+        }
+        out
+    }
+
+    /// Every loaded building: its block's low corner (x, terrace height, z) and its far corner on the ground
+    /// plan (a teleport's roof).
+    pub(crate) fn buildings(&self) -> Vec<(Vec3, Vec2)> {
+        self.chunks
+            .values()
+            .flat_map(|c| &c.buildings)
+            .map(|b| (b.2, b.3))
+            .collect()
+    }
+
+    /// The pits' holes of the loaded chunks, from the street down to their floors (a teleport's pit).
+    pub(crate) fn pits(&self) -> Vec<Aabb> {
+        self.chunks
+            .values()
+            .flat_map(|c| c.voids.iter().copied())
+            .collect()
+    }
+
+    /// The block (low corner: x, terrace height, z) of the loaded building nearest to `p` that passes `keep`
+    /// and the building's far corner on the ground plan (a scripted run's `tp-to`).
+    pub(crate) fn building_near(
+        &self,
+        p: Vec3,
+        keep: impl Fn(Style, Roof) -> bool,
+    ) -> Option<(Vec3, Vec2)> {
+        let middle = |c: Vec3| c + Vec3::new(BLOCK / 2.0, 0.0, BLOCK / 2.0);
+        self.chunks
+            .values()
+            .flat_map(|c| &c.buildings)
+            .filter(|(s, r, ..)| keep(*s, *r))
+            .map(|b| (b.2, b.3))
+            .min_by(|a, b| {
+                let d = |c: Vec3| (middle(c) - p).with_y(0.0).length();
+                d(a.0).total_cmp(&d(b.0))
+            })
     }
 }
 
@@ -316,7 +1672,7 @@ fn chunk_of(p: Vec3) -> IVec2 {
 struct LevelPart;
 
 /// Block size and pitch (block + street); streets run along x, z = k * PITCH, so (0, 0) is a crossing.
-const BLOCK: f32 = 22.0;
+pub(crate) const BLOCK: f32 = 22.0;
 pub(crate) const PITCH: f32 = 30.0;
 const STREET: f32 = PITCH - BLOCK;
 /// Story height, outer wall thickness, stair step rise and run.
@@ -388,16 +1744,35 @@ fn fixed_look(i: usize) -> ([f32; 3], Tex, f32, f32) {
 }
 
 #[derive(Resource)]
-struct Palette {
+pub(crate) struct Palette {
     mats: Vec<Handle<StandardMaterial>>,
     /// The same materials for faces inside buildings: ambient light cut to `INDOOR_AMBIENT`.
     indoor: Vec<Handle<StandardMaterial>>,
+    /// Each material as the world's seed made it, for the city's look (`paint_city`).
+    natural: Vec<Natural>,
+    /// The texture images made so far, by kind and pattern seed.
+    textures: HashMap<(Tex, u32), Handle<Image>>,
     /// Texture tile size in meters per material index.
     scales: Vec<f32>,
     /// Unit cube for props, scaled per part.
     cube: Handle<Mesh>,
     /// Odd colors a prop can turn into behind the player's back.
     crazy: Vec<Handle<StandardMaterial>>,
+}
+
+impl Palette {
+    /// The shared material of a material index (a carved piece's, for its debris); out of range: stone.
+    pub(crate) fn material(&self, i: usize) -> Handle<StandardMaterial> {
+        self.mats
+            .get(i)
+            .unwrap_or(&self.mats[Mat::Stone.index()])
+            .clone()
+    }
+
+    /// The shared unit cube (props and debris are scaled copies of it).
+    pub(crate) fn cube(&self) -> Handle<Mesh> {
+        self.cube.clone()
+    }
 }
 
 fn setup_palette(
@@ -416,6 +1791,7 @@ fn setup_palette(
     let mut rng = Rng(world_seed() ^ 0xA5A5);
     let mut mats = Vec::with_capacity(MATS);
     let mut scales = Vec::with_capacity(MATS);
+    let mut natural = Vec::with_capacity(MATS);
     for i in 0..MATS {
         let (color, tex, seed, scale, roughness) = if i < FIXED {
             let (c, tex, scale, roughness) = fixed_look(i);
@@ -453,6 +1829,12 @@ fn setup_palette(
             ..default()
         }));
         scales.push(scale);
+        natural.push(Natural {
+            color,
+            tex,
+            seed,
+            roughness,
+        });
     }
     let leaves = texture(Tex::Leaves, 0);
     // A 1x1 occlusion map: the shader multiplies only ambient (indirect) light by it, so the sun through a
@@ -502,6 +1884,8 @@ fn setup_palette(
     commands.insert_resource(Palette {
         mats,
         indoor,
+        natural,
+        textures,
         scales,
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         crazy,
@@ -560,7 +1944,8 @@ fn stream(
         .collect();
     for c in far {
         if let Some(chunk) = level.chunks.remove(&c) {
-            for e in chunk.entities {
+            let meshes = chunk.meshes.iter().flatten().flatten().copied();
+            for e in meshes.chain(chunk.props.iter().map(|p| p.root)) {
                 commands.entity(e).despawn();
             }
         }
@@ -571,32 +1956,33 @@ fn stream(
         .collect();
     missing.sort_by_key(|&c| (c - center).length_squared());
     for c in missing.into_iter().take(max_loads) {
-        let seed = level.rng.next();
+        let visit = level.visits.entry(c).or_default();
+        let seed = chunk_seed(level.seed, c, level.epoch, *visit);
+        *visit += 1;
         let city = level.city;
-        let (parts, props, spots, rooms, artifacts) = generate(seed, c, &city);
-        let mut groups: Vec<Vec<Aabb>> = vec![Vec::new(); MATS];
-        for (b, mat) in &parts {
-            groups[mat.index()].push(*b);
-        }
-        let mut entities: Vec<Entity> = Vec::new();
-        for (i, boxes) in groups.iter().enumerate().filter(|(_, b)| !b.is_empty()) {
-            let scale = palette.scales[i];
-            for (inside, mats) in [(false, &palette.mats), (true, &palette.indoor)] {
-                let Some(mesh) = box_mesh(boxes, scale, |face| indoor(&rooms, face) == inside)
-                else {
-                    continue;
-                };
-                entities.push(
-                    commands
-                        .spawn((
-                            Mesh3d(meshes.add(mesh)),
-                            MeshMaterial3d(mats[i].clone()),
-                            LevelPart,
-                        ))
-                        .id(),
-                );
-            }
-        }
+        let Made {
+            parts,
+            ground,
+            voids,
+            props,
+            spots,
+            rooms,
+            artifacts,
+            buildings,
+        } = generate(seed, c, &city);
+        let parts = parts
+            .into_iter()
+            .zip(ground)
+            .map(|((b, mat), ground)| Part {
+                b,
+                mat,
+                ground,
+                rubble: false,
+            })
+            .collect();
+        let mut chunk = Chunk::of(parts, rooms, voids);
+        chunk.buildings = buildings;
+        mesh_chunk(&mut chunk, ALL_MATS, commands, meshes, palette);
         for prop in props {
             let children: Vec<Entity> = prop
                 .parts
@@ -612,7 +1998,22 @@ fn stream(
                         .id()
                 })
                 .collect();
-            let boxes = prop.parts.iter().map(|(b, _)| *b).collect();
+            let boxes: Vec<Aabb> = prop.parts.iter().map(|(b, _)| *b).collect();
+            let reach = boxes
+                .iter()
+                .map(|b| b.min.xz().abs().max(b.max.xz().abs()).max_element())
+                .fold(0.0, f32::max);
+            let world: Vec<(Aabb, usize)> = prop
+                .parts
+                .iter()
+                .map(|(b, m)| {
+                    let b = Aabb {
+                        min: b.min + prop.base,
+                        max: b.max + prop.base,
+                    };
+                    (b, m.index())
+                })
+                .collect();
             let root = commands
                 .spawn((
                     Transform::from_translation(prop.base),
@@ -620,15 +2021,23 @@ fn stream(
                     PropState {
                         boxes,
                         children: children.clone(),
+                        reach,
                     },
                     LevelPart,
                 ))
                 .add_children(&children)
                 .id();
-            entities.push(root);
+            let bound = bound(world.iter().map(|p| p.0)).unwrap_or(Aabb {
+                min: prop.base,
+                max: prop.base,
+            });
+            chunk.props.push(ChunkProp {
+                root,
+                bound,
+                parts: world,
+            });
         }
-        let boxes = parts.into_iter().map(|(b, _)| b).collect();
-        level.chunks.insert(c, Chunk { boxes, entities });
+        level.chunks.insert(c, chunk);
         level.new_chunks.push(c);
         level.rival_spots.push(spots.clone());
         level.new_spots.push(spots);
@@ -636,8 +2045,9 @@ fn stream(
     }
 }
 
-/// A changed building setting: the loaded world is generated anew around the player with it (the epoch counts
-/// up so the player, strangers and artifacts start over).
+/// A changed building setting, or the player's wish to rebuild the city (`Level::repair`): the loaded world is
+/// generated anew around the player with it (the epoch counts up so the player, strangers and artifacts start
+/// over), the nearest chunks at once, the others streamed.
 fn rebuild_city(
     tuning: Res<Tuning>,
     mut commands: Commands,
@@ -648,24 +2058,30 @@ fn rebuild_city(
     player: Single<&Transform, With<Player>>,
 ) {
     let city = City::of(&tuning);
-    if city == level.city {
+    if city == level.city && !level.repair {
         return;
     }
+    level.repair = false;
     level.city = city;
     for e in &parts {
         commands.entity(e).despawn();
     }
-    level.chunks.clear();
+    level.clear();
     level.epoch += 1;
+    // The player's chunk and its neighbours at once (the ground under the player); the rest streams in at
+    // `LOADS_PER_FRAME`, so a heavy form (60-floor towers) does not stall one frame with all 25 chunks.
     stream(
         &mut level,
         &mut commands,
         &mut meshes,
         &palette,
         player.translation,
-        usize::MAX,
+        REBUILD_AT_ONCE,
     );
 }
+
+/// Chunks a rebuild generates in its own frame: the player's chunk and the 8 around it.
+const REBUILD_AT_ONCE: usize = 9;
 
 /// N drops the whole world; it is generated anew around the spawn point, where the player module puts
 /// the player back.
@@ -683,7 +2099,7 @@ fn regenerate(
     for e in &parts {
         commands.entity(e).despawn();
     }
-    level.chunks.clear();
+    level.clear();
     stream(
         &mut level,
         &mut commands,
@@ -694,14 +2110,147 @@ fn regenerate(
     );
 }
 
+/// The mesh entities of these materials of a chunk are made anew from its parts (outdoor and indoor faces;
+/// a material with no faces left has none).
+fn mesh_chunk(
+    chunk: &mut Chunk,
+    mask: u32,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    palette: &Palette,
+) {
+    let mut groups: Vec<Vec<Aabb>> = vec![Vec::new(); MATS];
+    for p in &chunk.parts {
+        if mask & (1 << p.mat.index()) != 0 {
+            groups[p.mat.index()].push(p.b);
+        }
+    }
+    for (i, boxes) in groups.iter().enumerate() {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let scale = palette.scales[i];
+        for (k, (inside, mats)) in [(false, &palette.mats), (true, &palette.indoor)]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(old) = chunk.meshes[i][k].take() {
+                commands.entity(old).despawn();
+            }
+            let rooms = &chunk.rooms;
+            let Some(mesh) = box_mesh(boxes, scale, |face| indoor(rooms, face) == inside) else {
+                continue;
+            };
+            chunk.meshes[i][k] = Some(
+                commands
+                    .spawn((
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(mats[i].clone()),
+                        LevelPart,
+                    ))
+                    .id(),
+            );
+        }
+    }
+}
+
+/// The root of a falling body's meshes (moved down as it falls).
+#[derive(Component)]
+struct BodyMesh;
+
+/// The destructible world's frame: the settings it needs, the support checks of the chunks changed, the
+/// falling bodies (moved, landed), the news for the other modules (`WorldCut`, `Crumbled`), the bodies'
+/// meshes, and at most `REMESH_PER_FRAME` chunk mesh rebuilds.
+#[allow(clippy::too_many_arguments)]
+fn settle(
+    time: Res<Time>,
+    tuning: Res<Tuning>,
+    mut level: ResMut<Level>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    palette: Res<Palette>,
+    mut news: (MessageWriter<WorldCut>, MessageWriter<Crumbled>),
+    mut roots: Query<&mut Transform, With<BodyMesh>>,
+) {
+    level.gravity = FALL_G * tuning.get(Knob::Gravity);
+    level.collapse = tuning.get(Knob::Collapse).round().clamp(0.0, 2.0) as u8;
+    level.settle_chunks();
+    level.fall(time.delta_secs().min(1.0 / 20.0));
+    level.reindex();
+    let level = &mut *level;
+    for e in level.despawn.drain(..) {
+        if let Ok(mut ec) = commands.get_entity(e) {
+            ec.despawn();
+        }
+    }
+    for r in level.cuts.drain(..) {
+        news.0.write(WorldCut(r));
+    }
+    for c in level.crumbled.drain(..) {
+        news.1.write(c);
+    }
+    for body in &mut level.bodies {
+        let place = Transform::from_xyz(0.0, -body.drop, 0.0);
+        if let Some(e) = body.entity {
+            if let Ok(mut tf) = roots.get_mut(e) {
+                *tf = place;
+            }
+            continue;
+        }
+        let mut groups: Vec<Vec<Aabb>> = vec![Vec::new(); MATS];
+        for (b, m) in &body.parts {
+            groups[m.index()].push(*b);
+        }
+        let children: Vec<Entity> = groups
+            .iter()
+            .enumerate()
+            .filter_map(|(i, boxes)| {
+                let mesh = box_mesh(boxes, palette.scales[i], |_| true)?;
+                Some(
+                    commands
+                        .spawn((
+                            Mesh3d(meshes.add(mesh)),
+                            MeshMaterial3d(palette.mats[i].clone()),
+                        ))
+                        .id(),
+                )
+            })
+            .collect();
+        let root = commands
+            .spawn((place, Visibility::default(), BodyMesh, LevelPart))
+            .add_children(&children)
+            .id();
+        body.entity = Some(root);
+    }
+    for _ in 0..REMESH_PER_FRAME {
+        if level.remesh.is_empty() {
+            break;
+        }
+        let (c, mask) = level.remesh.remove(0);
+        if let Some(ch) = level.chunks.get_mut(&c) {
+            mesh_chunk(ch, mask, &mut commands, &mut meshes, &palette);
+        }
+    }
+}
+
 #[derive(Component)]
 pub(crate) struct PropState {
     /// Part boxes relative to the prop origin, before its transform.
     boxes: Vec<Aabb>,
     children: Vec<Entity>,
+    /// How far its boxes reach from its origin on the ground plan, before its transform.
+    reach: f32,
 }
 
-/// World boxes of the props near the player, rebuilt every frame (props move and change size).
+impl PropState {
+    /// Whether it is a tree (a trunk and a crown; a bench has one part).
+    pub(crate) fn is_tree(&self) -> bool {
+        crown(self).is_some()
+    }
+}
+
+/// World boxes of the props near the player (within 15 m of their reach), rebuilt every frame (props move
+/// and change size).
 #[derive(Resource)]
 pub struct PropBoxes(pub Vec<Aabb>);
 
@@ -712,7 +2261,8 @@ pub(crate) fn prop_boxes(
 ) {
     out.0.clear();
     for (prop, tf) in &props {
-        if tf.translation.distance_squared(player.translation) > 15.0 * 15.0 {
+        let near = 15.0 + prop.reach * tf.scale.max_element();
+        if tf.translation.distance_squared(player.translation) > near * near {
             continue;
         }
         for b in &prop.boxes {
@@ -849,6 +2399,94 @@ fn haunt(
     }
 }
 
+/// The look group and style of a material index (None: the leaves, which are the trees' own).
+fn group_of(i: usize) -> Option<(Group, usize)> {
+    Some(match i {
+        0 => (Group::Streets, 0),
+        1 => (Group::Paving, 0),
+        2 => (Group::Grass, 0),
+        3 => (Group::Stairs, 0),
+        4 => (Group::Trunks, 0),
+        5 => return None,
+        6 => (Group::Water, 0),
+        7 => (Group::Stone, 0),
+        8 => (Group::Interior, 0),
+        9 => (Group::Metal, 0),
+        i if i < FIXED + FLOORS as usize => (Group::Floors, i - FIXED),
+        i => (Group::Walls, i - FIXED - FLOORS as usize),
+    })
+}
+
+/// The city's look changed (`Tuning::city`): every material of the palette, and its indoor copy, takes its
+/// colour, texture, roughness, metal and glow from it (`look::surface`). The meshes share these materials, so
+/// the loaded city changes at once and nothing is rebuilt. A texture image not made yet is made on first use,
+/// one per frame (the material keeps its old texture until then), so a switch never stalls a frame for long.
+fn paint_city(
+    tuning: Res<Tuning>,
+    mut palette: ResMut<Palette>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut shown: Local<Option<look::CityLook>>,
+    mut waiting: Local<bool>,
+) {
+    let now = &tuning.city;
+    let same = match shown.as_ref() {
+        Some(s) => s.same_surfaces(now),
+        None => now.same_surfaces(&look::CityLook::default()),
+    };
+    if same && !*waiting {
+        *shown = Some(now.clone());
+        return;
+    }
+    let mut budget = 1;
+    *waiting = false;
+    for i in 0..MATS {
+        let Some((group, style)) = group_of(i) else {
+            continue;
+        };
+        let s = look::surface(now.group(group), &palette.natural[i], style, group.styles());
+        let texture = match palette.textures.get(&(s.tex, s.seed)) {
+            Some(h) => Some(h.clone()),
+            None if budget > 0 => {
+                budget -= 1;
+                let h = images.add(textures::image(s.tex, s.seed));
+                palette.textures.insert((s.tex, s.seed), h.clone());
+                Some(h)
+            }
+            None => {
+                *waiting = true;
+                None
+            }
+        };
+        for (inside, handle) in [(false, &palette.mats[i]), (true, &palette.indoor[i])] {
+            let Some(mut m) = materials.get_mut(handle) else {
+                continue;
+            };
+            m.base_color = s.color;
+            if let Some(t) = &texture {
+                m.base_color_texture = Some(t.clone());
+            }
+            m.perceptual_roughness = s.roughness;
+            m.metallic = s.metallic;
+            // Indoors the faint glow of every room, and the look's glow on top.
+            let faint = if inside {
+                s.color.to_linear() * INDOOR_GLOW
+            } else {
+                LinearRgba::BLACK
+            };
+            let lit = inside || s.glow != LinearRgba::BLACK;
+            m.emissive = LinearRgba::rgb(
+                faint.red + s.glow.red,
+                faint.green + s.glow.green,
+                faint.blue + s.glow.blue,
+            );
+            m.emissive_texture = lit.then(|| m.base_color_texture.clone()).flatten();
+            m.emissive_exposure_weight = 1.0;
+        }
+    }
+    *shown = Some(now.clone());
+}
+
 /// Share of the sky's ambient light that reaches faces inside buildings.
 const INDOOR_AMBIENT: f32 = 0.15;
 /// Indoor faces also glow by themselves at this many nits times their color (about the light a room gets
@@ -956,15 +2594,6 @@ struct Opening {
     top: f32,
 }
 
-fn door_at(c: f32) -> Opening {
-    Opening {
-        c,
-        w: 1.4,
-        bottom: 0.0,
-        top: 2.4,
-    }
-}
-
 /// A gap a passage needs in a building wall. `floor == floors` is the roof parapet.
 /// Sides: 0 south (z0), 1 north (z1), 2 west (x0), 3 east (x1).
 struct Gap {
@@ -987,7 +2616,29 @@ struct Building {
     gaps: Vec<Gap>,
     /// Lower annexes on the sides without passages.
     wings: Vec<Wing>,
+    style: Style,
+    roof: Roof,
+    /// Interior walls at `xm` / `zm` (a slender or small building has one room per floor).
+    inner: bool,
+    /// The north-east corner (x1, z1) of each floor: setbacks shrink toward the south-west corner, where the
+    /// stairwell is.
+    tiers: Vec<(f32, f32)>,
+    /// A ruin's first broken floor (walls only, no slab, no flight above it); `floors` for any other.
+    broken: u32,
+    /// The highest floor the wall of each side reaches on a ruin.
+    tops: [u32; 4],
+    /// A ruin's top floor has lost its south-east / north-east quarter (east of `xm`, south / north of `zm`).
+    holes: [bool; 2],
 }
+
+/// Smallest core of any building on the ground plan: the stairwell, its landings and a room beside it.
+const MIN_CORE: (f32, f32) = (8.0, 7.0);
+/// Where interior walls are left out (`xm` / `zm` far away).
+const FAR: f32 = 1.0e6;
+/// How much thicker a bunker's outer walls are (outward).
+const BUNKER: f32 = 0.5;
+/// The shortest side of the roof part a roof form needs (a pyramid's top leaves 1.4 m north of the exit).
+const ROOF_FORM_SIDE: f32 = 1.2;
 
 /// An annex built against one side of a building's core (`side` as in `Gap`): one open room per floor,
 /// windows, a street door on its far wall, a door into the core on every floor and one from the core out
@@ -1075,10 +2726,14 @@ struct Passage {
 }
 
 struct Builder {
-    /// The player's building settings.
+    /// The player's building settings and the city's form.
     city: City,
     rng: Rng,
     parts: Vec<(Aabb, Mat)>,
+    /// For each part: whether it is terrain that never falls (`terrain` was on when it was added).
+    ground: Vec<bool>,
+    /// Parts added now are terrain.
+    terrain: bool,
     props: Vec<Prop>,
     /// Places where a watcher can stand, with their escapes.
     spots: Vec<Spot>,
@@ -1087,6 +2742,17 @@ struct Builder {
     rooms: Vec<Aabb>,
     /// Where anomaly artifacts float (pit bottoms).
     artifacts: Vec<Vec3>,
+}
+
+/// Whether passages (corridors, bridges) may join a building of this style: those with straight walls all the
+/// way up and plain outer walls. Setbacks, ruins and bunkers' thick walls have no face to join.
+fn joins(style: Style) -> bool {
+    matches!(style, Style::Blocks | Style::Slender | Style::Stilts)
+}
+
+/// Whether a roof is walkable to its edge, so a bridge can land on it.
+fn walkable(roof: Roof) -> bool {
+    matches!(roof, Roof::Flat | Roof::Open)
 }
 
 /// A movable object (tree, bench): its own entity, so it can change while the player looks away.
@@ -1109,7 +2775,12 @@ struct Theme {
     connect: f32,
     tower: f32,
     pit: f32,
+    /// The most floors a building of the chunk has (styles that add floors keep under it).
+    most: u32,
 }
+
+/// The most floors any building has, whatever the settings.
+const MOST_FLOORS: u32 = 60;
 
 /// Tower floor range; pit margin to the block edge, depth range and stair width; wing depth range.
 const TOWER: (u32, u32) = (10, 18);
@@ -1124,22 +2795,24 @@ const PIT_KINDS: [(f32, Range, Range); 3] = [
 ];
 const WING: (f32, f32) = (3.5, 7.0);
 
+/// What `generate` makes of a chunk: the boxes with their materials, the props, the watcher spots, the
+/// indoor volumes, the artifact places, and the style and roof of each building.
+struct Made {
+    parts: Vec<(Aabb, Mat)>,
+    /// For each part: whether it is terrain.
+    ground: Vec<bool>,
+    /// The pits' holes (from the street down to the floor).
+    voids: Vec<Aabb>,
+    props: Vec<Prop>,
+    spots: Vec<Spot>,
+    rooms: Vec<Aabb>,
+    artifacts: Vec<Vec3>,
+    buildings: Vec<(Style, Roof, Vec3, Vec2)>,
+}
+
 /// One chunk: ground, road marks, then blocks and passages from a theme picked at random.
-#[allow(clippy::type_complexity)]
-fn generate(
-    seed: u64,
-    chunk: IVec2,
-    city: &City,
-) -> (Vec<(Aabb, Mat)>, Vec<Prop>, Vec<Spot>, Vec<Aabb>, Vec<Vec3>) {
-    let mut b = Builder {
-        city: *city,
-        rng: Rng(seed),
-        parts: Vec::new(),
-        props: Vec::new(),
-        spots: Vec::new(),
-        rooms: Vec::new(),
-        artifacts: Vec::new(),
-    };
+fn generate(seed: u64, chunk: IVec2, city: &City) -> Made {
+    let mut b = Builder::new(*city, seed);
     let origin = chunk.as_vec2() * CHUNK_SIZE;
     b.road_marks(origin);
     let theme = match b.rng.below(4) {
@@ -1154,6 +2827,7 @@ fn generate(
             connect: 0.9,
             tower: 0.3,
             pit: 0.15,
+            most: TOWER.1,
         },
         // Hills: high terraces with plazas.
         1 => Theme {
@@ -1166,6 +2840,7 @@ fn generate(
             connect: 0.6,
             tower: 0.05,
             pit: 0.3,
+            most: TOWER.1,
         },
         // Parkland: low houses among parks.
         2 => Theme {
@@ -1178,6 +2853,7 @@ fn generate(
             connect: 0.5,
             tower: 0.03,
             pit: 0.4,
+            most: TOWER.1,
         },
         _ => Theme {
             building: 0.55,
@@ -1189,6 +2865,7 @@ fn generate(
             connect: 0.7,
             tower: 0.1,
             pit: 0.25,
+            most: TOWER.1,
         },
     };
     let theme = city.apply(theme);
@@ -1196,11 +2873,16 @@ fn generate(
     b.ground(origin, &blocks);
     let passages = b.connect(&mut blocks, &theme);
     b.wings(&mut blocks);
+    let mut buildings = Vec::new();
     for block in &blocks {
         b.terrace(block);
         let (x0, z0, e) = (block.x0, block.z0, block.e);
         match &block.kind {
-            Kind::Building(bl) => b.building(bl, e),
+            Kind::Building(bl) => {
+                let far = Vec2::new(bl.x1, bl.z1);
+                let roof = b.building(bl, e);
+                buildings.push((bl.style, roof, Vec3::new(x0, e, z0), far));
+            }
             Kind::Plaza => b.plaza(x0, z0, x0 + BLOCK, z0 + BLOCK, e),
             Kind::Park => b.park(x0, z0, x0 + BLOCK, z0 + BLOCK, e),
             Kind::Pit(plan) => b.pit(plan),
@@ -1210,24 +2892,53 @@ fn generate(
         b.passage(p);
     }
     // Spots inside a box (a corner covered by a wing) are dropped; escapes that run into a box (a window next
-    // to an interior wall) too, and spots left without one.
+    // to an interior wall) too, and spots left without one. Only the boxes near a spot are tested.
     let spots = b
         .spots
         .into_iter()
         .filter_map(|mut spot| {
             let pos = spot.pos;
+            let reach = Vec3::new(4.0, 3.0, 4.0);
+            let (lo, hi) = (pos - reach + Vec3::Y * 3.0, pos + reach + Vec3::Y * 3.0);
+            let near: Vec<(Aabb, Mat)> = b
+                .parts
+                .iter()
+                .filter(|(bx, _)| bx.max.cmpgt(lo).all() && bx.min.cmplt(hi).all())
+                .copied()
+                .collect();
             let chest = pos + Vec3::Y * 1.2;
-            if b.parts
+            if near
                 .iter()
                 .any(|(bx, _)| chest.cmpgt(bx.min).all() && chest.cmplt(bx.max).all())
             {
                 return None;
             }
-            spot.escapes.retain(|e| escape_clear(&b.parts, pos, e));
+            spot.escapes.retain(|e| escape_clear(&near, pos, e));
             (!spot.escapes.is_empty()).then_some(spot)
         })
         .collect();
-    (b.parts, b.props, spots, b.rooms, b.artifacts)
+    let voids = blocks
+        .iter()
+        .filter_map(|bl| match &bl.kind {
+            // The hole down to the pit's floor: under the floor the earth is made like under a street, so
+            // a blast on a shallow pit's floor opens no hole to the void.
+            Kind::Pit(p) => Some(Aabb {
+                min: Vec3::new(p.x0, -p.depth, p.z0),
+                max: Vec3::new(p.x1, 0.0, p.z1),
+            }),
+            _ => None,
+        })
+        .collect();
+    Made {
+        parts: b.parts,
+        ground: b.ground,
+        voids,
+        props: b.props,
+        spots,
+        rooms: b.rooms,
+        artifacts: b.artifacts,
+        buildings,
+    }
 }
 
 /// From `pos` through the waypoints, at knee, waist and head height, no box is in the way.
@@ -1250,10 +2961,147 @@ fn block_index(i: i32, j: i32) -> Option<usize> {
 }
 
 impl Builder {
+    fn new(city: City, seed: u64) -> Builder {
+        Builder {
+            city,
+            rng: Rng(seed),
+            parts: Vec::new(),
+            ground: Vec::new(),
+            terrain: false,
+            props: Vec::new(),
+            spots: Vec::new(),
+            rooms: Vec::new(),
+            artifacts: Vec::new(),
+        }
+    }
+
+    /// A door at `c` along its wall, as wide as the form says.
+    fn door(&self, c: f32) -> Opening {
+        Opening {
+            c,
+            w: 1.4 * self.city.form.door_width(),
+            bottom: 0.0,
+            top: 2.4,
+        }
+    }
+
+    /// One of a weight table by its weights (`Style`, `Roof`). With a single weight above 0 nothing is rolled,
+    /// so the designed city keeps its random numbers.
+    fn pick<C: Choice>(&mut self, weights: &[f32]) -> C {
+        let used: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0.0).collect();
+        if used.len() <= 1 {
+            return C::ALL[used.first().copied().unwrap_or(0)];
+        }
+        let mut roll = self.rng.unit() * used.iter().map(|&i| weights[i]).sum::<f32>();
+        for &i in &used {
+            if roll < weights[i] {
+                return C::ALL[i];
+            }
+            roll -= weights[i];
+        }
+        C::ALL[used[used.len() - 1]]
+    }
+
+    /// A building of a style on the core (`x0`, `z0`)-(`x1`, `z1`) with `floors` as rolled (styles change
+    /// them, kept under `most`): interior walls where they fit, the floors' setbacks, a ruin's broken part.
+    #[allow(clippy::too_many_arguments)]
+    fn shape(
+        &mut self,
+        style: Style,
+        roof: Roof,
+        (x0, z0, x1, z1): (f32, f32, f32, f32),
+        floors: u32,
+        wall: Mat,
+        floor: Mat,
+        most: u32,
+    ) -> Building {
+        let (w, d) = (x1 - x0, z1 - z0);
+        let inner = style != Style::Slender && w >= 11.0 && d >= 9.6;
+        let (xm, zm) = if inner {
+            (
+                self.rng.range(stair_x1(x0) + 2.0, x1 - 3.5),
+                self.rng.range(stair_z1(z0) + 3.0, z1 - 3.5),
+            )
+        } else {
+            (FAR, FAR)
+        };
+        let floors = match style {
+            Style::Blocks => floors,
+            Style::Stepped => floors.max(4).min(most),
+            Style::Ruin => floors.max(3).min(most),
+            Style::Pyramid => {
+                // Shrinks at least 1 m a floor in x down to the smallest core.
+                let fit = (w - MIN_CORE.0) as u32 + 1;
+                floors.max(4).min(most).min(fit).max(1)
+            }
+            Style::Slender => (floors * 2).max(5).min(most),
+            Style::Stilts => floors.max(2).min(most),
+            Style::Bunker => (1 + self.rng.below(2)).min(most),
+        };
+        let mut tiers = vec![(x1, z1); floors as usize];
+        match style {
+            Style::Stepped => {
+                let (mut tx, mut tz) = (x1, z1);
+                let mut next = 1 + self.rng.below(2);
+                for (k, tier) in tiers.iter_mut().enumerate() {
+                    if k as u32 == next {
+                        let dx = self.rng.range(3.0, 5.0);
+                        let dz = self.rng.range(2.0, 3.5);
+                        if tx - dx - x0 >= MIN_CORE.0 {
+                            tx -= dx;
+                        }
+                        if tz - dz - z0 >= MIN_CORE.1 {
+                            tz -= dz;
+                        }
+                        next += 1 + self.rng.below(2);
+                    }
+                    *tier = (tx, tz);
+                }
+            }
+            Style::Pyramid if floors > 1 => {
+                let n = (floors - 1) as f32;
+                let (dx, dz) = ((w - MIN_CORE.0) / n, ((d - MIN_CORE.1) / n).max(0.0));
+                for (k, tier) in tiers.iter_mut().enumerate() {
+                    *tier = (x1 - dx * k as f32, z1 - dz * k as f32);
+                }
+            }
+            _ => {}
+        }
+        let (broken, tops, holes) = if style == Style::Ruin && floors >= 2 {
+            let broken = 1 + self.rng.below(floors - 1);
+            let tops = [0; 4].map(|_| broken - 1 + self.rng.below(floors - broken + 1));
+            let holes = [inner && self.rng.chance(0.5), inner && self.rng.chance(0.5)];
+            (broken, tops, holes)
+        } else {
+            (floors, [floors; 4], [false; 2])
+        };
+        Building {
+            x0,
+            z0,
+            x1,
+            z1,
+            floors,
+            wall,
+            floor,
+            xm,
+            zm,
+            gaps: Vec::new(),
+            wings: Vec::new(),
+            style,
+            roof,
+            inner,
+            tiers,
+            broken,
+            tops,
+            holes,
+        }
+    }
+
     fn add(&mut self, min: Vec3, max: Vec3, mat: Mat) {
         let s = max - min;
         if s.x > 0.01 && s.y > 0.01 && s.z > 0.01 {
             self.parts.push((Aabb { min, max }, mat));
+            self.ground.push(self.terrain);
         }
     }
 
@@ -1339,7 +3187,11 @@ impl Builder {
                 let kind = if pit {
                     Kind::Pit(self.pit_plan(x0, z0))
                 } else if roll < theme.building {
-                    // A core with room for wings, or one filling most of the block.
+                    let form = self.city.form;
+                    let style: Style = self.pick(&form.styles);
+                    let roof: Roof = self.pick(&form.roofs);
+                    // A core with room for wings, or one filling most of the block; a slender tower stands on
+                    // a small one. The footprint factor shrinks it, never below the smallest core.
                     let (w, d) = if self.rng.chance(0.65) {
                         (self.rng.range(12.0, 14.0), self.rng.range(10.5, 13.0))
                     } else {
@@ -1348,27 +3200,33 @@ impl Builder {
                             self.rng.range(12.0, BLOCK - 3.0),
                         )
                     };
+                    let (w, d) = if style == Style::Slender {
+                        (self.rng.range(8.0, 9.5), self.rng.range(7.0, 9.0))
+                    } else {
+                        (
+                            (w * form.footprint()).max(MIN_CORE.0),
+                            (d * form.footprint()).max(MIN_CORE.1),
+                        )
+                    };
                     let bx = x0 + self.rng.range(1.5, BLOCK - w - 1.5);
                     let bz = z0 + self.rng.range(1.5, BLOCK - d - 1.5);
-                    let (bx1, bz1) = (bx + w, bz + d);
-                    Kind::Building(Building {
-                        x0: bx,
-                        z0: bz,
-                        x1: bx1,
-                        z1: bz1,
-                        floors: if self.rng.chance(theme.tower) {
-                            let (lo, hi) = theme.tower_floors;
-                            lo + self.rng.below(hi.saturating_sub(lo) + 1)
-                        } else {
-                            theme.floors.0 + self.rng.below(theme.floors.1 - theme.floors.0 + 1)
-                        },
-                        wall: Mat::Wall(self.rng.below(WALLS as u32) as u8),
-                        floor: Mat::Floor(self.rng.below(FLOORS as u32) as u8),
-                        xm: self.rng.range(stair_x1(bx) + 2.0, bx1 - 3.5),
-                        zm: self.rng.range(stair_z1(bz) + 3.0, bz1 - 3.5),
-                        gaps: Vec::new(),
-                        wings: Vec::new(),
-                    })
+                    let floors = if self.rng.chance(theme.tower) {
+                        let (lo, hi) = theme.tower_floors;
+                        lo + self.rng.below(hi.saturating_sub(lo) + 1)
+                    } else {
+                        theme.floors.0 + self.rng.below(theme.floors.1 - theme.floors.0 + 1)
+                    };
+                    let wall = Mat::Wall(self.rng.below(WALLS as u32) as u8);
+                    let floor = Mat::Floor(self.rng.below(FLOORS as u32) as u8);
+                    Kind::Building(self.shape(
+                        style,
+                        roof,
+                        (bx, bz, bx + w, bz + d),
+                        floors,
+                        wall,
+                        floor,
+                        theme.most,
+                    ))
                 } else if roll < theme.building + theme.plaza {
                     Kind::Plaza
                 } else {
@@ -1410,6 +3268,9 @@ impl Builder {
                     else {
                         continue;
                     };
+                    if !joins(a.style) || !joins(b.style) {
+                        continue;
+                    }
                     let roll = self.rng.unit();
                     if roll >= theme.connect {
                         continue;
@@ -1455,6 +3316,10 @@ impl Builder {
                         Some((ka, kb)) => (ka, kb, true),
                         None => (a.floors, b.floors, false),
                     };
+                    // A bridge lands only on roofs walkable to their edge.
+                    if !covered && !(walkable(a.roof) && walkable(b.roof)) {
+                        continue;
+                    }
                     let (ya, yb) = (ea + ka as f32 * FH, eb + kb as f32 * FH);
                     if (ya - yb).abs() > MAX_PASSAGE_RISE {
                         continue;
@@ -1511,6 +3376,7 @@ impl Builder {
     /// The street-level ground of the chunk (1 m of asphalt), with holes over the pits: strips between the
     /// x edges of the holes, each split along z around the holes it crosses.
     fn ground(&mut self, origin: Vec2, blocks: &[Block]) {
+        self.terrain = true;
         let holes: Vec<(f32, f32, f32, f32)> = blocks
             .iter()
             .filter_map(|b| match &b.kind {
@@ -1539,6 +3405,7 @@ impl Builder {
                 z = c1;
             }
         }
+        self.terrain = false;
     }
 
     /// Wings for the buildings: up to two, on sides without passage gaps where the block leaves room (at
@@ -1550,6 +3417,10 @@ impl Builder {
             let Kind::Building(bl) = &mut block.kind else {
                 continue;
             };
+            // Only plain blocks get wings: the other styles change their walls floor by floor.
+            if bl.style != Style::Blocks {
+                continue;
+            }
             let mut sides: Vec<u32> = (0..4)
                 .filter(|&s| !bl.gaps.iter().any(|g| g.side == s))
                 .collect();
@@ -1613,14 +3484,14 @@ impl Builder {
                     bl.gaps.push(Gap {
                         floor: k,
                         side,
-                        opening: door_at(c),
+                        opening: self.door(c),
                     });
                 }
                 if bl.floors > floors {
                     bl.gaps.push(Gap {
                         floor: floors,
                         side,
-                        opening: door_at(c),
+                        opening: self.door(c),
                     });
                 }
                 bl.wings.push(Wing {
@@ -1663,12 +3534,13 @@ impl Builder {
                 let v = [z0 + T / 2.0, z1 - T / 2.0, x0 + T / 2.0, x1 - T / 2.0][edge as usize];
                 let mut doors = Vec::new();
                 if k == 0 && edge == door_side && u1 - u0 > 4.0 {
-                    doors.push(door_at(self.rng.range(u0 + 1.5, u1 - 1.5)));
+                    let c = self.rng.range(u0 + 1.5, u1 - 1.5);
+                    doors.push(self.door(c));
                 }
                 let ops = if roof {
                     Vec::new()
                 } else {
-                    self.openings(u0, u1, doors)
+                    self.openings(u0, u1, doors, false)
                 };
                 self.wall(along_x, u0, u1, v, y, h, T, &ops, wall);
             }
@@ -1762,6 +3634,7 @@ impl Builder {
         let v = Vec3::new;
         // Walls under the 1 m asphalt (the south and north ones over the corners) and the floor.
         let (wy0, wy1) = (bottom - 0.5, -1.0);
+        self.terrain = true;
         put(self, v(-1.0, wy0, -1.0), v(lx + 1.0, wy1, 0.0), Mat::Stone);
         put(
             self,
@@ -1777,6 +3650,7 @@ impl Builder {
             v(lx, bottom, lz),
             Mat::Grass,
         );
+        self.terrain = false;
         // Rim railing, open where the stairs start.
         let (r, rh) = (0.08, 1.0);
         put(self, v(w, 0.0, -r), v(lx + r, rh, 0.0), Mat::Metal);
@@ -1862,6 +3736,9 @@ impl Builder {
             match feature {
                 Feature::Empty => {}
                 Feature::Pillars => {
+                    // In a narrow quarter two pillars would overlap (and their faces flicker): the later
+                    // one is left out.
+                    let mut placed: Vec<(f32, f32, f32)> = Vec::new();
                     for (px, pz) in [(qx0, qz0), (qx1, qz0), (qx0, qz1), (qx1, qz1)] {
                         if !self.rng.chance(0.6) {
                             continue;
@@ -1872,6 +3749,12 @@ impl Builder {
                             px + (cx - px).signum() * half,
                             pz + (cz - pz).signum() * half,
                         );
+                        if placed.iter().any(|&(ox, oz, oh)| {
+                            (x - ox).abs() < half + oh && (z - oz).abs() < half + oh
+                        }) {
+                            continue;
+                        }
+                        placed.push((x, z, half));
                         put(
                             self,
                             v(x - half, bottom, z - half),
@@ -1962,11 +3845,13 @@ impl Builder {
         if e <= 0.0 {
             return;
         }
+        self.terrain = true;
         self.add(
             Vec3::new(x0, 0.0, z0),
             Vec3::new(x0 + BLOCK, e, z0 + BLOCK),
             Mat::Stone,
         );
+        self.terrain = false;
         let n = (e / RISE).round() as i32;
         let len = n as f32 * RUN;
         for (za, zb) in [(z0 - 1.6, z0), (z0 + BLOCK, z0 + BLOCK + 1.6)] {
@@ -2017,18 +3902,35 @@ impl Builder {
         self.add_uv(along_x, cursor, u1, v0, v1, y0, y0 + h, mat);
     }
 
-    /// The given doors plus windows every 3 m (70 % chance each) clear of them; sorted by position.
-    fn openings(&mut self, u0: f32, u1: f32, doors: Vec<Opening>) -> Vec<Opening> {
+    /// The given doors plus windows every 3 m (70 % chance each, times the form's share) clear of them;
+    /// sorted by position. Windows are 1.2 m wide from 1 m to 2.3 m above the floor, scaled by the form about
+    /// their middle; `slit` makes them a bunker's: 0.9 m wide, 0.3 m high, a 30 % chance.
+    fn openings(&mut self, u0: f32, u1: f32, doors: Vec<Opening>, slit: bool) -> Vec<Opening> {
+        let form = self.city.form;
+        let (ww, wh, share) = (
+            form.window_width(),
+            form.window_height(),
+            form.window_share(),
+        );
+        let (w, bottom, top, chance) = if slit {
+            (0.9 * ww, 1.65 - 0.15 * wh, 1.65 + 0.15 * wh, 0.3 * share)
+        } else if wh == 1.0 {
+            (1.2 * ww, 1.0, 2.3, 0.7 * share)
+        } else {
+            (1.2 * ww, 1.65 - 0.65 * wh, 1.65 + 0.65 * wh, 0.7 * share)
+        };
         let mut v = doors.clone();
         let mut u = u0 + 2.0;
         while u < u1 - 1.5 {
-            let clear = doors.iter().all(|d| (u - d.c).abs() > d.w / 2.0 + 1.0);
-            if clear && self.rng.chance(0.7) {
+            let clear = doors
+                .iter()
+                .all(|d| (u - d.c).abs() > d.w / 2.0 + 1.0 + (w - 1.2) / 2.0);
+            if clear && self.rng.chance(chance) {
                 v.push(Opening {
                     c: u,
-                    w: 1.2,
-                    bottom: 1.0,
-                    top: 2.3,
+                    w,
+                    bottom,
+                    top,
                 });
             }
             u += 3.0;
@@ -2044,7 +3946,12 @@ impl Builder {
     /// (+x in lane 0, -x in lane 1), so the next flight starts where the last one ends, and the slab above
     /// flight k has its hole over that lane only; flights never stack inside one another's head room.
     /// Floor slabs stop at the inner face of the outer walls, so no faces overlap.
-    fn building(&mut self, bl: &Building, e: f32) {
+    /// The style changes it floor by floor: each floor has its own north-east corner (`tiers`; where a floor
+    /// steps back, the slab below it is a terrace with a parapet, `setback`), a building on stilts has an open
+    /// ground floor (`stilts_ground`), a bunker thick walls, slit windows and a heavy parapet, a ruin has no
+    /// slab, flight or roof from its broken floor up and the wall of each side breaks at its own height
+    /// (`broken_wall`). The roof form stands on the top floor's roof (`roof_form`).
+    fn building(&mut self, bl: &Building, e: f32) -> Roof {
         for w in &bl.wings {
             self.wing(w, e, bl.wall, bl.floor);
         }
@@ -2053,13 +3960,15 @@ impl Builder {
         let (sx0, sx1) = (stair_x0(x0), stair_x1(x0));
         let sz0 = z0 + T;
         let sz1 = stair_z1(z0);
-        let (ix0, iz0, ix1, iz1) = (x0 + T, z0 + T, x1 - T, z1 - T);
+        let (ix0, iz0) = (x0 + T, z0 + T);
         let door_side = self.rng.below(4);
-        // Indoors from the ground floor up to the roof slab's top (the roof's upper face is outdoors).
-        self.rooms.push(Aabb {
-            min: Vec3::new(ix0, e, iz0),
-            max: Vec3::new(ix1, e + bl.floors as f32 * FH, iz1),
-        });
+        let stilts = bl.style == Style::Stilts;
+        let ruin = bl.style == Style::Ruin;
+        let bunker = bl.style == Style::Bunker;
+        // The north-east corner of floor k (the roof level has the top floor's).
+        let tier = |k: u32| bl.tiers[k.min(bl.floors - 1) as usize];
+        let (tx1, tz1) = tier(bl.floors);
+        self.building_rooms(bl, e);
         // Watcher spots outside: at each corner on the terrace, pressed to one of the two walls right at the
         // edge (peeking around it; escapes: around the corner 1.5 m along the other wall, or 1.8 m back along
         // its own), and on one random roof corner inside the parapet (not the stairwell's; escape: 3 m back
@@ -2094,113 +4003,153 @@ impl Builder {
         let corner = 1 + self.rng.below(3) as usize;
         let (cx, cz, sx, sz) = [
             (x0, z0, 1.0, 1.0),
-            (x1, z0, -1.0, 1.0),
-            (x0, z1, 1.0, -1.0),
-            (x1, z1, -1.0, -1.0),
+            (tx1, z0, -1.0, 1.0),
+            (x0, tz1, 1.0, -1.0),
+            (tx1, tz1, -1.0, -1.0),
         ][corner];
         let pos = Vec3::new(cx + sx * (T + 0.5), top, cz + sz * (T + 0.5));
-        self.spots.push(Spot {
-            pos,
-            escapes: vec![vec![pos + Vec3::new(sx, 0.0, sz) * 3.0]],
-            kind: SpotKind::Roof,
-        });
+        if !ruin {
+            self.spots.push(Spot {
+                pos,
+                escapes: vec![vec![pos + Vec3::new(sx, 0.0, sz) * 3.0]],
+                kind: SpotKind::Roof,
+            });
+        }
 
         self.add(
             Vec3::new(ix0, e, iz0),
-            Vec3::new(ix1, e + 0.05, iz1),
+            Vec3::new(x1 - T, e + 0.05, z1 - T),
             bl.floor,
         );
         for k in 0..=bl.floors {
             let y = e + k as f32 * FH;
             let roof = k == bl.floors;
-            let h = if roof { 1.0 } else { FH };
-            for side in 0..4 {
-                let along_x = side < 2;
-                let (u0, u1) = if along_x { (x0, x1) } else { (iz0, iz1) };
-                let v = [z0 + T / 2.0, z1 - T / 2.0, x0 + T / 2.0, x1 - T / 2.0][side as usize];
-                let mut doors: Vec<Opening> = bl
-                    .gaps
-                    .iter()
-                    .filter(|g| g.floor == k && g.side == side)
-                    .map(|g| g.opening)
-                    .collect();
-                if k == 0 && side == door_side {
-                    // Clear of the stairwell on the south side and of the interior wall.
-                    let lo = if side == 0 { sx1 + 1.5 } else { u0 + 1.5 };
-                    let m = if along_x { bl.xm } else { bl.zm };
-                    let c = (0..8)
-                        .map(|_| self.rng.range(lo, u1 - 1.5))
-                        .find(|c| (c - m).abs() > 1.5);
-                    doors.extend(c.map(door_at));
-                }
-                let ops = if roof {
-                    doors.sort_by(|a, b| a.c.total_cmp(&b.c));
-                    doors
+            let (cx1, cz1) = tier(k);
+            let (cix1, ciz1) = (cx1 - T, cz1 - T);
+            if k > 0 && !roof && tier(k - 1) != (cx1, cz1) {
+                self.setback(bl, tier(k - 1), (cx1, cz1), y);
+            }
+            if stilts && k == 0 {
+                self.stilts_ground(bl, e);
+            } else if !(roof && (ruin || bl.roof == Roof::Open)) {
+                let h = if !roof {
+                    FH
+                } else if bunker {
+                    0.8
                 } else {
-                    self.openings(u0, u1, doors)
+                    1.0
                 };
-                // Watcher spots: 0.35 m inside the windows of every floor (close to the glass, in the light
-                // from the window), away from the stairwell; escapes: a step to either side behind the wall,
-                // or 1.8 m deeper into the room.
-                if !roof {
-                    for o in ops.iter().filter(|o| o.bottom > 0.0) {
-                        let inside = T + 0.35;
-                        let (spot, inward) = match side {
-                            0 => (Vec3::new(o.c, y, z0 + inside), Vec3::Z),
-                            1 => (Vec3::new(o.c, y, z1 - inside), -Vec3::Z),
-                            2 => (Vec3::new(x0 + inside, y, o.c), Vec3::X),
-                            _ => (Vec3::new(x1 - inside, y, o.c), -Vec3::X),
-                        };
-                        let along = if along_x { Vec3::X } else { Vec3::Z };
-                        let aside = along * (o.w / 2.0 + 0.45);
-                        let in_stairwell = spot.x < sx1 + 1.0 && spot.z < sz1 + 1.0;
-                        if !in_stairwell {
-                            self.spots.push(Spot {
-                                pos: spot,
-                                escapes: vec![
-                                    vec![spot + aside],
-                                    vec![spot - aside],
-                                    vec![spot + inward * 1.8],
-                                ],
-                                kind: SpotKind::Window,
-                            });
+                for side in 0..4 {
+                    if ruin && k >= bl.broken && k > bl.tops[side as usize] {
+                        continue;
+                    }
+                    let along_x = side < 2;
+                    let (u0, u1) = if along_x { (x0, cx1) } else { (iz0, ciz1) };
+                    let v =
+                        [z0 + T / 2.0, cz1 - T / 2.0, x0 + T / 2.0, cx1 - T / 2.0][side as usize];
+                    let mut doors: Vec<Opening> = bl
+                        .gaps
+                        .iter()
+                        .filter(|g| g.floor == k && g.side == side)
+                        .map(|g| g.opening)
+                        .collect();
+                    if k == 0 && side == door_side {
+                        // Clear of the stairwell on the south side and of the interior wall.
+                        let lo = if side == 0 { sx1 + 1.5 } else { u0 + 1.5 };
+                        let m = if along_x { bl.xm } else { bl.zm };
+                        let c = (0..8)
+                            .map(|_| self.rng.range(lo, u1 - 1.5))
+                            .find(|c| (c - m).abs() > 1.5);
+                        doors.extend(c.map(|c| self.door(c)));
+                    }
+                    let ops = if roof {
+                        doors.sort_by(|a, b| a.c.total_cmp(&b.c));
+                        doors
+                    } else {
+                        self.openings(u0, u1, doors, bunker)
+                    };
+                    // Watcher spots: 0.35 m inside the windows of every floor (close to the glass, in the
+                    // light from the window), away from the stairwell; escapes: a step to either side behind
+                    // the wall, or 1.8 m deeper into the room.
+                    if !roof && k < bl.broken {
+                        for o in ops.iter().filter(|o| o.bottom > 0.0) {
+                            let inside = T + 0.35;
+                            let (spot, inward) = match side {
+                                0 => (Vec3::new(o.c, y, z0 + inside), Vec3::Z),
+                                1 => (Vec3::new(o.c, y, cz1 - inside), -Vec3::Z),
+                                2 => (Vec3::new(x0 + inside, y, o.c), Vec3::X),
+                                _ => (Vec3::new(cx1 - inside, y, o.c), -Vec3::X),
+                            };
+                            let along = if along_x { Vec3::X } else { Vec3::Z };
+                            let aside = along * (o.w / 2.0 + 0.45);
+                            let in_stairwell = spot.x < sx1 + 1.0 && spot.z < sz1 + 1.0;
+                            if !in_stairwell {
+                                self.spots.push(Spot {
+                                    pos: spot,
+                                    escapes: vec![
+                                        vec![spot + aside],
+                                        vec![spot - aside],
+                                        vec![spot + inward * 1.8],
+                                    ],
+                                    kind: SpotKind::Window,
+                                });
+                            }
                         }
                     }
+                    if ruin && k >= bl.broken {
+                        if k == bl.tops[side as usize] {
+                            self.broken_wall(along_x, u0, u1, v, y, h, &ops, bl.wall);
+                        } else {
+                            self.wall(along_x, u0, u1, v, y, h, T, &ops, bl.wall);
+                        }
+                    } else if bunker {
+                        // Thicker outward; the walls along x take the corners.
+                        let out = [-1.0, 1.0, -1.0, 1.0][side as usize] * BUNKER;
+                        let (a, b) = if along_x {
+                            (u0 - BUNKER, u1 + BUNKER)
+                        } else {
+                            (u0, u1)
+                        };
+                        self.wall(
+                            along_x,
+                            a,
+                            b,
+                            v + out / 2.0,
+                            y,
+                            h,
+                            T + BUNKER,
+                            &ops,
+                            bl.wall,
+                        );
+                    } else {
+                        self.wall(along_x, u0, u1, v, y, h, T, &ops, bl.wall);
+                    }
                 }
-                self.wall(along_x, u0, u1, v, y, h, T, &ops, bl.wall);
             }
             if roof {
                 break;
             }
+            // A ruin's broken floors are walls only.
+            if k >= bl.broken {
+                continue;
+            }
             // Interior walls, two doors each, kept away from the crossing; they stop under the slab above, so
-            // their tops don't share the floor plane of the next story.
+            // their tops don't share the floor plane of the next story. Left out where the floor is too small
+            // for them and on an open ground floor.
             let (xm, zm) = (bl.xm, bl.zm);
-            let d1 = self.rng.range(ix0 + 1.2, xm - 1.5);
-            let d2 = self.rng.range(xm + 1.5, ix1 - 1.2);
-            self.wall(
-                true,
-                ix0,
-                ix1,
-                zm,
-                y,
-                FH - 0.2,
-                0.2,
-                &[door_at(d1), door_at(d2)],
-                Mat::Interior,
-            );
-            let d1 = self.rng.range(sz1 + 0.8, zm - 1.5);
-            let d2 = self.rng.range(zm + 1.5, iz1 - 1.2);
-            self.wall(
-                false,
-                iz0,
-                iz1,
-                xm,
-                y,
-                FH - 0.2,
-                0.2,
-                &[door_at(d1), door_at(d2)],
-                Mat::Interior,
-            );
+            if bl.inner && xm <= cx1 - 3.0 && zm <= cz1 - 3.0 && !(stilts && k == 0) {
+                let d1 = self.rng.range(ix0 + 1.2, xm - 1.5);
+                let d2 = self.rng.range(xm + 1.5, cix1 - 1.2);
+                let doors = [self.door(d1), self.door(d2)];
+                self.wall(true, ix0, cix1, zm, y, FH - 0.2, 0.2, &doors, Mat::Interior);
+                let d1 = self.rng.range(sz1 + 0.8, zm - 1.5);
+                let d2 = self.rng.range(zm + 1.5, ciz1 - 1.2);
+                let doors = [self.door(d1), self.door(d2)];
+                // Under a ruin's lost quarters the crossing shows: one wall a little lower.
+                let open = ruin && k + 1 == bl.broken && bl.holes.contains(&true);
+                let h = if open { FH - 0.25 } else { FH - 0.2 };
+                self.wall(false, iz0, ciz1, xm, y, h, 0.2, &doors, Mat::Interior);
+            }
 
             let lane = k % 2;
             let lz0 = sz0 + lane as f32 * LANE;
@@ -2220,12 +4169,26 @@ impl Builder {
             // Slab above with the hole over this flight's lane, as boxes around it; railings on the open
             // sides of the hole (lane 0 lies against the south wall), inside the hole's lane: the next flight
             // starts in the other lane at the slab's height, and a railing there would cut into its steps.
+            // A ruin's top slab may have lost the quarters east of the interior wall.
             let top = y + FH;
             let (y0, y1) = (top - 0.2, top);
-            self.add(Vec3::new(ix0, y0, iz0), Vec3::new(sx0, y1, iz1), bl.floor);
-            self.add(Vec3::new(sx1, y0, iz0), Vec3::new(ix1, y1, iz1), bl.floor);
+            // Where the floor above steps back, the slab is cut at its outer walls, so the terrace and the
+            // floor of the room above are faces of their own (outdoor and indoor light).
+            let cut = tier(k + 1);
+            self.slab((ix0, iz0, sx0, ciz1), y0, y1, cut, bl.floor);
+            if k + 1 == bl.broken && ruin && bl.holes.contains(&true) {
+                self.add(Vec3::new(sx1, y0, iz0), Vec3::new(xm, y1, ciz1), bl.floor);
+                if !bl.holes[0] {
+                    self.add(Vec3::new(xm, y0, iz0), Vec3::new(cix1, y1, zm), bl.floor);
+                }
+                if !bl.holes[1] {
+                    self.add(Vec3::new(xm, y0, zm), Vec3::new(cix1, y1, ciz1), bl.floor);
+                }
+            } else {
+                self.slab((sx1, iz0, cix1, ciz1), y0, y1, cut, bl.floor);
+            }
             self.add(Vec3::new(sx0, y0, iz0), Vec3::new(sx1, y1, lz0), bl.floor);
-            self.add(Vec3::new(sx0, y0, lz1), Vec3::new(sx1, y1, iz1), bl.floor);
+            self.slab((sx0, lz1, sx1, ciz1), y0, y1, cut, bl.floor);
             self.add(
                 Vec3::new(sx0, top, lz1 - 0.08),
                 Vec3::new(sx1, top + 1.0, lz1),
@@ -2239,6 +4202,278 @@ impl Builder {
                 );
             }
         }
+        // The roof that stands: a ruin has none (open to the sky), a form with no room on the top is flat.
+        match bl.roof {
+            r if walkable(r) => r,
+            _ if ruin => Roof::Open,
+            r if self.roof_form(bl, top, (tx1, tz1)) => r,
+            _ => Roof::Flat,
+        }
+    }
+
+    /// A slab piece (`x0, z0, x1, z1`) from `y0` to `y1`, cut where the floor above it ends (`cut`: its
+    /// north-east corner): the part under the floor above, the terrace east of it (the whole depth), the
+    /// terrace north of it. One box when the floor above covers it all.
+    fn slab(
+        &mut self,
+        (x0, z0, x1, z1): (f32, f32, f32, f32),
+        y0: f32,
+        y1: f32,
+        (hx, hz): (f32, f32),
+        mat: Mat,
+    ) {
+        let xc = if x0 < hx && hx < x1 { hx } else { x1 };
+        if xc < x1 {
+            self.add(Vec3::new(xc, y0, z0), Vec3::new(x1, y1, z1), mat);
+        }
+        let zc = if z0 < hz && hz < z1 { hz } else { z1 };
+        if zc < z1 {
+            self.add(Vec3::new(x0, y0, zc), Vec3::new(xc, y1, z1), mat);
+        }
+        self.add(Vec3::new(x0, y0, z0), Vec3::new(xc, y1, zc), mat);
+    }
+
+    /// The building's indoor volumes: inside the outer walls of each floor up to its slab's top (floors with
+    /// the same corner share one); under stilts only the stairwell's core on the ground; on a ruin nothing
+    /// from its broken floor up, nor under the lost quarters of its top slab.
+    fn building_rooms(&mut self, bl: &Building, e: f32) {
+        let (ix0, iz0) = (bl.x0 + T, bl.z0 + T);
+        let room = |k0: u32, k1: u32, (x1, z1): (f32, f32)| Aabb {
+            min: Vec3::new(ix0, e + k0 as f32 * FH, iz0),
+            max: Vec3::new(x1 - T, e + k1 as f32 * FH, z1 - T),
+        };
+        let floors = bl.broken.min(bl.floors);
+        let holes = bl.holes.contains(&true);
+        let whole = if holes { floors - 1 } else { floors };
+        let mut k = u32::from(bl.style == Style::Stilts);
+        while k < whole {
+            let corner = bl.tiers[k as usize];
+            let mut end = k + 1;
+            while end < whole && bl.tiers[end as usize] == corner {
+                end += 1;
+            }
+            self.rooms.push(room(k, end, corner));
+            k = end;
+        }
+        if holes {
+            let (xm, zm, x1, z1) = (bl.xm, bl.zm, bl.x1 - T, bl.z1 - T);
+            let (y0, y1) = (e + (floors - 1) as f32 * FH, e + floors as f32 * FH);
+            self.rooms.push(Aabb {
+                min: Vec3::new(ix0, y0, iz0),
+                max: Vec3::new(xm, y1, z1),
+            });
+            for (lost, z0, z1) in [(bl.holes[0], iz0, zm), (bl.holes[1], zm, z1)] {
+                if !lost {
+                    self.rooms.push(Aabb {
+                        min: Vec3::new(xm, y0, z0),
+                        max: Vec3::new(x1, y1, z1),
+                    });
+                }
+            }
+        }
+        if bl.style == Style::Stilts {
+            self.rooms.push(Aabb {
+                min: Vec3::new(ix0, e, iz0),
+                max: Vec3::new(stilts_core(bl.x0) - 0.2, e + FH, stair_z1(bl.z0)),
+            });
+        }
+    }
+
+    /// Where a floor steps back from the one below (`below` and `here` their north-east corners), the slab
+    /// below is a terrace: a 1 m parapet on the lower floor's walls wherever the upper floor's walls do not
+    /// stand on them.
+    fn setback(&mut self, bl: &Building, below: (f32, f32), here: (f32, f32), y: f32) {
+        let (x0, z0) = (bl.x0, bl.z0);
+        let ((bx1, bz1), (hx1, hz1)) = (below, here);
+        let (m, h) = (bl.wall, 1.0);
+        self.wall(true, hx1, bx1, z0 + T / 2.0, y, h, T, &[], m);
+        let north = if hz1 < bz1 { x0 } else { hx1 };
+        self.wall(true, north, bx1, bz1 - T / 2.0, y, h, T, &[], m);
+        if hz1 < bz1 {
+            self.wall(false, hz1, bz1 - T, x0 + T / 2.0, y, h, T, &[], m);
+        }
+        let east = if hx1 < bx1 { z0 + T } else { hz1 };
+        self.wall(false, east, bz1 - T, bx1 - T / 2.0, y, h, T, &[], m);
+    }
+
+    /// The open ground floor of a building on stilts: a ring beam under the first floor's walls, pillars on
+    /// the line of the walls at most 4.5 m apart, and the stairwell's core down to the street (walls round the
+    /// west landing and both lanes, a door on its east side into the free lane, which leads to the landing
+    /// where the first flight starts).
+    fn stilts_ground(&mut self, bl: &Building, e: f32) {
+        let (x0, z0, x1, z1) = (bl.x0, bl.z0, bl.x1, bl.z1);
+        let (xc, zc) = (stilts_core(x0), stair_z1(z0) + 0.2);
+        let (beam, top) = (e + FH - 0.6, e + FH);
+        for (min, max) in [
+            (Vec3::new(x0, beam, z0), Vec3::new(x1, top, z0 + T)),
+            (Vec3::new(x0, beam, z1 - T), Vec3::new(x1, top, z1)),
+            (Vec3::new(x0, beam, z0 + T), Vec3::new(x0 + T, top, z1 - T)),
+            (Vec3::new(x1 - T, beam, z0 + T), Vec3::new(x1, top, z1 - T)),
+        ] {
+            self.add(min, max, bl.wall);
+        }
+        let mut posts = Vec::new();
+        let n = ((x1 - x0 - T) / 4.5).ceil().max(1.0) as i32;
+        for i in 0..=n {
+            let x = x0 + T / 2.0 + i as f32 * (x1 - x0 - T) / n as f32;
+            posts.extend([Vec2::new(x, z0 + T / 2.0), Vec2::new(x, z1 - T / 2.0)]);
+        }
+        let m = ((z1 - z0 - T) / 4.5).ceil().max(1.0) as i32;
+        for j in 1..m {
+            let z = z0 + T / 2.0 + j as f32 * (z1 - z0 - T) / m as f32;
+            posts.extend([Vec2::new(x0 + T / 2.0, z), Vec2::new(x1 - T / 2.0, z)]);
+        }
+        for p in posts {
+            if p.x < xc + 0.5 && p.y < zc + 0.5 {
+                continue;
+            }
+            self.add(
+                Vec3::new(p.x - 0.3, e, p.y - 0.3),
+                Vec3::new(p.x + 0.3, beam, p.y + 0.3),
+                bl.wall,
+            );
+        }
+        self.add(Vec3::new(x0, e, z0), Vec3::new(xc, beam, z0 + T), bl.wall);
+        self.add(
+            Vec3::new(x0, e, z0 + T),
+            Vec3::new(x0 + T, beam, zc),
+            bl.wall,
+        );
+        self.add(
+            Vec3::new(x0 + T, e, zc - 0.2),
+            Vec3::new(xc, top - 0.2, zc),
+            bl.wall,
+        );
+        let door = self.door(stair_z1(z0) - LANE / 2.0);
+        self.wall(
+            false,
+            z0 + T,
+            zc - 0.2,
+            xc - 0.1,
+            e,
+            FH - 0.2,
+            0.2,
+            &[door],
+            bl.wall,
+        );
+    }
+
+    /// A ruin's wall at the top of its side: the pieces between the openings each stand with a 55 % chance,
+    /// the sills always (they stand on the wall below), a lintel only when the pieces on both sides of it
+    /// stand, so nothing hangs in the air.
+    #[allow(clippy::too_many_arguments)]
+    fn broken_wall(
+        &mut self,
+        along_x: bool,
+        u0: f32,
+        u1: f32,
+        v: f32,
+        y0: f32,
+        h: f32,
+        openings: &[Opening],
+        mat: Mat,
+    ) {
+        let (v0, v1) = (v - T / 2.0, v + T / 2.0);
+        let mut cursor = u0;
+        let mut left = self.rng.chance(0.55);
+        for o in openings {
+            let a = (o.c - o.w / 2.0).max(cursor);
+            let c = (o.c + o.w / 2.0).min(u1);
+            if c <= a {
+                continue;
+            }
+            if left {
+                self.add_uv(along_x, cursor, a, v0, v1, y0, y0 + h, mat);
+            }
+            self.add_uv(along_x, a, c, v0, v1, y0, y0 + o.bottom, mat);
+            let right = self.rng.chance(0.55);
+            if left && right {
+                self.add_uv(along_x, a, c, v0, v1, y0 + o.top, y0 + h, mat);
+            }
+            left = right;
+            cursor = c;
+        }
+        if left {
+            self.add_uv(along_x, cursor, u1, v0, v1, y0, y0 + h, mat);
+        }
+    }
+
+    /// A roof form on the roof at `top` of the top floor (north-east corner `corner`), on the part of the roof
+    /// away from the stairwell's exit (north of it or east of it, whichever is larger; none when neither
+    /// leaves 1.2 m: the small top of a pyramid or a slender tower takes a small form) and 0.6 m inside the
+    /// parapet: tiers (2-3 shrinking boxes), a spire (shrinking boxes and a needle) or a gable (long boxes
+    /// stepping up from two sides to a ridge). False when there was no room for it.
+    fn roof_form(&mut self, bl: &Building, top: f32, (cx1, cz1): (f32, f32)) -> bool {
+        let (x0, z0) = (bl.x0, bl.z0);
+        let m = T + 0.6;
+        let north = (x0 + m, stair_z1(z0) + 1.6, cx1 - m, cz1 - m);
+        let east = (stair_x1(x0) + 2.2, z0 + m, cx1 - m, cz1 - m);
+        let short = |r: (f32, f32, f32, f32)| (r.2 - r.0).min(r.3 - r.1);
+        let (a0, b0, a1, b1) = if short(north) >= short(east) {
+            north
+        } else {
+            east
+        };
+        let side = short((a0, b0, a1, b1));
+        if side < ROOF_FORM_SIDE {
+            return false;
+        }
+        let (cx, cz) = ((a0 + a1) / 2.0, (b0 + b1) / 2.0);
+        match bl.roof {
+            Roof::Tiers => {
+                let n = 2 + self.rng.below(2);
+                let inset = side / (2 * n + 1) as f32;
+                let mut y = top;
+                for i in 0..n {
+                    let s = i as f32 * inset;
+                    let h = self.rng.range(1.5, 3.0);
+                    self.add(
+                        Vec3::new(a0 + s, y, b0 + s),
+                        Vec3::new(a1 - s, y + h, b1 - s),
+                        bl.wall,
+                    );
+                    y += h;
+                }
+            }
+            Roof::Spire => {
+                let mut half = (side / 2.0 * 0.8).min(2.0);
+                let mut y = top;
+                for _ in 0..(4 + self.rng.below(3)) {
+                    let h = self.rng.range(2.0, 4.0);
+                    self.add(
+                        Vec3::new(cx - half, y, cz - half),
+                        Vec3::new(cx + half, y + h, cz + half),
+                        bl.wall,
+                    );
+                    y += h;
+                    half *= 0.7;
+                }
+                self.add(
+                    Vec3::new(cx - 0.08, y, cz - 0.08),
+                    Vec3::new(cx + 0.08, y + 3.0, cz + 0.08),
+                    Mat::Metal,
+                );
+            }
+            Roof::Gable => {
+                let along_x = a1 - a0 >= b1 - b0;
+                let (u0, u1, v0, v1) = if along_x {
+                    (a0, a1, b0, b1)
+                } else {
+                    (b0, b1, a0, a1)
+                };
+                let half = (v1 - v0) / 2.0;
+                // At least 3 steps, so a small top's ridge rises above the parapet.
+                let n = ((half / 0.5) as u32).clamp(3, 8);
+                let inset = half / (n as f32 + 1.0);
+                for i in 0..n {
+                    let s = i as f32 * inset;
+                    let y = top + i as f32 * 0.45;
+                    self.add_uv(along_x, u0, u1, v0 + s, v1 - s, y, y + 0.45, bl.floor);
+                }
+            }
+            Roof::Flat | Roof::Open => {}
+        }
+        true
     }
 
     /// Flat over the block margins, stairs across the street; covered: side walls with a window band and a
@@ -2393,7 +4628,8 @@ impl Builder {
         }
     }
 
-    /// Grass with trees and benches.
+    /// Grass with trees and benches: 6-12 trees and 3 benches as designed, times the form's factors; the
+    /// form's tree size scales trunk and crown (bigger trees keep further from the edge).
     fn park(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, e: f32) {
         let g = e + 0.08;
         self.add(
@@ -2401,14 +4637,19 @@ impl Builder {
             Vec3::new(x1 - 0.02, g, z1 - 0.02),
             Mat::Grass,
         );
-        for _ in 0..(6 + self.rng.below(7)) {
-            let x = self.rng.range(x0 + 1.5, x1 - 1.5);
-            let z = self.rng.range(z0 + 1.5, z1 - 1.5);
-            let h = self.rng.range(2.0, 3.0);
-            let r = self.rng.range(1.0, 1.8);
+        let form = self.city.form;
+        let size = form.tree_size();
+        let margin = 1.5 * size.max(1.0);
+        let trees = ((6 + self.rng.below(7)) as f32 * form.tree_count()).round() as u32;
+        for _ in 0..trees {
+            let x = self.rng.range(x0 + margin, x1 - margin);
+            let z = self.rng.range(z0 + margin, z1 - margin);
+            let h = self.rng.range(2.0, 3.0) * size;
+            let r = self.rng.range(1.0, 1.8) * size;
+            let t = 0.2 * size;
             let trunk = Aabb {
-                min: Vec3::new(-0.2, 0.0, -0.2),
-                max: Vec3::new(0.2, h, 0.2),
+                min: Vec3::new(-t, 0.0, -t),
+                max: Vec3::new(t, h, t),
             };
             let crown = Aabb {
                 min: Vec3::new(-r, h, -r),
@@ -2419,9 +4660,10 @@ impl Builder {
                 parts: vec![(trunk, Mat::Trunk), (crown, Mat::Leaves)],
             });
         }
-        // One bench per third of the block along x, so two never overlap.
-        let w = (x1 - x0 - 4.0) / 3.0;
-        for i in 0..3 {
+        // One bench per slice of the block along x (three as designed), so two never overlap.
+        let benches = (3.0 * form.benches()).round() as u32;
+        let w = (x1 - x0 - 4.0) / benches.max(1) as f32;
+        for i in 0..benches {
             let a = x0 + 2.0 + i as f32 * w;
             let x = self.rng.range(a + 0.9, a + w - 0.9);
             let z = self.rng.range(z0 + 1.0, z1 - 1.0);
@@ -2452,18 +4694,15 @@ pub(crate) fn stair_z1(z0: f32) -> f32 {
     z0 + T + 2.0 * LANE
 }
 
+/// East face of the stairwell's core on the open ground floor of a building on stilts (west wall at `x0`).
+fn stilts_core(x0: f32) -> f32 {
+    stair_x1(x0) + 1.2
+}
+
 /// Boxes of a single building with `floors` stories at the origin, for movement tests.
 #[cfg(test)]
 pub(crate) fn test_building(floors: u32) -> Vec<Aabb> {
-    let mut b = Builder {
-        city: City::default(),
-        rng: Rng(7),
-        parts: Vec::new(),
-        props: Vec::new(),
-        spots: Vec::new(),
-        rooms: Vec::new(),
-        artifacts: Vec::new(),
-    };
+    let mut b = Builder::new(City::default(), 7);
     b.add(
         Vec3::new(-20.0, -1.0, -20.0),
         Vec3::new(40.0, 0.0, 40.0),
@@ -2481,23 +4720,82 @@ pub(crate) fn test_building(floors: u32) -> Vec<Aabb> {
         zm: stair_z1(0.0) + 3.5,
         gaps: Vec::new(),
         wings: Vec::new(),
+        style: Style::Blocks,
+        roof: Roof::Flat,
+        inner: true,
+        tiers: vec![(18.0, 16.0); floors as usize],
+        broken: floors,
+        tops: [floors; 4],
+        holes: [false; 2],
     };
     b.building(&bl, 0.0);
     b.parts.into_iter().map(|(a, _)| a).collect()
 }
 
+/// One building of a style and roof for movement and light tests (see `test_styled`).
+#[cfg(test)]
+pub(crate) struct TestBuilding {
+    pub(crate) boxes: Vec<Aabb>,
+    pub(crate) rooms: Vec<Aabb>,
+    /// The flights from the ground floor up to the highest floor there is (a ruin's stop where it breaks).
+    pub(crate) flights: u32,
+    /// A point on the highest floor (or the roof), just north of the stairwell.
+    pub(crate) top: Vec3,
+    /// The north-east corner of each floor.
+    pub(crate) tiers: Vec<(f32, f32)>,
+    /// The roof that stands (a form with no room on the top is flat, a ruin's is open).
+    pub(crate) roof: Roof,
+}
+
+/// A building of `style` with `roof` on the street at the origin (18 x 16 m, a slender one 9 x 8 m), its
+/// interior walls where `test_building` has them: `floors` as rolled, which the style may change.
+#[cfg(test)]
+pub(crate) fn test_styled(style: Style, roof: Roof, floors: u32) -> TestBuilding {
+    let mut b = Builder::new(City::default(), 7);
+    b.add(
+        Vec3::new(-20.0, -1.0, -20.0),
+        Vec3::new(40.0, 0.0, 40.0),
+        Mat::Asphalt,
+    );
+    let (w, d) = if style == Style::Slender {
+        (9.0, 8.0)
+    } else {
+        (18.0, 16.0)
+    };
+    let (wall, floor) = (Mat::Wall(0), Mat::Floor(0));
+    let mut bl = b.shape(
+        style,
+        roof,
+        (0.0, 0.0, w, d),
+        floors,
+        wall,
+        floor,
+        MOST_FLOORS,
+    );
+    if bl.inner {
+        bl.xm = stair_x1(0.0) + 2.5;
+        bl.zm = stair_z1(0.0) + 3.5;
+    }
+    let built = b.building(&bl, 0.0);
+    let flights = bl.broken.min(bl.floors);
+    TestBuilding {
+        roof: built,
+        boxes: b.parts.into_iter().map(|(a, _)| a).collect(),
+        rooms: b.rooms,
+        flights,
+        top: Vec3::new(
+            stair_x0(0.0) + 1.0,
+            flights as f32 * FH,
+            stair_z1(0.0) + 0.8,
+        ),
+        tiers: bl.tiers,
+    }
+}
+
 /// Boxes of a chunk ground with one pit of `depth` in the block at the origin, and the hole (x0, z0, x1, z1).
 #[cfg(test)]
 pub(crate) fn test_pit(depth: f32) -> (Vec<Aabb>, (f32, f32, f32, f32)) {
-    let mut b = Builder {
-        city: City::default(),
-        rng: Rng(5),
-        parts: Vec::new(),
-        props: Vec::new(),
-        spots: Vec::new(),
-        rooms: Vec::new(),
-        artifacts: Vec::new(),
-    };
+    let mut b = Builder::new(City::default(), 5);
     let w = BLOCK - PIT_MARGIN;
     let plan = PitPlan {
         x0: PIT_MARGIN,
@@ -2527,15 +4825,7 @@ pub(crate) fn test_pit(depth: f32) -> (Vec<Aabb>, (f32, f32, f32, f32)) {
 /// top, and its artifacts.
 #[cfg(test)]
 pub(crate) fn test_random_pit(seed: u64) -> (Vec<Aabb>, Vec3, Vec<Vec3>) {
-    let mut b = Builder {
-        city: City::default(),
-        rng: Rng(seed),
-        parts: Vec::new(),
-        props: Vec::new(),
-        spots: Vec::new(),
-        rooms: Vec::new(),
-        artifacts: Vec::new(),
-    };
+    let mut b = Builder::new(City::default(), seed);
     let plan = b.pit_plan(0.0, 0.0);
     let block = Block {
         x0: 0.0,
@@ -2556,15 +4846,7 @@ pub(crate) fn test_random_pit(seed: u64) -> (Vec<Aabb>, Vec3, Vec<Vec3>) {
 /// Boxes of one terrace block at height `e` (no content) and its south flight of steps, lowest step first.
 #[cfg(test)]
 pub(crate) fn test_terrace(e: f32) -> (Vec<Aabb>, Vec<Aabb>) {
-    let mut b = Builder {
-        city: City::default(),
-        rng: Rng(3),
-        parts: Vec::new(),
-        props: Vec::new(),
-        spots: Vec::new(),
-        rooms: Vec::new(),
-        artifacts: Vec::new(),
-    };
+    let mut b = Builder::new(City::default(), 3);
     b.add(
         Vec3::new(-20.0, -1.0, -20.0),
         Vec3::new(40.0, 0.0, 40.0),
@@ -2584,6 +4866,78 @@ pub(crate) fn test_terrace(e: f32) -> (Vec<Aabb>, Vec<Aabb>) {
         .collect();
     south.sort_by(|a, b| a.max.y.total_cmp(&b.max.y));
     (b.parts.into_iter().map(|(a, _)| a).collect(), south)
+}
+
+/// A world of one chunk at (0, 0) made of these boxes (none of them terrain), for other modules' tests.
+#[cfg(test)]
+pub(crate) fn test_level(boxes: &[Aabb]) -> Level {
+    let mut level = Level::new(3);
+    let parts = boxes
+        .iter()
+        .map(|&b| Part {
+            b,
+            mat: Mat::Stone,
+            ground: false,
+            rubble: false,
+        })
+        .collect();
+    level
+        .chunks
+        .insert(IVec2::ZERO, Chunk::of(parts, Vec::new(), Vec::new()));
+    level
+}
+
+/// The boxes of the first generated chunk (at (0, 0), from this seed on) with a tower of 14 floors or more,
+/// towers ×5 (the stage of the destruction scripts), for timing tests.
+#[cfg(test)]
+pub(crate) fn test_tower_chunk(seed: u64) -> Vec<Aabb> {
+    let city = City {
+        towers: 5.0,
+        ..City::default()
+    };
+    (seed..seed + 200)
+        .map(|s| generate(s, IVec2::ZERO, &city))
+        .find(|m| m.parts.iter().any(|(b, _)| b.max.y > 14.0 * FH))
+        .expect("a chunk with a tower")
+        .parts
+        .into_iter()
+        .map(|(b, _)| b)
+        .collect()
+}
+
+/// A world of the chunks from -n to n on both axes as the city settings make them from this seed, with
+/// their buildings and pits (the teleports' tests).
+#[cfg(test)]
+pub(crate) fn test_world(seed: u64, n: i32, city: &City) -> Level {
+    let mut level = Level::new(seed);
+    for x in -n..=n {
+        for z in -n..=n {
+            let c = IVec2::new(x, z);
+            let made = generate(chunk_seed(seed, c, 0, 0), c, city);
+            let parts = made
+                .parts
+                .into_iter()
+                .zip(made.ground)
+                .map(|((b, mat), ground)| Part {
+                    b,
+                    mat,
+                    ground,
+                    rubble: false,
+                })
+                .collect();
+            let mut chunk = Chunk::of(parts, made.rooms, made.voids);
+            chunk.buildings = made.buildings;
+            level.chunks.insert(c, chunk);
+        }
+    }
+    level.reindex();
+    level
+}
+
+/// N or a rebuild drops the world: `Level::world` counts up, so what waited for the old one goes.
+#[cfg(test)]
+pub(crate) fn test_new_world(level: &mut Level) {
+    level.clear();
 }
 
 #[cfg(test)]
@@ -2609,10 +4963,17 @@ mod tests {
     /// Every watcher escape runs through free space, and most spots survive the check.
     #[test]
     fn watcher_escapes_are_clear() {
+        for city in [City::default(), formed(CityForm::mixed())] {
+            watcher_escapes_in(&city);
+        }
+    }
+
+    /// Every watcher escape of 20 chunks of a city runs through free space, and most spots survive the check.
+    fn watcher_escapes_in(city: &City) {
         let mut kept = 0;
         for s in 0..20u64 {
-            let (parts, _, spots, _, _) =
-                generate(s * 104_729 + 3, IVec2::new(s as i32, 1), &City::default());
+            let Made { parts, spots, .. } =
+                generate(s * 104_729 + 3, IVec2::new(s as i32, 1), city);
             assert!(spots.iter().all(|spot| {
                 !spot.escapes.is_empty()
                     && spot
@@ -2630,15 +4991,7 @@ mod tests {
     fn pits_and_wings_appear() {
         let (mut artifacts, mut wings) = (0, 0);
         for s in 0..40u64 {
-            let mut b = Builder {
-                city: City::default(),
-                rng: Rng(s * 31 + 7),
-                parts: Vec::new(),
-                props: Vec::new(),
-                spots: Vec::new(),
-                rooms: Vec::new(),
-                artifacts: Vec::new(),
-            };
+            let mut b = Builder::new(City::default(), s * 31 + 7);
             let theme = Theme {
                 building: 0.6,
                 plaza: 0.2,
@@ -2649,6 +5002,7 @@ mod tests {
                 connect: 0.5,
                 tower: 0.1,
                 pit: 0.3,
+                most: TOWER.1,
             };
             let mut blocks = b.plan(IVec2::new(s as i32, 0), &theme);
             b.connect(&mut blocks, &theme);
@@ -2661,7 +5015,7 @@ mod tests {
                 })
                 .sum::<usize>();
             artifacts += generate(s * 13 + 1, IVec2::new(0, s as i32), &City::default())
-                .4
+                .artifacts
                 .len();
         }
         assert!(artifacts > 5, "only {artifacts} artifacts in 40 chunks");
@@ -2676,7 +5030,7 @@ mod tests {
             (0..12u64)
                 .map(|s| {
                     generate(s * 31 + 7, IVec2::new(s as i32, 2), city)
-                        .0
+                        .parts
                         .iter()
                         .map(|(b, _)| b.max.y)
                         .fold(0.0, f32::max)
@@ -2685,7 +5039,11 @@ mod tests {
         };
         let artifacts = |city: &City| {
             (0..30u64)
-                .map(|s| generate(s * 17 + 3, IVec2::new(2, s as i32), city).4.len())
+                .map(|s| {
+                    generate(s * 17 + 3, IVec2::new(2, s as i32), city)
+                        .artifacts
+                        .len()
+                })
                 .sum::<usize>()
         };
         let normal = City::default();
@@ -2714,7 +5072,7 @@ mod tests {
             density: 0.0,
             ..normal
         };
-        let t = Theme {
+        let theme = || Theme {
             building: 0.5,
             plaza: 0.3,
             floors: (1, 4),
@@ -2724,52 +5082,1060 @@ mod tests {
             connect: 0.7,
             tower: 0.1,
             pit: 0.25,
+            most: TOWER.1,
         };
-        let f = flat.apply(t);
+        let f = flat.apply(theme());
         assert_eq!((f.peak, f.building), (0.0, 0.0));
         assert!(
             (f.plaza - 0.6).abs() < 1e-5,
             "plaza keeps its share of the rest: {}",
             f.plaza
         );
+        // No parks and no plazas: a building on every block.
+        let mut form = CityForm::default();
+        crate::form::patch(
+            &mut form,
+            &serde_json::json!({"parks": 0, "plazas": 0}),
+            &mut crate::game::Report::default(),
+        );
+        let closed = City { form, ..normal };
+        assert_eq!(closed.apply(theme()).building, 1.0);
+    }
+
+    /// A checksum of everything `generate` makes for a few chunks of the designed city: boxes and their
+    /// materials, props, watcher spots, indoor volumes and artifacts.
+    fn city_checksum(city: &City) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        };
+        let vec = |eat: &mut dyn FnMut(u64), v: Vec3| {
+            for c in [v.x, v.y, v.z] {
+                eat(c.to_bits() as u64);
+            }
+        };
+        for s in 0..8u64 {
+            let Made {
+                parts,
+                props,
+                spots,
+                rooms,
+                artifacts,
+                ..
+            } = generate(s * 7919 + 1, IVec2::new(s as i32 - 3, 2 - s as i32), city);
+            for (b, m) in &parts {
+                vec(&mut eat, b.min);
+                vec(&mut eat, b.max);
+                eat(m.index() as u64);
+            }
+            for p in &props {
+                vec(&mut eat, p.base);
+                for (b, m) in &p.parts {
+                    vec(&mut eat, b.min);
+                    vec(&mut eat, b.max);
+                    eat(m.index() as u64);
+                }
+            }
+            for spot in &spots {
+                vec(&mut eat, spot.pos);
+                for e in spot.escapes.iter().flatten() {
+                    vec(&mut eat, *e);
+                }
+            }
+            for r in &rooms {
+                vec(&mut eat, r.min);
+                vec(&mut eat, r.max);
+            }
+            for a in &artifacts {
+                vec(&mut eat, *a);
+            }
+        }
+        h
+    }
+
+    /// The designed form makes exactly the city it made before building styles, roofs, windows, sizes and
+    /// trees could be changed (the checksum was taken from the generator before that change).
+    #[test]
+    fn designed_form_keeps_the_old_city() {
+        let sum = city_checksum(&City::default());
+        assert_eq!(sum, 0x16ac_e52f_d89c_767f, "checksum {sum:#x}");
+    }
+
+    /// A chunk's seed depends only on the world seed, the chunk, the epoch and its visits: the same inputs give
+    /// the same seed whatever else drew random numbers, and each input changes it.
+    #[test]
+    fn chunk_seeds_are_pure() {
+        let c = IVec2::new(2, -3);
+        let a = chunk_seed(7, c, 0, 0);
+        assert_eq!(a, chunk_seed(7, c, 0, 0));
+        let others = [
+            chunk_seed(8, c, 0, 0),
+            chunk_seed(7, IVec2::new(-3, 2), 0, 0),
+            chunk_seed(7, c, 1, 0),
+            chunk_seed(7, c, 0, 1),
+        ];
+        assert!(others.iter().all(|&s| s != a), "{others:?}");
+        // Streaming the same world twice, with other rolls drawn in between, gives the same chunks.
+        let make = |noise: u32| {
+            let mut level = Level::new(11);
+            for _ in 0..noise {
+                level.rng.next();
+            }
+            let seed = chunk_seed(level.seed, c, level.epoch, 0);
+            generate(seed, c, &level.city).parts.len()
+        };
+        assert_eq!(make(0), make(37));
+    }
+
+    /// Two boxes of a chunk must not show faces in the same plane that overlap (they would flicker) unless
+    /// another box covers the face; checked over `n` chunks of a city. Returns the mean box count per chunk.
+    fn faces_apart(city: &City, n: u64, what: &str) -> usize {
+        let mut total = 0;
+        for s in 0..n {
+            let parts = generate(s * 7919 + 1, IVec2::new(0, s as i32), city).parts;
+            let boxes: Vec<Aabb> = parts.iter().map(|(a, _)| *a).collect();
+            total += boxes.len();
+            assert_apart(boxes, &format!("{what}, seed {s}"));
+        }
+        total / n as usize
+    }
+
+    /// No two of the boxes show overlapping faces in the same plane unless another box covers the face.
+    fn assert_apart(mut boxes: Vec<Aabb>, what: &str) {
+        boxes.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        let covered = |c: Vec3| {
+            boxes
+                .iter()
+                .any(|o| c.cmpgt(o.min).all() && c.cmplt(o.max).all())
+        };
+        for (i, a) in boxes.iter().enumerate() {
+            // Sorted by their west face: boxes further east cannot share a plane with this one.
+            for b in boxes[i + 1..]
+                .iter()
+                .take_while(|b| b.min.x <= a.max.x + 0.01)
+            {
+                for ax in 0..3 {
+                    let (u, v) = ((ax + 1) % 3, (ax + 2) % 3);
+                    let lo = a.min.max(b.min);
+                    let hi = a.max.min(b.max);
+                    if hi[u] - lo[u] <= 0.01 || hi[v] - lo[v] <= 0.01 {
+                        continue;
+                    }
+                    for (fa, fb, d) in [(a.min[ax], b.min[ax], -0.01), (a.max[ax], b.max[ax], 0.01)]
+                    {
+                        let mut c = (lo + hi) / 2.0;
+                        c[ax] = fa + d;
+                        assert!(
+                            (fa - fb).abs() >= 1e-3 || covered(c),
+                            "{what}: faces fight at {c:?}: {:?}-{:?} vs {:?}-{:?}",
+                            a.min,
+                            a.max,
+                            b.min,
+                            b.max
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A city with this form and the designed settings.
+    fn formed(form: CityForm) -> City {
+        City {
+            form,
+            ..City::default()
+        }
     }
 
     #[test]
     fn no_coplanar_visible_faces() {
-        for s in 0..60u64 {
-            let (parts, _, _, _, _) =
-                generate(s * 7919 + 1, IVec2::new(0, s as i32), &City::default());
-            let boxes: Vec<Aabb> = parts.iter().map(|(a, _)| *a).collect();
-            let covered = |c: Vec3| {
-                boxes
+        faces_apart(&City::default(), 60, "designed");
+    }
+
+    /// Every style alone, every roof alone and all of them mixed keep their faces apart; their mean box
+    /// count per chunk stays under 2500 (printed).
+    #[test]
+    fn every_style_and_roof_keeps_faces_apart() {
+        for style in Style::ALL {
+            let n = faces_apart(&formed(CityForm::only(*style, Roof::Flat)), 20, style.id());
+            println!("style {}: {n} boxes per chunk", style.id());
+            assert!(n < 2500, "{}: {n}", style.id());
+        }
+        for roof in Roof::ALL {
+            let n = faces_apart(&formed(CityForm::only(Style::Blocks, *roof)), 20, roof.id());
+            println!("roof {}: {n} boxes per chunk", roof.id());
+            assert!(n < 2500, "{}: {n}", roof.id());
+        }
+        let mixed = CityForm::mixed();
+        let n = faces_apart(&formed(mixed), 20, "mixed");
+        println!("mixed: {n} boxes per chunk");
+        let odd = mixed
+            .with("windows.width", 2.0)
+            .with("windows.height", 2.0)
+            .with("doors.width", 1.6)
+            .with("footprint", 0.4);
+        faces_apart(&formed(odd), 20, "wide windows, small footprint");
+    }
+
+    /// The box count per chunk: about 730 as designed; with 60-floor towers (printed) it grows with them.
+    #[test]
+    fn box_counts_per_chunk() {
+        let count = |city: &City| {
+            (0..40u64)
+                .map(|s| {
+                    generate(s * 31 + 5, IVec2::new(s as i32, -3), city)
+                        .parts
+                        .len()
+                })
+                .sum::<usize>()
+                / 40
+        };
+        let designed = count(&City::default());
+        println!("designed: {designed} boxes per chunk");
+        assert!((500..1000).contains(&designed), "{designed}");
+        let tall = count(&formed(CityForm::default().with("max_floors", 60.0)));
+        println!("60-floor towers: {tall} boxes per chunk");
+        assert!(tall > designed && tall < 5000, "{tall}");
+    }
+
+    /// The form shapes the city: no windows, more floors, no trees, giant trees, no parks, small footprints.
+    #[test]
+    fn form_settings_take_effect() {
+        let made_in = |city: City| {
+            (0..16u64)
+                .map(|s| generate(s * 17 + 9, IVec2::new(-2, s as i32), &city))
+                .collect::<Vec<Made>>()
+        };
+        let made = |form: CityForm| made_in(formed(form));
+        let windows = |m: &[Made]| {
+            m.iter()
+                .flat_map(|c| &c.spots)
+                .filter(|s| s.kind == SpotKind::Window)
+                .count()
+        };
+        let trees = |m: &[Made]| {
+            m.iter()
+                .flat_map(|c| &c.props)
+                .filter(|p| p.parts.len() == 2)
+                .map(|p| p.parts[1].0.max.y)
+                .collect::<Vec<f32>>()
+        };
+        let top = |m: &[Made]| {
+            m.iter()
+                .flat_map(|c| &c.parts)
+                .map(|(b, _)| b.max.y)
+                .fold(0.0, f32::max)
+        };
+        let grass = |m: &[Made]| {
+            m.iter()
+                .flat_map(|c| &c.parts)
+                .filter(|(_, mat)| matches!(mat, Mat::Grass))
+                .count()
+        };
+        let normal = made(CityForm::default());
+        assert!(windows(&normal) > 50);
+        assert_eq!(
+            windows(&made(CityForm::default().with("windows.share", 0.0))),
+            0
+        );
+        assert!(top(&made(CityForm::default().with("max_floors", 60.0))) > top(&normal) * 1.5);
+        assert!(top(&made(CityForm::default().with("max_floors", 3.0))) < top(&normal));
+        assert!(trees(&made(CityForm::default().with("trees.count", 0.0))).is_empty());
+        let mean = |t: Vec<f32>| t.iter().sum::<f32>() / t.len() as f32;
+        let giant = trees(&made(CityForm::default().with("trees.size", 6.0)));
+        assert!(mean(giant) > mean(trees(&normal)) * 4.0);
+        // Pit floors are grass too: no pits here.
+        let parks = |f: f32| City {
+            pits: 0.0,
+            ..formed(CityForm::default().with("parks", f))
+        };
+        assert!(grass(&made_in(parks(1.0))) > 0);
+        assert_eq!(grass(&made_in(parks(0.0))), 0);
+        let only = |style| {
+            made(CityForm::only(style, Roof::Flat))
+                .iter()
+                .flat_map(|c| c.buildings.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(only(Style::Ruin).iter().all(|b| b.0 == Style::Ruin));
+        assert!(!only(Style::Ruin).is_empty());
+    }
+
+    /// A change of the form rebuilds the city (the settings it is built with differ); a change of the look
+    /// alone does not.
+    #[test]
+    fn the_form_rebuilds_and_the_look_does_not() {
+        let mut t = Tuning::default();
+        let built = City::of(&t);
+        let mut report = crate::game::Report::default();
+        crate::look::patch(
+            &mut t.city,
+            &serde_json::json!({"palette": "neon"}),
+            &mut report,
+        );
+        assert_eq!(City::of(&t), built);
+        crate::form::patch(
+            &mut t.form,
+            &serde_json::json!({"styles": "ruin"}),
+            &mut report,
+        );
+        assert_ne!(City::of(&t), built);
+    }
+
+    /// Indoor light: the open ground under stilts and a ruin's broken floors are outdoors, the core and the
+    /// floors above are indoors; a terrace where a stepped building steps back is outdoors.
+    #[test]
+    fn indoor_volumes_follow_the_form() {
+        let t = test_styled(Style::Stilts, Roof::Flat, 3);
+        let inside = |t: &TestBuilding, p: Vec3| indoor(&t.rooms, p);
+        assert!(!inside(&t, Vec3::new(12.0, 1.0, 10.0)));
+        assert!(inside(&t, Vec3::new(12.0, FH + 1.0, 10.0)));
+        assert!(inside(&t, Vec3::new(0.8, 1.0, 2.4)));
+        let t = test_styled(Style::Ruin, Roof::Flat, 5);
+        assert!(t.flights < 5);
+        assert!(inside(&t, Vec3::new(9.0, 1.0, 8.0)));
+        assert!(!inside(
+            &t,
+            Vec3::new(2.0, t.flights as f32 * FH + 1.0, 8.0)
+        ));
+        let t = test_styled(Style::Stepped, Roof::Flat, 6);
+        let mut terraces = 0;
+        for k in 1..t.tiers.len() {
+            let ((bx, bz), (hx, hz)) = (t.tiers[k - 1], t.tiers[k]);
+            let y = k as f32 * FH + 1.0;
+            assert!(inside(&t, Vec3::new(hx - 1.0, y, hz - 1.0)));
+            if hx < bx {
+                terraces += 1;
+                assert!(!inside(&t, Vec3::new((hx + bx) / 2.0, y, 2.0)));
+            }
+            if hz < bz {
+                terraces += 1;
+                assert!(!inside(&t, Vec3::new(2.0, y, (hz + bz) / 2.0)));
+            }
+        }
+        assert!(terraces > 0);
+        // The slab faces themselves: a terrace's top is drawn outdoors, the floor of the room above it
+        // indoors (the slab is cut at the upper floor's walls), for stepped buildings and pyramids.
+        let face = |t: &TestBuilding, p: Vec3| -> bool {
+            let b = t
+                .boxes
+                .iter()
+                .find(|b| {
+                    (b.max.y - p.y).abs() < 1e-3
+                        && (b.min.x..=b.max.x).contains(&p.x)
+                        && (b.min.z..=b.max.z).contains(&p.z)
+                })
+                .unwrap_or_else(|| panic!("no slab top at {p}"));
+            let c = (b.min + b.max) / 2.0;
+            indoor(&t.rooms, Vec3::new(c.x, b.max.y + 0.05, c.z))
+        };
+        for style in [Style::Stepped, Style::Pyramid] {
+            let t = test_styled(style, Roof::Flat, 6);
+            let mut terraces = 0;
+            for k in 1..t.tiers.len() {
+                let ((bx, bz), (hx, hz)) = (t.tiers[k - 1], t.tiers[k]);
+                let y = k as f32 * FH;
+                assert!(
+                    face(&t, Vec3::new(hx - T - 1.0, y, hz - T - 1.0)),
+                    "{style:?} floor {k}"
+                );
+                if bx - T - hx > 0.2 {
+                    terraces += 1;
+                    let p = Vec3::new((hx + bx - T) / 2.0, y, hz.min(bz) / 2.0);
+                    assert!(!face(&t, p), "{style:?} east terrace {k}");
+                }
+                if bz - T - hz > 0.2 {
+                    terraces += 1;
+                    let p = Vec3::new(2.0, y, (hz + bz - T) / 2.0);
+                    assert!(!face(&t, p), "{style:?} north terrace {k}");
+                }
+            }
+            assert!(terraces > 0, "{style:?}");
+        }
+    }
+
+    /// Every roof form stands on every style that has a roof, also on the small top of a pyramid and a slender
+    /// tower; a ruin's roof is open, and what was built is what the building records.
+    #[test]
+    fn roof_forms_stand_on_small_tops() {
+        for style in Style::ALL.iter().copied() {
+            for roof in [Roof::Tiers, Roof::Spire, Roof::Gable] {
+                let t = test_styled(style, roof, 5);
+                if style == Style::Ruin {
+                    assert_eq!(t.roof, Roof::Open);
+                    continue;
+                }
+                assert_eq!(t.roof, roof, "{style:?}");
+                let top = t.flights as f32 * FH;
+                let form = t
+                    .boxes
                     .iter()
-                    .any(|o| c.cmpgt(o.min).all() && c.cmplt(o.max).all())
-            };
-            for (i, a) in boxes.iter().enumerate() {
-                for b in &boxes[i + 1..] {
-                    for ax in 0..3 {
-                        let (u, v) = ((ax + 1) % 3, (ax + 2) % 3);
-                        let lo = a.min.max(b.min);
-                        let hi = a.max.min(b.max);
-                        if hi[u] - lo[u] <= 0.01 || hi[v] - lo[v] <= 0.01 {
-                            continue;
-                        }
-                        for (fa, fb, d) in
-                            [(a.min[ax], b.min[ax], -0.01), (a.max[ax], b.max[ax], 0.01)]
-                        {
-                            let mut c = (lo + hi) / 2.0;
-                            c[ax] = fa + d;
-                            assert!(
-                                (fa - fb).abs() >= 1e-3 || covered(c),
-                                "seed {s}: faces fight at {c:?}: {:?}-{:?} vs {:?}-{:?}",
-                                a.min,
-                                a.max,
-                                b.min,
-                                b.max
-                            );
+                    .any(|b| b.min.y >= top - 0.01 && b.max.y > top + 1.2);
+                assert!(form, "{style:?} {roof:?}: nothing on the roof");
+            }
+        }
+    }
+
+    fn bx(min: [f32; 3], max: [f32; 3]) -> Aabb {
+        Aabb {
+            min: Vec3::from_array(min),
+            max: Vec3::from_array(max),
+        }
+    }
+
+    /// A world with one chunk at (0, 0) of these parts (with whether they are terrain) and rooms.
+    fn level_of(parts: Vec<(Aabb, Mat, bool)>, rooms: Vec<Aabb>) -> Level {
+        let mut level = Level::new(3);
+        let parts = parts
+            .into_iter()
+            .map(|(b, mat, ground)| Part {
+                b,
+                mat,
+                ground,
+                rubble: false,
+            })
+            .collect();
+        level
+            .chunks
+            .insert(IVec2::ZERO, Chunk::of(parts, rooms, Vec::new()));
+        level
+    }
+
+    /// The street slab of chunk (0, 0).
+    fn street() -> (Aabb, Mat, bool) {
+        (
+            bx([0.0, -1.0, 0.0], [CHUNK_SIZE, 0.0, CHUNK_SIZE]),
+            Mat::Asphalt,
+            true,
+        )
+    }
+
+    /// A world of one building of `style` with `floors` on the street of chunk (0, 0), at (10, 10)-(28, 26).
+    fn building_level(style: Style, floors: u32) -> Level {
+        let mut b = Builder::new(City::default(), 11);
+        let (wall, floor) = (Mat::Wall(0), Mat::Floor(0));
+        let bl = b.shape(
+            style,
+            Roof::Flat,
+            (10.0, 10.0, 28.0, 26.0),
+            floors,
+            wall,
+            floor,
+            MOST_FLOORS,
+        );
+        b.building(&bl, 0.0);
+        let mut parts = vec![street()];
+        parts.extend(b.parts.into_iter().map(|(a, m)| (a, m, false)));
+        level_of(parts, b.rooms)
+    }
+
+    /// Support checks and falls until nothing moves (at most `secs` of game time at 60 frames a second).
+    fn settle_all(level: &mut Level, secs: f32) {
+        let mut t = 0.0;
+        while t < secs {
+            level.settle_chunks();
+            level.fall(1.0 / 60.0);
+            if level.bodies.is_empty() && level.unsettled.is_empty() {
+                return;
+            }
+            t += 1.0 / 60.0;
+        }
+        panic!("still moving after {secs} s");
+    }
+
+    /// Nothing of chunk (0, 0) lost its hold.
+    fn all_stand(level: &Level) -> bool {
+        let ch = &level.chunks[&IVec2::ZERO];
+        let ground: Vec<bool> = ch.parts.iter().map(|p| p.ground).collect();
+        carve::falling(&ch.boxes, &ground, 1, &[]).is_empty()
+    }
+
+    /// "Destroy that building": a 6-floor building stands; its lowest storeys cut (`destruction::demolition`)
+    /// bring the rest down onto the street, and it stands no more; with collapse 0 every storey is cut from
+    /// the top and nothing is left standing either. The street is never cut.
+    #[test]
+    fn demolition_brings_a_building_down() {
+        for collapse in [true, false] {
+            let mut level = building_level(Style::Blocks, 6);
+            level.chunks.get_mut(&IVec2::ZERO).unwrap().buildings = vec![(
+                Style::Blocks,
+                Roof::Flat,
+                Vec3::new(8.0, 0.0, 8.0),
+                Vec2::new(28.0, 26.0),
+            )];
+            let standing = level.standing();
+            assert_eq!(standing.len(), 1);
+            let s = standing[0];
+            assert!(s.bound.max.y > 6.0 * FH, "{:?}", s.bound);
+            let tiles = crate::destruction::demolition(&s, collapse);
+            assert!(tiles.iter().all(|t| {
+                let size = t.max - t.min;
+                size.x <= 12.01 && size.z <= 12.01 && t.min.y >= 0.29
+            }));
+            if collapse {
+                assert!(tiles.iter().all(|t| t.max.y <= 4.0 * FH));
+            }
+            for t in tiles {
+                level.carve(t);
+            }
+            if !collapse {
+                level.collapse = 0;
+            }
+            settle_all(&mut level, 30.0);
+            assert!(level.standing().is_empty(), "collapse {collapse}");
+            // What fell lies lower than the building stood (rubble, or debris gone).
+            let top = level.top(19.0, 18.0).unwrap();
+            println!("collapse {collapse}: top {top} of {}", s.bound.max.y);
+            assert!(top < s.bound.max.y - FH, "collapse {collapse}: top {top}");
+            let street = &level.chunks[&IVec2::ZERO].parts;
+            assert!(street.iter().any(|p| p.ground && p.b.max.y == 0.0));
+        }
+    }
+
+    /// Moon gravity slows a falling building: it takes far longer to come down and settle (measured 2.8 s
+    /// against 4.5 s; the fall alone scales by 1/sqrt(0.17), the breaking on landing does not).
+    #[test]
+    fn low_gravity_slows_falls() {
+        let fall_time = |g: f32| {
+            let mut level = building_level(Style::Blocks, 6);
+            level.chunks.get_mut(&IVec2::ZERO).unwrap().buildings = vec![(
+                Style::Blocks,
+                Roof::Flat,
+                Vec3::new(8.0, 0.0, 8.0),
+                Vec2::new(28.0, 26.0),
+            )];
+            let s = level.standing()[0];
+            for t in crate::destruction::demolition(&s, true) {
+                level.carve(t);
+            }
+            level.gravity = g;
+            let mut t = 0.0;
+            loop {
+                level.settle_chunks();
+                level.fall(1.0 / 60.0);
+                if level.bodies.is_empty() && level.unsettled.is_empty() {
+                    return t;
+                }
+                t += 1.0 / 60.0;
+                assert!(t < 60.0, "still falling");
+            }
+        };
+        let (earth, moon) = (fall_time(FALL_G), fall_time(FALL_G * 0.17));
+        assert!(moon > earth * 1.4, "earth {earth} s, moon {moon} s");
+    }
+
+    /// Every generated chunk stands as made: no part is without a hold (designed and mixed forms).
+    #[test]
+    fn generated_chunks_stand() {
+        for city in [City::default(), formed(CityForm::mixed())] {
+            for s in 0..20u64 {
+                let made = generate(s * 7919 + 1, IVec2::new(s as i32, 0), &city);
+                let boxes: Vec<Aabb> = made.parts.iter().map(|(a, _)| *a).collect();
+                let groups = carve::falling(&boxes, &made.ground, 1, &[]);
+                let loose: Vec<Aabb> = groups.iter().flatten().map(|&i| boxes[i]).collect();
+                assert!(
+                    loose.is_empty(),
+                    "seed {s}: {} loose: {loose:?}",
+                    loose.len()
+                );
+            }
+        }
+    }
+
+    /// A slab of 36 tiles on four pillars stands; with the pillars cut away it falls, lands on the street as
+    /// rubble resting there; with collapse 0 it stays up.
+    #[test]
+    fn slab_on_pillars_falls_and_lands() {
+        let make = || {
+            let mut parts = vec![street()];
+            for (x, z) in [(10.0, 10.0), (15.0, 10.0), (10.0, 15.0), (15.0, 15.0)] {
+                parts.push((bx([x, 0.0, z], [x + 1.0, 3.0, z + 1.0]), Mat::Stone, false));
+            }
+            for i in 0..6 {
+                for j in 0..6 {
+                    let (x, z) = (10.0 + i as f32, 10.0 + j as f32);
+                    let tile = bx([x, 3.0, z], [x + 1.0, 3.3, z + 1.0]);
+                    parts.push((tile, Mat::Floor(1), false));
+                }
+            }
+            level_of(parts, Vec::new())
+        };
+        let mut level = make();
+        settle_all(&mut level, 1.0);
+        assert_eq!(level.part_count(), 41);
+        let pillars = bx([9.0, 0.0, 9.0], [17.0, 3.0, 17.0]);
+        let cut = level.carve(pillars);
+        assert!((cut.volume() - 12.0).abs() < 1e-3, "{}", cut.volume());
+        level.settle_chunks();
+        assert_eq!(level.falling_count(), 1);
+        settle_all(&mut level, 5.0);
+        assert!(level.rubble_count() > 0);
+        let ch = &level.chunks[&IVec2::ZERO];
+        assert!(
+            ch.parts.iter().all(|p| p.b.max.y < 0.31),
+            "something stayed up"
+        );
+        assert!(all_stand(&level));
+        assert!(!level.crumbled.is_empty());
+
+        let mut level = make();
+        level.collapse = 0;
+        level.carve(pillars);
+        settle_all(&mut level, 1.0);
+        assert_eq!(level.top(12.5, 12.5), Some(3.3));
+    }
+
+    /// A 14-floor tower whose ground floor is carved away comes down: its top ends lower than it was and what
+    /// is left stands.
+    #[test]
+    fn tower_comes_down() {
+        let mut level = building_level(Style::Blocks, 14);
+        let before = level.top(20.0, 20.0).unwrap();
+        assert!(before > 45.0, "{before}");
+        level.carve(bx([9.5, 0.3, 9.5], [28.5, 3.2, 26.5]));
+        let parts = level.part_count();
+        level.settle_chunks();
+        assert!(level.falling_count() > 0);
+        settle_all(&mut level, 60.0);
+        let after = level.top(20.0, 20.0).unwrap_or(0.0);
+        let rubble = level.rubble_count();
+        println!("tower top {before} m -> {after} m, rubble {rubble} of {parts} parts");
+        assert!(after < before - 3.0, "{before} -> {after}");
+        assert!(all_stand(&level));
+        // It lies as a heap where it stood, not gone into debris.
+        assert!(rubble * 5 >= parts, "rubble {rubble} of {parts}");
+        assert!(after > 3.0, "nothing heaped: top {after}");
+    }
+
+    /// A building cut in half from top to bottom: both halves stand.
+    #[test]
+    fn halves_of_a_building_stand() {
+        let mut level = building_level(Style::Blocks, 5);
+        let (west, east) = (level.top(13.0, 20.0), level.top(25.0, 20.0));
+        level.carve(bx([18.7, -0.5, 0.0], [19.4, 40.0, 60.0]));
+        settle_all(&mut level, 10.0);
+        assert_eq!(level.top(13.0, 20.0), west);
+        assert_eq!(level.top(25.0, 20.0), east);
+    }
+
+    /// A bridge between two towers hangs on one when the other is cut away; with collapse 2 it breaks off.
+    #[test]
+    fn bridge_hangs_on_the_tower_left() {
+        let make = |collapse: u8| {
+            let mut level = level_of(
+                vec![
+                    street(),
+                    (
+                        bx([10.0, 0.0, 10.0], [18.0, 30.0, 18.0]),
+                        Mat::Wall(1),
+                        false,
+                    ),
+                    (
+                        bx([26.0, 0.0, 10.0], [34.0, 30.0, 18.0]),
+                        Mat::Wall(2),
+                        false,
+                    ),
+                    (
+                        bx([18.0, 20.0, 13.0], [26.0, 20.3, 15.0]),
+                        Mat::Floor(0),
+                        false,
+                    ),
+                    (
+                        bx([18.0, 20.3, 14.9], [26.0, 21.3, 15.0]),
+                        Mat::Metal,
+                        false,
+                    ),
+                ],
+                Vec::new(),
+            );
+            level.collapse = collapse;
+            level.carve(bx([26.0, -0.5, 9.0], [35.0, 31.0, 19.0]));
+            settle_all(&mut level, 10.0);
+            level.top(22.0, 14.0).unwrap_or(0.0)
+        };
+        assert_eq!(make(1), 20.3);
+        assert!(make(2) < 1.0);
+    }
+
+    /// A big blast at the street opens a crater down to the bedrock and no deeper; the earth under the street
+    /// is made where it digs.
+    #[test]
+    fn craters_stop_at_the_bedrock() {
+        let mut level = level_of(vec![street()], Vec::new());
+        level.carve_ball(Vec3::new(30.0, 0.0, 30.0), 10.0);
+        for (x, z) in [(30.0, 30.0), (33.0, 28.0), (36.5, 30.0), (24.0, 36.0)] {
+            let hit = level.raycast(Vec3::new(x, 5.0, z), Vec3::NEG_Y, 100.0);
+            let (d, n) = hit.unwrap_or_else(|| panic!("a hole to the void at {x}, {z}"));
+            assert!(
+                n.y > 0.5 && 5.0 - d >= BEDROCK - 1e-3,
+                "{x}, {z}: floor at {}",
+                5.0 - d
+            );
+        }
+        let deepest = level.raycast(Vec3::new(30.0, 5.0, 30.0), Vec3::NEG_Y, 100.0);
+        assert!((5.0 - deepest.unwrap().0 - BEDROCK).abs() < 1e-3);
+        assert!(all_stand(&level));
+    }
+
+    /// A ball whose lowest layer ends exactly at the street slab's underside (2 m up, radius 3) leaves no
+    /// hole to the void: the earth is made under it.
+    #[test]
+    fn a_cut_to_the_slab_underside_leaves_no_void() {
+        let mut level = level_of(vec![street()], Vec::new());
+        level.carve_ball(Vec3::new(30.0, 2.0, 30.0), 3.0);
+        for (x, z) in [(30.0, 30.0), (30.4, 29.7), (31.0, 30.0), (29.0, 31.0)] {
+            let hit = level.raycast(Vec3::new(x, 5.0, z), Vec3::NEG_Y, 100.0);
+            assert!(hit.is_some(), "a hole to the void at {x}, {z}");
+        }
+    }
+
+    /// A ball whose lowest layer ends just above the slab's underside (less than a piece's least thickness
+    /// is left of the slab, which goes as a sliver) digs too: no hole to the void. The artifact gun's 2.5 m
+    /// at eye height, a 3 m blast 2.1 m up and a 1 m bullet blast just above the street.
+    #[test]
+    fn a_cut_just_above_the_slab_underside_leaves_no_void() {
+        for (y, r) in [(2.1, 3.0), (1.55, 2.5), (1.6, 2.5), (0.05, 1.0), (0.1, 1.0)] {
+            let mut level = level_of(vec![street()], Vec::new());
+            level.carve_ball(Vec3::new(30.0, y, 30.0), r);
+            for (x, z) in [(30.0, 30.0), (30.4, 29.7), (30.0 + r * 0.4, 30.0)] {
+                let hit = level.raycast(Vec3::new(x, 5.0, z), Vec3::NEG_Y, 100.0);
+                assert!(
+                    hit.is_some(),
+                    "{y} m, {r} m: a hole to the void at {x}, {z}"
+                );
+            }
+        }
+    }
+
+    /// A blast on the floor of a shallow pit (4 m deep, its floor wholly above the bedrock) leaves the earth
+    /// under it: no hole to the void; a crater down to the bedrock at most.
+    #[test]
+    fn a_blast_on_a_shallow_pit_floor_leaves_no_void() {
+        let street = |min: [f32; 3], max: [f32; 3]| (bx(min, max), Mat::Asphalt, true);
+        let depth = 4.0;
+        let mut parts = vec![
+            street([0.0, -1.0, 0.0], [60.0, 0.0, 19.0]),
+            street([0.0, -1.0, 41.0], [60.0, 0.0, 60.0]),
+            street([0.0, -1.0, 19.0], [19.0, 0.0, 41.0]),
+            street([41.0, -1.0, 19.0], [60.0, 0.0, 41.0]),
+        ];
+        let wall = |min: [f32; 3], max: [f32; 3]| (bx(min, max), Mat::Stone, true);
+        let (y0, y1) = (-depth - 0.5, -1.0);
+        parts.extend([
+            wall([19.0, y0, 19.0], [41.0, y1, 20.0]),
+            wall([19.0, y0, 40.0], [41.0, y1, 41.0]),
+            wall([19.0, y0, 20.0], [20.0, y1, 40.0]),
+            wall([40.0, y0, 20.0], [41.0, y1, 40.0]),
+            (bx([20.0, y0, 20.0], [40.0, -depth, 40.0]), Mat::Grass, true),
+        ]);
+        let parts: Vec<Part> = parts
+            .into_iter()
+            .map(|(b, mat, ground)| Part {
+                b,
+                mat,
+                ground,
+                rubble: false,
+            })
+            .collect();
+        let void = bx([20.0, -depth, 20.0], [40.0, 0.0, 40.0]);
+        for (at, r) in [
+            (Vec3::new(30.0, -depth, 30.0), 3.0),
+            (Vec3::new(25.0, -depth + 0.3, 33.0), 1.5),
+        ] {
+            let mut level = Level::new(3);
+            level.chunks.insert(
+                IVec2::ZERO,
+                Chunk::of(parts.clone(), Vec::new(), vec![void]),
+            );
+            level.carve_ball(at, r);
+            for (dx, dz) in [(0.0, 0.0), (0.4, -0.3), (r * 0.4, 0.0), (0.0, -r * 0.4)] {
+                let (x, z) = (at.x + dx, at.z + dz);
+                let hit = level.raycast(Vec3::new(x, 5.0, z), Vec3::NEG_Y, 100.0);
+                let (d, _) = hit.unwrap_or_else(|| panic!("{r} m: a hole to the void at {x}, {z}"));
+                assert!(5.0 - d >= BEDROCK - 1e-3, "{x}, {z}: floor at {}", 5.0 - d);
+            }
+        }
+    }
+
+    /// The index of a chunk's boxes finds what a test of every box finds: rays, sight lines and regions on
+    /// a 14-floor building, before and after carves.
+    #[test]
+    fn the_index_finds_what_every_box_finds() {
+        let mut level = building_level(Style::Blocks, 14);
+        let mut rng = Rng(77);
+        for round in 0..3 {
+            level.reindex();
+            assert!(level.chunks[&IVec2::ZERO].index.is_some());
+            let boxes = level.chunks[&IVec2::ZERO].boxes.clone();
+            for _ in 0..2000 {
+                let a = Vec3::new(
+                    rng.range(-5.0, 65.0),
+                    rng.range(-2.0, 50.0),
+                    rng.range(-5.0, 65.0),
+                );
+                let b = Vec3::new(
+                    rng.range(-5.0, 65.0),
+                    rng.range(-2.0, 50.0),
+                    rng.range(-5.0, 65.0),
+                );
+                assert_eq!(
+                    level.blocked(a, b),
+                    segment_blocked(&boxes, a, b),
+                    "{a} {b}"
+                );
+                let dir = (b - a).normalize();
+                let max = a.distance(b);
+                let all = boxes
+                    .iter()
+                    .filter_map(|bx| ray_box(a, dir, max, bx))
+                    .map(|h| h.0)
+                    .reduce(f32::min);
+                assert_eq!(level.raycast(a, dir, max).map(|h| h.0), all, "{a} {b}");
+                let (lo, hi) = (a.min(b), a.min(b) + (b - a).abs().min(Vec3::splat(6.0)));
+                let mut got = level.boxes_in(lo, hi);
+                let mut want: Vec<Aabb> = boxes
+                    .iter()
+                    .filter(|x| x.max.cmpgt(lo).all() && x.min.cmplt(hi).all())
+                    .copied()
+                    .collect();
+                let key = |x: &Aabb| {
+                    (
+                        x.min.to_array().map(f32::to_bits),
+                        x.max.to_array().map(f32::to_bits),
+                    )
+                };
+                got.sort_by_key(key);
+                want.sort_by_key(key);
+                assert_eq!(got, want, "round {round}: {lo} {hi}");
+            }
+            for _ in 0..20 {
+                let c = Vec3::new(
+                    rng.range(10.0, 28.0),
+                    rng.range(0.0, 45.0),
+                    rng.range(10.0, 26.0),
+                );
+                level.carve_ball(c, rng.range(1.0, 4.0));
+            }
+        }
+    }
+
+    /// Rubble lies as a heap: of a stack of slabs with every other one broken away, each lies on the one
+    /// under it or on the ground, none floats; a box on a laid box's edge alone goes.
+    #[test]
+    fn rubble_lies_as_a_heap() {
+        let slab = |y: f32| bx([0.0, y, 0.0], [4.0, y + 0.3, 4.0]);
+        let kept: Vec<(Aabb, f32)> = (0..10).map(|i| (slab(i as f32 * 6.0), 0.0)).collect();
+        let laid = heap(&kept);
+        for (i, at) in laid.iter().enumerate() {
+            let at = at.unwrap();
+            assert!((at.min.y - i as f32 * 0.3).abs() < 1e-4, "{i}: {at:?}");
+        }
+        let edge = [
+            (slab(0.0), 0.0),
+            (bx([3.98, 5.0, 0.0], [8.0, 5.3, 4.0]), 0.0),
+        ];
+        let laid = heap(&edge);
+        assert!(laid[0].is_some() && laid[1].is_none(), "{laid:?}");
+        assert!(heap(&[(slab(3.0), -10_000.0)])[0].is_none());
+    }
+
+    /// A chunk at its cap of parts loses whole parts to a carve instead of splitting them.
+    #[test]
+    fn a_full_chunk_loses_whole_parts() {
+        let mut parts = vec![street()];
+        'fill: for y in 0..20 {
+            for x in 0..20 {
+                for z in 0..20 {
+                    if parts.len() >= PART_CAP {
+                        break 'fill;
+                    }
+                    let min = Vec3::new(x as f32, y as f32, z as f32) * 0.6 + 5.0;
+                    let b = Aabb {
+                        min,
+                        max: min + 0.5,
+                    };
+                    parts.push((b, Mat::Stone, false));
+                }
+            }
+        }
+        let mut level = level_of(parts, Vec::new());
+        level.collapse = 0;
+        let cut = level.carve_ball(Vec3::new(11.0, 8.0, 11.0), 2.0);
+        assert!(!cut.pieces.is_empty());
+        let ch = &level.chunks[&IVec2::ZERO];
+        assert!(ch.parts.len() < PART_CAP);
+        assert!(
+            ch.parts[1..]
+                .iter()
+                .all(|p| (p.b.max - p.b.min - 0.5).abs().max_element() < 1e-4)
+        );
+    }
+
+    /// The support check of a generated chunk with a 14-floor tower stays fast (printed; about 5 ms in an
+    /// optimised build).
+    #[test]
+    fn support_check_is_fast() {
+        let city = City {
+            towers: 5.0,
+            ..City::default()
+        };
+        let made = (0..200u64)
+            .map(|s| generate(s * 31 + 9, IVec2::new(s as i32, 4), &city))
+            .find(|m| m.parts.iter().any(|(b, _)| b.max.y > 14.0 * FH))
+            .expect("a chunk with a tower");
+        let boxes: Vec<Aabb> = made.parts.iter().map(|(a, _)| *a).collect();
+        let start = std::time::Instant::now();
+        let runs = 5;
+        for _ in 0..runs {
+            assert!(carve::falling(&boxes, &made.ground, 1, &[]).is_empty());
+        }
+        let ms = start.elapsed().as_secs_f32() * 1000.0 / runs as f32;
+        println!("support check of {} parts: {ms:.2} ms", boxes.len());
+        assert!(!crate::script::times_count() || ms < 40.0, "{ms} ms");
+    }
+
+    /// A 30 m blast in a 5 × 5 world of towers (×5), as `destruction::blast` cuts it: the tiles a frame,
+    /// then the frame's support check, falls, index and mesh rebuilds. The world's share of a frame stays
+    /// far under the 33 ms of 30 fps on average, a single frame under 60 ms (printed with the slowest frame
+    /// and each step's share; about 3 ms a frame, the slowest 30-40 ms).
+    #[test]
+    fn big_blast_frames_are_cheap() {
+        let city = City {
+            towers: 5.0,
+            ..City::default()
+        };
+        let mut level = Level::new(5);
+        for x in -3..=1 {
+            for z in -2..=2 {
+                let c = IVec2::new(x, z);
+                let made = generate((1000 + x * 31 + z) as u64, c, &city);
+                let parts = made
+                    .parts
+                    .into_iter()
+                    .zip(made.ground)
+                    .map(|((b, mat), ground)| Part {
+                        b,
+                        mat,
+                        ground,
+                        rubble: false,
+                    })
+                    .collect();
+                level
+                    .chunks
+                    .insert(c, Chunk::of(parts, made.rooms, made.voids));
+            }
+        }
+        level.reindex();
+        let tiles = crate::destruction::tiles(Vec3::new(-30.0, 0.0, 45.0), 30.0);
+        let mut times = [0.0f32; 4];
+        let mut worst = 0.0f32;
+        let mut frames = 0;
+        let mut queue = tiles.iter();
+        loop {
+            let t0 = std::time::Instant::now();
+            let mut cut = false;
+            for tile in queue.by_ref().take(crate::destruction::TILES_PER_FRAME) {
+                level.carve(*tile);
+                cut = true;
+            }
+            let t1 = std::time::Instant::now();
+            level.settle_chunks();
+            level.fall(1.0 / 60.0);
+            let t2 = std::time::Instant::now();
+            level.reindex();
+            let t3 = std::time::Instant::now();
+            for _ in 0..REMESH_PER_FRAME {
+                if level.remesh.is_empty() {
+                    break;
+                }
+                let (c, mask) = level.remesh.remove(0);
+                let ch = &level.chunks[&c];
+                for i in 0..MATS {
+                    if mask & (1 << i) != 0 {
+                        let boxes: Vec<Aabb> = ch
+                            .parts
+                            .iter()
+                            .filter(|p| p.mat.index() == i)
+                            .map(|p| p.b)
+                            .collect();
+                        for inside in [false, true] {
+                            std::hint::black_box(box_mesh(&boxes, 1.0, |f| {
+                                indoor(&ch.rooms, f) == inside
+                            }));
                         }
                     }
                 }
+            }
+            let t4 = std::time::Instant::now();
+            let steps = [t1 - t0, t2 - t1, t3 - t2, t4 - t3].map(|d| d.as_secs_f32() * 1000.0);
+            for (a, b) in times.iter_mut().zip(steps) {
+                *a += b;
+            }
+            worst = worst.max(steps.iter().sum());
+            frames += 1;
+            let busy = cut || !level.bodies.is_empty() || !level.remesh.is_empty();
+            if !busy || frames > 3000 {
+                break;
+            }
+        }
+        println!(
+            "30 m blast: {} tiles, {frames} frames, slowest {worst:.1} ms; in all: carve {:.0} ms, settle and fall \
+             {:.0} ms, index {:.0} ms, meshes {:.0} ms",
+            tiles.len(),
+            times[0],
+            times[1],
+            times[2],
+            times[3]
+        );
+        let mean = times.iter().sum::<f32>() / frames as f32;
+        // On a machine busy with another game the times are only printed.
+        let timed = crate::script::times_count();
+        assert!(!timed || mean < 10.0, "{mean} ms a frame");
+        assert!(!timed || worst < 60.0, "slowest frame {worst} ms");
+    }
+
+    /// 200 random carves on generated chunks (balls and boxes, the falls they cause, the rubble) keep the
+    /// faces apart.
+    #[test]
+    fn carved_chunks_keep_faces_apart() {
+        let mut r = Rng(77);
+        for s in 0..10u64 {
+            let c = IVec2::new(s as i32, 1);
+            let made = generate(s * 7919 + 1, c, &formed(CityForm::mixed()));
+            let parts = made
+                .parts
+                .into_iter()
+                .zip(made.ground)
+                .map(|((b, mat), ground)| Part {
+                    b,
+                    mat,
+                    ground,
+                    rubble: false,
+                })
+                .collect();
+            let mut level = Level::new(s);
+            level
+                .chunks
+                .insert(c, Chunk::of(parts, made.rooms, made.voids));
+            let o = c.as_vec2() * CHUNK_SIZE;
+            for _ in 0..20 {
+                let p = Vec3::new(
+                    o.x + r.range(2.0, CHUNK_SIZE - 2.0),
+                    r.range(-2.0, 20.0),
+                    o.y + r.range(2.0, CHUNK_SIZE - 2.0),
+                );
+                if r.chance(0.7) {
+                    level.carve_ball(p, r.range(0.4, 4.0));
+                } else {
+                    let size = Vec3::new(r.range(0.2, 6.0), r.range(0.2, 6.0), r.range(0.2, 6.0));
+                    level.carve(Aabb {
+                        min: p - size / 2.0,
+                        max: p + size / 2.0,
+                    });
+                }
+                settle_all(&mut level, 60.0);
+                assert_apart(level.chunks[&c].boxes.clone(), &format!("carved chunk {s}"));
             }
         }
     }

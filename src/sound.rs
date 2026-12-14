@@ -1,19 +1,25 @@
 //! Sound, all synthesized at startup (no audio files): running footsteps (walking and crouching are silent), pistol shot, dry fire, reload, bullet
-//! hits, a figure's death cry and car engines. Other modules queue one-shot sounds in `SoundQueue` (with a
+//! hits, a figure's death cry, a stranger's whistle, blasts (a boom) and collapses (a rumble) and car engines. Other modules queue one-shot sounds in `SoundQueue` (with a
 //! world position for spatial ones, and a pitch for the voices of small and huge creatures: the playback
 //! speed); this module plays them, steps the player's feet by distance walked,
 //! and gives the cars near the player a looping engine whose pitch follows the car's speed.
 //! Spatial sounds use `SPATIAL_SCALE`: rodio's gain falls as 1 / (scaled distance)^2, so at 0.12 a sound is
 //! full up to about 8 m and a ninth as loud at 25 m.
 //! `Noises` carries the player's steps and shots to dogs and strangers (how far each one carries).
+//! The weather (`weather`) has two loops that always play, silent in clear weather: a rain hiss (rain and
+//! storm) and a wind (snow and storm), each as loud as the weather is strong and quieter under a roof
+//! (`weather::Shelter`); a storm's thunder is a one-shot (`Sfx::Thunder`). The volume setting
+//! (`Knob::Volume`, 1 = the designed half volume) sets the global volume for new sounds and the loops' volume
+//! at once; a scripted run stays silent whatever it says.
 
 use std::num::NonZero;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::audio::{
-    AddAudioSource, ChannelCount, Decodable, PlaybackMode, Sample, SampleRate, Source,
-    SpatialAudioSink, SpatialListener, SpatialScale, Volume,
+    AddAudioSource, AudioSink, AudioSinkPlayback, ChannelCount, Decodable, GlobalVolume,
+    PlaybackMode, Sample, SampleRate, Source, SpatialAudioSink, SpatialListener, SpatialScale,
+    Volume,
 };
 use bevy::prelude::*;
 
@@ -30,7 +36,7 @@ impl Plugin for SoundPlugin {
             .insert_resource(Noises(Vec::new()))
             .add_systems(Startup, setup_sounds)
             .add_systems(PostStartup, add_listener)
-            .add_systems(Update, (footsteps, engines))
+            .add_systems(Update, (footsteps, engines, master_volume, weather_loops))
             .add_systems(PostUpdate, play_queue);
     }
 }
@@ -117,6 +123,14 @@ pub enum Sfx {
     Yelp,
     Hurt,
     Switch,
+    /// A friendly stranger's whistle that draws the hunters off.
+    Whistle,
+    /// A blast: a low boom with noise (pitched by its size).
+    Boom,
+    /// A collapse: a long low rumble of falling masonry.
+    Rumble,
+    /// A storm's thunder: a crack and a long rolling rumble.
+    Thunder,
 }
 
 /// One-shot sounds to play this frame: what, where (None: at the listener, not spatial), volume, pitch
@@ -186,6 +200,10 @@ struct Sounds {
     yelp: Handle<Synth>,
     hurt: Handle<Synth>,
     switch: Handle<Synth>,
+    whistle: Handle<Synth>,
+    boom: Handle<Synth>,
+    rumble: Handle<Synth>,
+    thunder: Handle<Synth>,
     engine: Handle<Synth>,
     rng: Rng,
 }
@@ -193,6 +211,39 @@ struct Sounds {
 /// The engine sound child of a car.
 #[derive(Component)]
 struct Engine;
+
+/// A weather loop: the rain hiss (true) or the wind (false).
+#[derive(Component)]
+struct WeatherLoop(bool);
+
+/// The global volume the designed game plays at (the volume setting multiplies it).
+pub(crate) const HALF_VOLUME: f32 = 0.5;
+
+/// The global volume for a volume setting: half of it as designed, none in a scripted run.
+pub(crate) fn global_volume(setting: f32) -> f32 {
+    if crate::script::on() {
+        0.0
+    } else {
+        HALF_VOLUME * setting
+    }
+}
+
+/// How loud a weather loop plays (before the global volume): by the strength of the weather it belongs to
+/// (rain: rain and storm; wind: snow and storm), a third under a roof.
+pub(crate) fn loop_volume(rain: bool, w: &crate::weather::Weather, covered: bool) -> f32 {
+    use crate::weather::Kind;
+    let fits = match w.kind {
+        Kind::Rain => rain,
+        Kind::Snow => !rain,
+        Kind::Storm => true,
+        Kind::Clear => false,
+    };
+    if !fits {
+        return 0.0;
+    }
+    let base = if rain { 0.25 } else { 0.18 } * w.strength.max(0.0);
+    if covered { base / 3.0 } else { base }
+}
 
 fn setup_sounds(mut commands: Commands, mut synths: ResMut<Assets<Synth>>) {
     let mut rng = Rng(0xA0D1_0F00);
@@ -216,10 +267,52 @@ fn setup_sounds(mut commands: Commands, mut synths: ResMut<Assets<Synth>>) {
         yelp: add(yelp()),
         hurt: add(hurt()),
         switch: add(switch()),
+        whistle: add(whistle()),
+        boom: add(boom()),
+        rumble: add(rumble()),
+        thunder: add(thunder()),
         engine: add(engine()),
         rng: Rng(rng.next()),
     };
     commands.insert_resource(sounds);
+    // The weather loops play from the start, silent until the weather asks for them.
+    for (rain, samples) in [(true, rain_loop()), (false, wind_loop())] {
+        commands.spawn((
+            AudioPlayer(add(samples)),
+            PlaybackSettings {
+                mode: PlaybackMode::Loop,
+                volume: Volume::Linear(0.0),
+                ..default()
+            },
+            WeatherLoop(rain),
+        ));
+    }
+}
+
+/// The volume setting: the global volume for new sounds follows it at once.
+fn master_volume(tuning: Res<crate::tuning::Tuning>, mut global: ResMut<GlobalVolume>) {
+    if !tuning.is_changed() {
+        return;
+    }
+    let v = Volume::Linear(global_volume(tuning.get(crate::tuning::Knob::Volume)));
+    if global.volume != v {
+        global.volume = v;
+    }
+}
+
+/// The rain and wind loops as loud as the weather, quieter under a roof, times the global volume.
+fn weather_loops(
+    tuning: Res<crate::tuning::Tuning>,
+    shelter: Res<crate::weather::Shelter>,
+    global: Res<GlobalVolume>,
+    mut loops: Query<(&WeatherLoop, &mut AudioSink)>,
+) {
+    for (l, mut sink) in &mut loops {
+        let v = loop_volume(l.0, &tuning.weather, shelter.0) * global.volume.to_linear();
+        if (sink.volume().to_linear() - v).abs() > 0.002 {
+            sink.set_volume(Volume::Linear(v));
+        }
+    }
 }
 
 fn add_listener(mut commands: Commands, camera: Single<Entity, With<Player>>) {
@@ -255,6 +348,10 @@ fn play_queue(
             Sfx::Yelp => sounds.yelp.clone(),
             Sfx::Hurt => sounds.hurt.clone(),
             Sfx::Switch => sounds.switch.clone(),
+            Sfx::Whistle => sounds.whistle.clone(),
+            Sfx::Boom => sounds.boom.clone(),
+            Sfx::Rumble => sounds.rumble.clone(),
+            Sfx::Thunder => sounds.thunder.clone(),
         };
         // A little pitch variety keeps repeats from sounding mechanical.
         let speed = sounds.rng.range(0.94, 1.06) * pitch;
@@ -305,10 +402,15 @@ fn footsteps(
     }
 }
 
-/// Engines on for cars near the player, off for those far away; pitch by speed.
+/// How loud a car's engine loop plays before the global volume.
+const ENGINE_VOLUME: f32 = 0.35;
+
+/// Engines on for cars near the player, off for those far away; pitch by speed; a running engine follows
+/// the volume setting at once (the global volume reaches only sounds that start).
 fn engines(
     mut commands: Commands,
     sounds: Res<Sounds>,
+    global: Res<GlobalVolume>,
     camera: Single<&Transform, With<Player>>,
     cars: Query<(Entity, &Car, &Transform, Option<&Children>)>,
     mut engines: Query<Option<&mut SpatialAudioSink>, With<Engine>>,
@@ -318,13 +420,13 @@ fn engines(
         let dist = tf.translation.distance(eye);
         let engine = children.and_then(|c| c.iter().find(|c| engines.contains(*c)));
         match engine {
-            None if dist < ENGINE_ON => {
+            None if dist < ENGINE_ON && !car.wrecked() => {
                 let child = commands
                     .spawn((
                         AudioPlayer(sounds.engine.clone()),
                         PlaybackSettings {
                             mode: PlaybackMode::Loop,
-                            volume: Volume::Linear(0.35),
+                            volume: Volume::Linear(ENGINE_VOLUME),
                             spatial: true,
                             spatial_scale: Some(SpatialScale::new(SPATIAL_SCALE())),
                             ..default()
@@ -335,10 +437,14 @@ fn engines(
                     .id();
                 commands.entity(e).add_child(child);
             }
-            Some(c) if dist > ENGINE_OFF => commands.entity(c).despawn(),
+            Some(c) if dist > ENGINE_OFF || car.wrecked() => commands.entity(c).despawn(),
             Some(c) => {
-                if let Ok(Some(sink)) = engines.get_mut(c) {
+                if let Ok(Some(mut sink)) = engines.get_mut(c) {
                     sink.set_speed(0.7 + car.speed / 14.0);
+                    let v = Volume::Linear(ENGINE_VOLUME * global.volume.to_linear());
+                    if sink.volume() != v {
+                        sink.set_volume(v);
+                    }
                 }
             }
             None => {}
@@ -583,6 +689,140 @@ fn switch() -> Vec<f32> {
     click(&mut rng, len(0.04), 0.0, 3500.0)
 }
 
+/// A stranger's whistle: two bright notes, the second sliding up.
+fn whistle() -> Vec<f32> {
+    let n = len(0.7);
+    let mut phase = 0.0f32;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let (hz, start) = if t < 0.25 {
+                (1900.0, 0.0)
+            } else {
+                (2000.0 + 900.0 * ((t - 0.3) / 0.4).clamp(0.0, 1.0), 0.3)
+            };
+            phase += std::f32::consts::TAU * hz / RATE as f32;
+            let k = t - start;
+            let env = if (0.25..0.3).contains(&t) {
+                0.0
+            } else {
+                (k / 0.02).min(1.0) * (1.0 - k / if start > 0.0 { 0.4 } else { 0.25 }).max(0.0)
+            };
+            phase.sin() * env
+        })
+        .collect()
+}
+
+/// A blast (1.6 s): a crack of white noise, a roar of low-passed noise and a boom sliding down from 70 Hz,
+/// with a crackle of debris in the tail.
+fn boom() -> Vec<f32> {
+    let mut rng = Rng(0xB00F);
+    let n = len(1.6);
+    let (a, b) = (lp(1800.0), lp(220.0));
+    let (mut y1, mut y2, mut phase) = (0.0, 0.0, 0.0f32);
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let w = noise(&mut rng);
+            y1 += a * (w - y1);
+            y2 += b * (w - y2);
+            let crack = if t < 0.006 { w * 1.5 } else { 0.0 };
+            phase += std::f32::consts::TAU * (70.0 - 40.0 * (t / 1.6)) / RATE as f32;
+            let crackle = if rng.unit() < 0.002 * (-t * 2.0).exp() {
+                noise(&mut rng) * 0.6
+            } else {
+                0.0
+            };
+            crack
+                + y1 * (-t * 9.0).exp() * 1.4
+                + y2 * (-t * 2.5).exp() * 3.0
+                + phase.sin() * (t / 0.01).min(1.0) * (-t * 3.0).exp() * 1.1
+                + crackle
+        })
+        .collect()
+}
+
+/// A collapse (2.5 s): deep low-passed noise swelling and fading, with a slow 35 Hz throb.
+fn rumble() -> Vec<f32> {
+    let mut rng = Rng(0x2B1E);
+    let n = len(2.5);
+    let a = lp(120.0);
+    let mut y = 0.0;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            y += a * (noise(&mut rng) - y);
+            let env = (t / 0.3).min(1.0) * (-(t - 0.3).max(0.0) * 1.6).exp();
+            let throb = (std::f32::consts::TAU * 35.0 * t).sin() * 0.4;
+            (y * 4.0 + throb) * env
+        })
+        .collect()
+}
+
+/// Thunder (4 s): a sharp crack of noise, then a deep rolling rumble with slow swells.
+fn thunder() -> Vec<f32> {
+    let mut rng = Rng(0x0007_4D3E);
+    let n = len(4.0);
+    let (a, b) = (lp(2500.0), lp(90.0));
+    let (mut y1, mut y2) = (0.0, 0.0);
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let w = noise(&mut rng);
+            y1 += a * (w - y1);
+            y2 += b * (w - y2);
+            let crack = y1 * (-t * 12.0).exp() * 1.2;
+            let swell = 0.6 + 0.4 * (std::f32::consts::TAU * 0.7 * t).sin();
+            let roll = y2 * 6.0 * (t / 0.15).min(1.0) * (-t * 0.9).exp() * swell;
+            crack + roll
+        })
+        .collect()
+}
+
+/// A seamless loop of `secs` from samples made by `f`: the end cross-faded into the start.
+fn seamless(secs: f32, mut f: impl FnMut(f32) -> f32) -> Vec<f32> {
+    let n = len(secs);
+    let mut s: Vec<f32> = (0..n).map(|i| f(i as f32 / RATE as f32)).collect();
+    let fade = len(0.2);
+    for i in 0..fade {
+        let k = i as f32 / fade as f32;
+        let tail = s[n - fade + i];
+        s[i] = s[i] * k + tail * (1.0 - k);
+    }
+    s.truncate(n - fade);
+    s
+}
+
+/// Rain loop (3 s): a hiss of band-passed noise with a patter of soft drops.
+fn rain_loop() -> Vec<f32> {
+    let mut rng = Rng(0x02A1_4100);
+    let (hi, lo) = (lp(6000.0), lp(800.0));
+    let (mut y1, mut y2) = (0.0, 0.0);
+    seamless(3.0, |_| {
+        let w = noise(&mut rng);
+        y1 += hi * (w - y1);
+        y2 += lo * (w - y2);
+        let drop = if rng.unit() < 0.0015 {
+            noise(&mut rng) * 0.8
+        } else {
+            0.0
+        };
+        (y1 - y2) * 1.5 + drop
+    })
+}
+
+/// Wind loop (4 s): low-passed noise swelling and easing in slow gusts (whole cycles per loop).
+fn wind_loop() -> Vec<f32> {
+    let mut rng = Rng(0x0001_D100);
+    let a = lp(400.0);
+    let mut y = 0.0;
+    seamless(4.0, |t| {
+        y += a * (noise(&mut rng) - y);
+        let gust = 0.55 + 0.45 * (std::f32::consts::TAU * 0.25 * t).sin();
+        y * 3.0 * gust
+    })
+}
+
 /// Engine loop (1 s, seamless): a 50 Hz hum with harmonics (whole cycles per loop) and a low rumble,
 /// cross-faded at the seam.
 fn engine() -> Vec<f32> {
@@ -615,6 +855,25 @@ fn engine() -> Vec<f32> {
 mod tests {
     use super::*;
 
+    /// The weather loops: silent in clear weather, the rain for rain and storm, the wind for snow and storm,
+    /// louder the stronger, a third under a roof; the volume setting halves as designed.
+    #[test]
+    fn weather_loops_follow_the_weather() {
+        use crate::weather::{Kind, Weather};
+        let w = |kind, strength| Weather { kind, strength };
+        assert_eq!(loop_volume(true, &Weather::default(), false), 0.0);
+        assert_eq!(loop_volume(false, &Weather::default(), false), 0.0);
+        assert!(loop_volume(true, &w(Kind::Rain, 1.0), false) > 0.0);
+        assert_eq!(loop_volume(false, &w(Kind::Rain, 1.0), false), 0.0);
+        assert_eq!(loop_volume(true, &w(Kind::Snow, 1.0), false), 0.0);
+        assert!(loop_volume(false, &w(Kind::Snow, 1.0), false) > 0.0);
+        let storm = w(Kind::Storm, 3.0);
+        assert!(loop_volume(true, &storm, false) > loop_volume(true, &w(Kind::Storm, 1.0), false));
+        let inside = loop_volume(true, &storm, true);
+        assert!((inside * 3.0 - loop_volume(true, &storm, false)).abs() < 1e-6);
+        assert_eq!(HALF_VOLUME * 2.0, 1.0);
+    }
+
     /// Every synthesized sound has samples, no NaN or infinity, and peaks at 0.9 after normalizing.
     #[test]
     fn synth_sounds_are_sane() {
@@ -633,6 +892,11 @@ mod tests {
             yelp(),
             hurt(),
             switch(),
+            boom(),
+            rumble(),
+            thunder(),
+            rain_loop(),
+            wind_loop(),
             engine(),
         ];
         for s in all {

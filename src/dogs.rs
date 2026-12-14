@@ -58,9 +58,22 @@
 //! builds each creature from its kind and reads what kind and size make of it (`Form`). Size scales the
 //! bite reach, how high a hanging player is bitten, the paw stride and volume and the pitch of the voice;
 //! movement and the path search stay those of a dog.
+//! Sides: every pack rolls a side of its kind's `Sides` (read live, so a changed kind turns its living
+//! creatures over: eyes and radar follow); the tame share makes that share of the would-be enemies neutral.
+//! Enemies are the dogs above. Neutral ones only wander and never see, chase or bite the player. Friends wander
+//! too but hunt the player's enemies they see (enemy creatures, enemy players, enemy strangers within
+//! `FOE_STRANGER` m), come when the player is hunted (every friend pack within `HELP_RANGE` of the player goes
+//! for the attackers within `TROUBLE` m), go for the enemy a friendly stranger calls them to, and never bite the
+//! player. Enemies take on the friends they meet when nearer than the player (pets, friend creatures,
+//! friendly players). Each creature chooses its foe every 0.3-0.5 s (`choose_foe`) and bites it with its kind's
+//! bite, reach and size (`Form::fight`); bites on other players and strangers go through `targets::Hits`. A
+//! neutral or friendly pack the player hits (a friend only with friendly fire) is provoked: enemies for good
+//! (with `provoke` off it runs away for `FLEE_TIME` s); a neutral pack bitten or shot by another fights that
+//! attacker for `GRUDGE` s. A friendly stranger's whistle draws the hunters within `WHISTLE_RANGE` to its spot.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 
@@ -69,12 +82,15 @@ use crate::creatures::{self, Body, BodyField, DOG_REACH, DOG_TALL, Leg, Paints, 
 use crate::daylight::{DayTime, smooth, sun_height};
 use crate::director::{Director, Style};
 use crate::flashlight::Exposure;
-use crate::level::{Aabb, Level, PITCH, Rng, ray_box, segment_blocked};
+use crate::level::{Aabb, Level, PITCH, Rng, segment_blocked};
 use crate::player::{HANG, Player, Ride};
 use crate::sound::{Noises, Sfx, SoundQueue};
-use crate::targets::{Blip, Killed, Kind, Shootable};
+use crate::targets::{
+    Attacker, Blip, Group, Hits, Killed, Kind, RALLY_NEAR, RALLY_RANGE, RALLY_TIME, Rally,
+    Reaction, Shootable, Side, Sided, Sides, foe, hit_by_player,
+};
 use crate::tuning::{Knob, Tuning};
-use crate::watchers::DogCall;
+use crate::watchers::{DogCall, StrangerHelp, WHISTLE_RANGE};
 
 pub struct DogsPlugin;
 
@@ -90,6 +106,7 @@ impl Plugin for DogsPlugin {
                 (
                     record_trail,
                     spawn_dogs,
+                    take_strikes,
                     dress_dogs,
                     run_dogs,
                     sway_dogs,
@@ -281,6 +298,10 @@ fn SEARCH_NODES() -> usize {
         .round()
         .max(0.0) as usize
 }
+/// The most time one search takes (with the random runs a dead end makes after it): it ends as one out of
+/// nodes. A search runs nearly every frame while many creatures hunt, and a full one over a chunk of
+/// towers took 20-100 ms (test `full_search_is_cheap`), which held a scripted run at 9 fps.
+pub(crate) const SEARCH_TIME: Duration = Duration::from_millis(8);
 /// Weight on the remaining-distance estimate (weighted A*: faster, paths a little longer).
 #[allow(non_snake_case)]
 #[inline]
@@ -856,6 +877,22 @@ struct PackText;
 
 /// How far from the player the watch counts the hostile creatures by kind.
 const INTEL_NEAR: f32 = 60.0;
+/// How far a creature sees a foe (times its sight), and an enemy stranger (a friend's foe) at most; how much
+/// higher or lower a foe may be.
+const FOE_SIGHT: f32 = 30.0;
+const FOE_STRANGER: f32 = 25.0;
+const FOE_LEVEL: f32 = 6.0;
+/// The player is in trouble when something hunts it within `TROUBLE` m: the friend packs within `HELP_RANGE`
+/// of the player come; a friendly stranger's call reaches the friends within `CALLED_FROM` of it.
+const TROUBLE: f32 = 80.0;
+const HELP_RANGE: f32 = 120.0;
+const CALLED_FROM: f32 = 150.0;
+/// A provoked pack with provoking off runs away this long; a neutral pack fights its attacker this long.
+const FLEE_TIME: f32 = 6.0;
+const GRUDGE: f32 = 20.0;
+/// How often a creature chooses its foe (s), and looks again for a foe next to it to bite.
+const FOE_EVERY: (f32, f32) = (0.3, 0.5);
+const BITE_LOOK: f32 = 0.25;
 
 /// What the dogs are up to, for the watch: per chasing pack its strategy, size and nearest dog's distance to
 /// the player; seconds since the player was last seen (shared sighting), if within `MEMORY`.
@@ -865,6 +902,14 @@ pub(crate) struct DogIntel {
     pub(crate) seen_ago: Option<f32>,
     /// The hostile creatures within `INTEL_NEAR` of the player, by the name of their kind.
     pub(crate) near: Vec<(String, u32)>,
+    /// The friendly creatures (not pets) and the neutral ones within `INTEL_NEAR`, by kind.
+    pub(crate) friends: Vec<(String, u32)>,
+    pub(crate) neutrals: Vec<(String, u32)>,
+    /// The kinds that have living creatures (not pets) on their kind's sides (not called with a side of
+    /// their own), anywhere.
+    pub(crate) living: Vec<String>,
+    /// The kinds of the packs the player provoked lately (the watch tells it once and takes them).
+    pub(crate) angry: Vec<String>,
     /// How far the pets' patrol ring has turned (radians).
     patrol: f32,
 }
@@ -878,6 +923,11 @@ pub(crate) struct Orders {
     /// How many more creatures may live (`MOST_LIVING` less the living ones, as `spawn_dogs` counted them
     /// last, less those ordered since).
     room: u32,
+    /// The kinds and sides of the living creatures that keep the side they were called as (`spawn_dogs`
+    /// notes them every frame).
+    called: Vec<(String, Side)>,
+    /// The kinds whose living creatures drop the side they were called as (`dress_dogs` takes them).
+    turned: Vec<String>,
 }
 
 impl Default for Orders {
@@ -885,33 +935,95 @@ impl Default for Orders {
         Orders {
             list: Vec::new(),
             room: MOST_LIVING as u32,
+            called: Vec::new(),
+            turned: Vec::new(),
         }
     }
 }
 
 /// One order for the creatures.
 enum Order {
-    /// This many creatures of the kind of this name appear in front of the player, as one pack.
-    Spawn(String, u32),
+    /// This many creatures of the kind of this name appear in front of the player, as one pack (of this side,
+    /// whatever their kind's sides; None: as the kind's sides roll); `true`: the player called the friends
+    /// after ordering them, so the friends among them come to the player at once.
+    Spawn(String, u32, Option<Side>, bool),
     /// The living creatures drop dead: all, or those of this kind (pets stay).
     Clear(Option<String>),
+    /// The living creatures of this side drop dead (pets stay).
+    ClearSide(Side),
 }
 
 impl Orders {
-    /// Orders creatures of a kind in front of the player; how many of them will come: fewer than asked, or
-    /// none, when `MOST_LIVING` creatures live.
-    pub(crate) fn spawn(&mut self, kind: &str, count: u32) -> u32 {
+    /// Orders creatures of a kind in front of the player as a pack of one side (None: as the kind's sides
+    /// roll); how many of them will come: fewer than asked, or none, when `MOST_LIVING` creatures live.
+    pub(crate) fn spawn_as(&mut self, kind: &str, count: u32, side: Option<Side>) -> u32 {
         let count = count.min(self.room);
         self.room -= count;
         if count > 0 {
-            self.list.push(Order::Spawn(kind.to_string(), count));
+            self.list
+                .push(Order::Spawn(kind.to_string(), count, side, false));
+            // Known at once, so a side wish right after the spawn turns this pack too (`called_sides`).
+            if let Some(side) = side
+                && !self.called.contains(&(kind.to_string(), side))
+            {
+                self.called.push((kind.to_string(), side));
+            }
         }
         count
+    }
+
+    /// The player calls the friends: the friends among the creatures ordered but not made yet answer the
+    /// call too; how many of them there will be (a kind of mixed sides by its share of friends).
+    pub(crate) fn rally_ordered(&mut self, kinds: &[creatures::Kind]) -> u32 {
+        let mut friends = 0.0;
+        for order in &mut self.list {
+            if let Order::Spawn(name, count, side, rallied) = order {
+                *rallied = true;
+                let share = match side {
+                    Some(side) => f32::from(u8::from(*side == Side::Friend)),
+                    None => kinds
+                        .iter()
+                        .find(|k| k.name == *name)
+                        .map_or(0.0, |k| k.sides.share(Side::Friend)),
+                };
+                friends += share * *count as f32;
+            }
+        }
+        friends.round() as u32
+    }
+
+    /// The sides the living creatures of a kind were called as and keep, other than the kind's own.
+    pub(crate) fn called_sides(&self, kind: &str) -> Vec<Side> {
+        self.called
+            .iter()
+            .filter(|c| c.0 == kind)
+            .map(|c| c.1)
+            .collect()
+    }
+
+    /// The living creatures of a kind drop the side they were called as: they are what their kind is
+    /// ("make the bears hostile" after "spawn three friendly bears").
+    /// Creatures of the kind ordered but not made yet come as their kind is.
+    pub(crate) fn turn(&mut self, kind: &str) {
+        self.turned.push(kind.to_string());
+        for order in &mut self.list {
+            if let Order::Spawn(name, _, side, _) = order
+                && name == kind
+            {
+                *side = None;
+            }
+        }
+        self.called.retain(|c| c.0 != kind);
     }
 
     /// Orders the living creatures dead: all, or those of a kind.
     pub(crate) fn clear(&mut self, kind: Option<&str>) {
         self.list.push(Order::Clear(kind.map(str::to_string)));
+    }
+
+    /// Orders the living creatures of a side dead (pets stay).
+    pub(crate) fn clear_side(&mut self, side: Side) {
+        self.list.push(Order::ClearSide(side));
     }
 }
 
@@ -1008,6 +1120,9 @@ struct Form {
     pitch: f32,
     paws: bool,
     hover: f32,
+    /// How hard its bites hit other creatures, players and strangers: its body's real size against a dog
+    /// (`Extent::bulk`: a bear of size 1 bites harder than a rat of size 1; big ones kill small ones fast).
+    fight: f32,
 }
 
 impl Default for Form {
@@ -1025,6 +1140,7 @@ impl Default for Form {
             pitch: 1.0,
             paws: true,
             hover: 0.0,
+            fight: 1.0,
         }
     }
 }
@@ -1096,27 +1212,140 @@ pub(crate) struct Dog {
     chew: f32,
     /// Health at the start (for the pack's health share).
     max_hp: f32,
-    /// A pet of the player (follows and defends it); the roll that makes it tame when below the tame share.
+    /// A pet of the player (follows and defends it); the roll that makes a would-be enemy neutral when below
+    /// the tame share; its pack's roll of its kind's sides, or the side it was called as.
     pet: bool,
     tame_roll: f32,
+    side_roll: f32,
+    called_as: Option<Side>,
+    /// What it is now (`dress_dogs`), and whether the player provoked it (an enemy for good).
+    role: Role,
+    provoked: bool,
+    /// The creature, stranger or player it fights, and the time until it chooses again; a neutral pack's
+    /// attacker and the seconds it still fights it; seconds left running away from the player.
+    foe: Option<Entity>,
+    foe_in: f32,
+    grudge: Option<(Entity, f32)>,
+    flee: f32,
     /// Its natural colour (an index into the species' palette, varied by a factor) and own size.
     fur: (u32, f32),
     size: f32,
     /// The health factor its hit points were scaled by, and the look it is built in (rebuilt on a change).
     health_factor: f32,
     dressed: Option<Look>,
+    /// Its kind's sides when it was dressed last: when they change, it is no longer provoked and no longer
+    /// of the side it was called as (what the player says now counts).
+    sides_seen: Option<Sides>,
+    /// Seconds it still answers the player's call for help (`targets::Rally`): it comes and stays near.
+    rally: f32,
 }
 
 /// Marks a pet: the player's bullets pass it.
 #[derive(Component)]
 pub(crate) struct Pet;
 
-/// What a creature is: hostile, tame (never hunts the player) or the player's pet.
+/// What a creature is: an enemy (hunts the player), neutral (minds its own business), a friend (fights the
+/// player's enemies) or the player's pet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Role {
-    Wild,
-    Tame,
+    Enemy,
+    Neutral,
+    Friend,
     Pet,
+}
+
+impl Role {
+    /// Its side (a pet is a friend).
+    fn side(self) -> Side {
+        match self {
+            Role::Enemy => Side::Enemy,
+            Role::Neutral => Side::Neutral,
+            Role::Friend | Role::Pet => Side::Friend,
+        }
+    }
+}
+
+/// A weapon's effects on the creatures (`targets::Struck`): befriended, a creature's whole pack is the
+/// player's friend (as if called so) and no longer provoked; enraged, its whole pack is provoked (an enemy for
+/// good); a resize changes its own size (its whole size kept in `SCALE`; `dress_dogs` rebuilds it); a heal
+/// gives health up to its full health. Pets are only healed.
+fn take_strikes(
+    mut struck: MessageReader<crate::targets::Struck>,
+    tuning: Res<Tuning>,
+    mut dogs: Query<(Entity, &mut Dog, &mut Shootable), Without<Killed>>,
+) {
+    use crate::targets::Strike;
+    let mut packs: Vec<(u32, Strike)> = Vec::new();
+    for s in struck.read() {
+        let Ok((_, mut dog, mut body)) = dogs.get_mut(s.target) else {
+            continue;
+        };
+        match s.what {
+            Strike::Heal(hp) => body.hp = (body.hp + hp).min(dog.max_hp.max(body.hp)),
+            _ if dog.pet => {}
+            Strike::Resize(f) => {
+                let kinds = tuning.kinds();
+                let kind = &kinds[creatures::kind_for(kinds, &dog.kind, dog.kind_roll)];
+                let whole = kind.size * tuning.get(Knob::Size);
+                dog.size = crate::arsenal::resized(dog.size, f, whole, SCALE.0, SCALE.1);
+            }
+            what => packs.push((dog.pack, what)),
+        }
+    }
+    if packs.is_empty() {
+        return;
+    }
+    for (_, mut dog, _) in &mut dogs {
+        let Some((_, what)) = packs.iter().find(|p| p.0 == dog.pack) else {
+            continue;
+        };
+        if dog.pet {
+            continue;
+        }
+        if *what == Strike::Befriend {
+            dog.called_as = Some(Side::Friend);
+            dog.provoked = false;
+            dog.grudge = None;
+            dog.flee = 0.0;
+        } else {
+            dog.provoked = true;
+        }
+    }
+}
+
+/// The side rolls of `n` creatures called at once: one in each `1/n` stretch of 0..1, shuffled, so a kind of
+/// mixed sides comes by its shares (ten spiders half friends: five friends, five enemies), never by luck all
+/// of one side, and the sides stand mixed in the rows.
+fn side_rolls(n: u32, rng: &mut Rng) -> Vec<f32> {
+    let mut rolls: Vec<f32> = (0..n)
+        .map(|i| ((i as f32 + rng.unit()) / n as f32).min(1.0 - f32::EPSILON))
+        .collect();
+    for i in (1..rolls.len()).rev() {
+        rolls.swap(i, rng.below(i as u32 + 1) as usize);
+    }
+    rolls
+}
+
+/// A creature's side: provoked, an enemy; else the side it was called as, or its pack's roll of its kind's
+/// sides, where the tame share makes that share of the enemies neutral (its own roll below the share).
+fn creature_side(
+    sides: Sides,
+    side_roll: f32,
+    called_as: Option<Side>,
+    tame_roll: f32,
+    tame: f32,
+    provoked: bool,
+) -> Side {
+    if provoked {
+        return Side::Enemy;
+    }
+    if let Some(side) = called_as {
+        return side;
+    }
+    match sides.pick(side_roll) {
+        Side::Enemy if tame_roll < tame => Side::Neutral,
+        side => side,
+    }
 }
 
 impl Dog {
@@ -1125,13 +1354,27 @@ impl Dog {
         &self.kind
     }
 
-    fn role(&self, tuning: &Tuning) -> Role {
+    /// Its own size (1 = its kind's, changed by a shrink or growth ray).
+    pub(crate) fn size(&self) -> f32 {
+        self.size
+    }
+
+    /// What it is with its kind's sides and the tame share.
+    fn role_with(&self, sides: Sides, tame: f32) -> Role {
         if self.pet {
-            Role::Pet
-        } else if self.tame_roll < tuning.get(Knob::Tame) {
-            Role::Tame
-        } else {
-            Role::Wild
+            return Role::Pet;
+        }
+        match creature_side(
+            sides,
+            self.side_roll,
+            self.called_as,
+            self.tame_roll,
+            tame,
+            self.provoked,
+        ) {
+            Side::Enemy => Role::Enemy,
+            Side::Neutral => Role::Neutral,
+            Side::Friend => Role::Friend,
         }
     }
 }
@@ -1221,6 +1464,17 @@ fn record_trail(time: Res<Time>, player: Single<&Player>, mut trail: ResMut<Trai
     }
 }
 
+/// Whether a creature (not a pet) goes for a quiet time: at the player's death the enemies, called or not
+/// (the player's friends and neutrals stay, so an army made by voice outlives a death); in the grace after a
+/// spawn every one neither called nor a friend; with packs off every one not called.
+fn quiet_gone(dead: bool, grace: bool, packs_off: bool, called: bool, side: Side) -> bool {
+    if dead {
+        side == Side::Enemy
+    } else {
+        !called && (packs_off || (grace && side != Side::Friend))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_dogs(
     mut commands: Commands,
@@ -1232,6 +1486,7 @@ fn spawn_dogs(
     keys: Res<ButtonInput<KeyCode>>,
     camera: Single<(&Transform, &Player)>,
     dogs: Query<(Entity, &Transform, &Dog, Has<Killed>)>,
+    sides: Query<&Sided>,
     mut rng: ResMut<DogRng>,
     mut orders: ResMut<Orders>,
     mut timer: Local<f32>,
@@ -1242,15 +1497,17 @@ fn spawn_dogs(
     let eye = camera.translation;
     let new_world = keys.just_pressed(KeyCode::KeyN);
     // Grace after a spawn, or dogs switched off by the player.
-    let grace = player.since_spawn < GRACE() || player.dead || tuning.get(Knob::Dogs) <= 0.0;
-    // Spawn grace, new world or far away: gone (pets only at death or in a new world; called ones stay
-    // through the grace).
+    let grace = player.since_spawn < GRACE();
+    let packs_off = tuning.get(Knob::Dogs) <= 0.0;
+    // Spawn grace, death, new world or far away: gone (pets only in a new world; the player's friends and
+    // neutrals stay through a death, called ones through the grace and with packs off; enemies go at a death).
     let mut left: Vec<Entity> = Vec::new();
     for (e, tf, dog, _) in &dogs {
+        let side = sides.get(e).map_or(Side::Enemy, |s| s.side);
         let gone = if dog.pet {
-            player.dead || new_world || !level.loaded(tf.translation)
+            new_world || !level.loaded(tf.translation)
         } else {
-            (grace && !(dog.called && !player.dead))
+            quiet_gone(player.dead, grace, packs_off, dog.called, side)
                 || new_world
                 || tf.translation.distance(eye) > DESPAWN_DIST()
                 || !level.loaded(tf.translation)
@@ -1264,6 +1521,8 @@ fn spawn_dogs(
     // The watch's orders: creatures called in front of the player, the living ones dead.
     let mut living = dogs.iter().filter(|d| !d.3 && !left.contains(&d.0)).count();
     let orders = orders.bypass_change_detection();
+    // The kinds and sides of the creatures made now with a side of their own.
+    let mut made: Vec<(String, Side)> = Vec::new();
     for order in orders.list.drain(..) {
         match order {
             Order::Clear(kind) => {
@@ -1276,14 +1535,31 @@ fn spawn_dogs(
                     }
                 }
             }
-            Order::Spawn(name, count) => {
+            Order::ClearSide(side) => {
+                for (e, _, dog, dead) in &dogs {
+                    if dog.role.side() == side && !dog.pet && !dead && !left.contains(&e) {
+                        commands.entity(e).insert(Killed::default());
+                        left.push(e);
+                        living -= 1;
+                    }
+                }
+            }
+            Order::Spawn(name, count, called_as, rallied) => {
                 let Some(kind) = tuning.kinds().iter().find(|k| k.name == name) else {
                     continue;
                 };
                 let n = count.min(MOST_LIVING.saturating_sub(living) as u32);
                 living += n as usize;
-                let pack = *next_pack;
-                *next_pack += 1;
+                if let Some(side) = called_as
+                    && n > 0
+                    && !made.contains(&(name.clone(), side))
+                {
+                    made.push((name.clone(), side));
+                }
+                // One pack per side: a kind of mixed sides comes as a pack of each side it rolls (each
+                // creature rolls its own), so pack mates never fight each other.
+                let first_pack = *next_pack;
+                *next_pack += Side::ALL.len() as u32;
                 let kind_roll = rng.unit();
                 let night = smooth(0.1, -0.15, sun_height(day.hour));
                 // In rows across the view, wide bodies farther away and farther apart.
@@ -1294,7 +1570,10 @@ fn spawn_dogs(
                 let ahead = flat_dir(Vec3::ZERO, camera.rotation * Vec3::NEG_Z);
                 let side = Vec3::new(-ahead.z, 0.0, ahead.x);
                 let feet = player.feet();
-                for i in 0..n {
+                let rolls = side_rolls(n, rng);
+                for (i, side_roll) in (0..n).zip(rolls) {
+                    let rolled = called_as.unwrap_or_else(|| kind.sides.pick(side_roll));
+                    let pack = first_pack + rolled as u32;
                     let (front, right) = call_place(i, n, span, scale);
                     let want = feet + ahead * front + side * right;
                     let at = called_spot(&level, feet, eye, want, room);
@@ -1313,7 +1592,10 @@ fn spawn_dogs(
                             pet: false,
                             kind: kind.name.clone(),
                             kind_roll,
+                            side_roll,
+                            called_as,
                             called: true,
+                            rally: if rallied { RALLY_TIME } else { 0.0 },
                         },
                     );
                 }
@@ -1321,6 +1603,18 @@ fn spawn_dogs(
         }
     }
     orders.room = MOST_LIVING.saturating_sub(living) as u32;
+    // Who keeps the side it was called as, for a side wish about its kind (`Orders::turn`): the living ones
+    // and those made this frame (not in the query yet).
+    orders.called = made;
+    for (e, _, dog, dead) in &dogs {
+        if let Some(side) = dog
+            .called_as
+            .filter(|_| !dead && !dog.provoked && !left.contains(&e))
+            && !orders.called.contains(&(dog.kind.clone(), side))
+        {
+            orders.called.push((dog.kind.clone(), side));
+        }
+    }
     // Pets: as many as the setting asks; a missing one joins next to the player (a killed one after a while).
     let want = tuning.get(Knob::Pets) as usize;
     let pets: Vec<Entity> = dogs
@@ -1353,12 +1647,15 @@ fn spawn_dogs(
                 pet: true,
                 kind: tuning.pet_kind().name.clone(),
                 kind_roll: 0.0,
+                side_roll: 0.0,
+                called_as: None,
                 called: false,
+                rally: 0.0,
             },
         );
     }
     *timer -= time.delta_secs();
-    if grace || *timer > 0.0 {
+    if grace || player.dead || packs_off || *timer > 0.0 {
         return;
     }
     *timer = if director.style == Style::Lull {
@@ -1397,6 +1694,7 @@ fn spawn_dogs(
     };
     let kind = &kinds[kind];
     let kind_roll = rng.unit();
+    let side_roll = rng.unit();
     if let Some((p, along_z)) = street_spot(&level, eye, rng, SPAWN_DIST()) {
         // The pack: dogs a meter or two apart along the street.
         let pack = *next_pack;
@@ -1440,7 +1738,10 @@ fn spawn_dogs(
                         pet: false,
                         kind: kind.name.clone(),
                         kind_roll,
+                        side_roll,
+                        called_as: None,
                         called: false,
+                        rally: 0.0,
                     },
                 );
             }
@@ -1451,7 +1752,7 @@ fn spawn_dogs(
 /// A place on the ground for a creature the player called: at `want` when the player sees it and it is
 /// about on the player's level, else nearer along the same line, else at the player's feet. Places with
 /// `room` for the body on every side first (not inside a wall next to it), then any.
-fn called_spot(level: &Level, feet: Vec3, eye: Vec3, want: Vec3, room: f32) -> Vec3 {
+pub(crate) fn called_spot(level: &Level, feet: Vec3, eye: Vec3, want: Vec3, room: f32) -> Vec3 {
     for room in [room, 0.0] {
         for share in [1.0, 0.75, 0.5, 0.3] {
             let p = feet + (want - feet) * share;
@@ -1504,7 +1805,8 @@ pub(crate) fn street_spot(
 }
 
 /// Where and how a new dog starts: place, heading, pack, place in the pack (index, size), night 0..1, a pet,
-/// its kind and the roll for another kind when that one is removed (one roll per pack).
+/// its kind and the roll for another kind when that one is removed, the roll of its kind's sides (one of each
+/// per pack) and the side it was called as.
 struct NewDog {
     at: Vec3,
     heading: f32,
@@ -1514,8 +1816,12 @@ struct NewDog {
     pet: bool,
     kind: String,
     kind_roll: f32,
+    side_roll: f32,
+    called_as: Option<Side>,
     /// Called by the player (`Orders::spawn`).
     called: bool,
+    /// Seconds it answers the player's call for the friends at once (made after the call).
+    rally: f32,
 }
 
 /// A spot on the ground 2-4 m from `feet` that a dog can reach in a straight line (else `feet`).
@@ -1543,7 +1849,10 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
         pet,
         kind,
         kind_roll,
+        side_roll,
+        called_as,
         called,
+        rally,
     } = new;
     let traits = Traits {
         strength: rng.range(STRENGTH().0, STRENGTH().1),
@@ -1608,19 +1917,27 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
             max_hp: hp,
             pet,
             tame_roll: rng.unit(),
+            side_roll,
+            called_as,
+            role: if pet { Role::Pet } else { Role::Enemy },
+            provoked: false,
+            foe: None,
+            foe_in: 0.0,
+            grudge: None,
+            flee: 0.0,
             fur: (rng.below(64), rng.range(0.8, 1.2)),
             size,
             health_factor: 1.0,
             dressed: None,
+            sides_seen: None,
+            rally,
         },
-        Shootable {
-            kind: Kind::Dog,
-            half: 0.4 * size,
-            base: 0.0,
-            height: 0.9 * size,
-            hp,
-        },
+        Shootable::new(Kind::Dog, 0.4 * size, 0.9 * size, hp),
         Blip(Kind::Dog, false),
+        Sided::new(
+            Group::Creature,
+            if pet { Side::Friend } else { Side::Enemy },
+        ),
     ));
     if pet {
         e.insert(Pet);
@@ -1630,16 +1947,32 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
 /// Gives every creature its kind (a pet the pet kind; one whose kind was removed another, by its pack's
 /// roll), reads what the kind and its size make of it, and builds its body in its current look (the kind's
 /// body and colours, role, size): rebuilt only when that look changed, so a change of one kind rebuilds
-/// only the creatures of that kind. Its hit points follow the health factors, the radar shows its role.
+/// only the creatures of that kind. Its hit points follow the health factors; its side (its kind's sides,
+/// read live) shows in its eyes, on the radar and in `Sided`.
+#[allow(clippy::type_complexity)]
 fn dress_dogs(
     mut commands: Commands,
     tuning: Res<Tuning>,
     assets: Res<DogAssets>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut dogs: Query<(Entity, &mut Dog, &mut Transform, &mut Shootable, &mut Blip), Without<Killed>>,
+    mut dogs: Query<
+        (
+            Entity,
+            &mut Dog,
+            &mut Transform,
+            &mut Shootable,
+            &mut Blip,
+            &mut Sided,
+        ),
+        Without<Killed>,
+    >,
+    mut orders: ResMut<Orders>,
 ) {
     let kinds = tuning.kinds();
-    for (e, mut dog, mut tf, mut body, mut blip) in &mut dogs {
+    let tame = tuning.get(Knob::Tame);
+    // The kinds a side wish was about: their creatures drop the side they were called as.
+    let turned = std::mem::take(&mut orders.bypass_change_detection().turned);
+    for (e, mut dog, mut tf, mut body, mut blip, mut sided) in &mut dogs {
         let dog = &mut *dog;
         let kind = if dog.pet {
             tuning.pet_kind()
@@ -1649,7 +1982,22 @@ fn dress_dogs(
         if dog.kind != kind.name {
             dog.kind.clone_from(&kind.name);
         }
-        let role = dog.role(&tuning);
+        // The player put the kind on other sides, or said its side again: whatever it was, it is what the
+        // kind is now.
+        if turned.contains(&dog.kind) {
+            dog.called_as = None;
+        }
+        if dog.sides_seen.is_some_and(|s| s != kind.sides) {
+            dog.provoked = false;
+            dog.called_as = None;
+        }
+        dog.sides_seen = Some(kind.sides);
+        let role = dog.role_with(kind.sides, tame);
+        dog.role = role;
+        sided.side = role.side();
+        // Hunting the player: an enemy on the chase without a foe of its own.
+        sided.hunts =
+            role == Role::Enemy && matches!(dog.mode, Mode::Chase { .. }) && dog.foe.is_none();
         let scale = (dog.size * kind.size * tuning.get(Knob::Size)).clamp(SCALE.0, SCALE.1);
         let look = Look {
             body: kind.body,
@@ -1694,11 +2042,11 @@ fn dress_dogs(
                 Some(c) => materials.add(coat(c)),
                 None => assets.dark.clone(),
             };
-            // Eyes: green for a pet, amber for a tame one, else the kind's colour (red as designed).
+            // Eyes: green for a pet or a friend, amber for a neutral one, else the kind's colour (red as designed).
             let eye = match role {
-                Role::Pet => Color::srgb(0.2, 1.0, 0.3),
-                Role::Tame => Color::srgb(1.0, 0.75, 0.2),
-                Role::Wild => look.body.eyes.unwrap_or(Color::srgb(1.0, 0.1, 0.05)),
+                Role::Pet | Role::Friend => Color::srgb(0.2, 1.0, 0.3),
+                Role::Neutral => Color::srgb(1.0, 0.75, 0.2),
+                Role::Enemy => look.body.eyes.unwrap_or(Color::srgb(1.0, 0.1, 0.05)),
             };
             let l = eye.to_linear();
             let eyes = materials.add(StandardMaterial {
@@ -1714,8 +2062,8 @@ fn dress_dogs(
             (body.half, body.base, body.height) = look.body.hitbox(scale);
             *blip = match role {
                 Role::Pet => Blip(Kind::Pet, false),
-                Role::Tame => Blip(Kind::Dog, true),
-                Role::Wild => Blip(Kind::Dog, false),
+                Role::Neutral | Role::Friend => Blip(Kind::Dog, true),
+                Role::Enemy => Blip(Kind::Dog, false),
             };
             let paints = Paints {
                 body: &fur,
@@ -1741,6 +2089,7 @@ fn dress_dogs(
             pitch: kind.pitch(tall),
             paws: look.body.get(BodyField::Legs) > 0.0 && look.body.get(BodyField::Hover) == 0.0,
             hover: look.body.get(BodyField::Hover),
+            fight: dog.extent.bulk(scale).clamp(0.2, 8.0),
         };
     }
 }
@@ -1846,6 +2195,20 @@ fn rope_ends(level: &Level, r: &Ride) -> [Vec3; 2] {
     [under(r.a - Vec3::Y * (HANG() - 0.2)), b]
 }
 
+/// Where dogs wait for a flying player more than `JUMP_BITE` above the ground under it: that ground, as both
+/// "rope ends" (no path leads into the air).
+fn below_flyer(level: &Level, player: &Player) -> Option<[Vec3; 2]> {
+    if !player.flying() {
+        return None;
+    }
+    let feet = player.feet();
+    let (t, _) = level.raycast(feet + Vec3::Y * 0.05, Vec3::NEG_Y, 200.0)?;
+    (t > JUMP_BITE()).then(|| {
+        let g = feet + Vec3::Y * 0.05 - Vec3::Y * t;
+        [g, g]
+    })
+}
+
 /// Flat unit direction from `from` to `to` (or +z when they share x and z).
 fn flat_dir(from: Vec3, to: Vec3) -> Vec3 {
     Vec3::new(to.x - from.x, 0.0, to.z - from.z).normalize_or(Vec3::Z)
@@ -1858,12 +2221,16 @@ fn explore(
     from: Vec3,
     rng: &mut Rng,
     (radius, nodes): (f32, usize),
+    until: Instant,
 ) -> Option<Vec<Waypoint>> {
     for _ in 0..4 {
+        if Instant::now() >= until {
+            break;
+        }
         let a = rng.range(0.0, std::f32::consts::TAU);
         let to = from
             + Vec3::new(a.cos(), 0.0, a.sin()) * rng.range(EXPLORE().0, EXPLORE().1).min(radius);
-        if let Some(path) = find_path(level, from, to, (radius, nodes / 2))
+        if let Some(path) = find_path(level, from, to, (radius, nodes / 2), until)
             && path.last().is_some_and(|(e, _)| {
                 Vec2::new(e.x - from.x, e.z - from.z).length() >= EXPLORE_MIN()
             })
@@ -1887,14 +2254,7 @@ fn step_in(boxes: &[Aabb], pos: Vec3, d: Vec3, step: f32) -> Option<Vec3> {
         // The highest ground under the paws (three rays along the body, so a step edge is never missed).
         let g = [-0.15, 0.0, 0.15]
             .iter()
-            .filter_map(|&o| {
-                let top = next + d * o + Vec3::Y * up;
-                boxes
-                    .iter()
-                    .filter_map(|b| ray_box(top, Vec3::NEG_Y, up + DROP(), b))
-                    .map(|h| top.y - h.0)
-                    .max_by(f32::total_cmp)
-            })
+            .filter_map(|&o| ground_under(boxes, next + d * o + Vec3::Y * up, up + DROP()))
             .max_by(f32::total_cmp)?;
         if g - p.y > STEP() || p.y - g > DROP() {
             return None;
@@ -1908,6 +2268,23 @@ fn step_in(boxes: &[Aabb], pos: Vec3, d: Vec3, step: f32) -> Option<Vec3> {
     Some(p)
 }
 
+/// The highest top of `boxes` straight under `top` within `range` m: what a ray down (`ray_box`) hits first,
+/// without its divisions (a path search casts millions of them).
+fn ground_under(boxes: &[Aabb], top: Vec3, range: f32) -> Option<f32> {
+    boxes
+        .iter()
+        .filter(|b| {
+            top.x > b.min.x
+                && top.x < b.max.x
+                && top.z > b.min.z
+                && top.z < b.max.z
+                && b.max.y < top.y
+                && top.y - b.max.y <= range
+        })
+        .map(|b| b.max.y)
+        .max_by(f32::total_cmp)
+}
+
 /// A jump along `d` where walking fails: the line `JUMP_CLEAR` m above the dog is free (over a sill, through a
 /// window, over a parapet), and there is ground `JUMP_DIST` m away no more than `JUMP_UP` higher or `JUMP_DROP`
 /// lower with room for the dog; the nearest such landing and its distance.
@@ -1918,12 +2295,7 @@ fn jump_in(boxes: &[Aabb], pos: Vec3, d: Vec3) -> Option<(Vec3, f32)> {
         if segment_blocked(boxes, pos + h, over + h) {
             return None;
         }
-        let top = over + h;
-        let g = boxes
-            .iter()
-            .filter_map(|b| ray_box(top, Vec3::NEG_Y, JUMP_CLEAR() + JUMP_DROP(), b))
-            .map(|r| top.y - r.0)
-            .max_by(f32::total_cmp)?;
+        let g = ground_under(boxes, over + h, JUMP_CLEAR() + JUMP_DROP())?;
         let land = Vec3::new(over.x, g, over.z);
         let room = !segment_blocked(boxes, land + Vec3::Y * 0.1, land + Vec3::Y * (STEP() + 0.3));
         (g - pos.y <= JUMP_UP() && pos.y - g <= JUMP_DROP() && room).then_some((land, dist))
@@ -1947,6 +2319,7 @@ pub(crate) fn find_path(
     from: Vec3,
     to: Vec3,
     (radius, nodes): (f32, usize),
+    until: Instant,
 ) -> Option<Vec<Waypoint>> {
     let reach = Vec3::new(radius, SEARCH_HEIGHT(), radius);
     path_over(
@@ -1954,17 +2327,18 @@ pub(crate) fn find_path(
         from,
         to,
         reach,
-        nodes,
+        (nodes, Some(until)),
     )
 }
 
-/// `find_path` over the given boxes.
+/// `find_path` over the given boxes: at most `max_nodes` nodes, and none after `until` when given (a search
+/// cut short ends as one out of nodes: at the reachable place nearest the target).
 fn path_over(
     boxes: &[Aabb],
     from: Vec3,
     to: Vec3,
     reach: Vec3,
-    max_nodes: usize,
+    (max_nodes, until): (usize, Option<Instant>),
 ) -> Option<Vec<Waypoint>> {
     let h = |p: Vec3| Vec2::new(to.x - p.x, to.z - p.z).length() + 1.5 * (to.y - p.y).abs();
     let goal =
@@ -1975,6 +2349,17 @@ fn path_over(
     let mut closed: HashSet<(i32, i32, i32)> = HashSet::new();
     let mut open = BinaryHeap::from([Reverse(((h(from) * 100.0) as u32, 0usize))]);
     let (mut best, mut best_h) = (0, h(from));
+    // The boxes by place, so a node takes those around it without testing all of them (a carved chunk
+    // has thousands of parts, a search thousands of nodes).
+    let mut grid = crate::carve::Grid::new(boxes);
+    let mut near = Vec::new();
+    let mut local: Vec<Aabb> = Vec::new();
+    // Of those, what a step may meet (a diagonal step, the look ahead and the paws' rays on the ground plan)
+    // and what a jump along one direction may meet (a band along it): a node in a tower has hundreds of
+    // boxes around it, a step or a jump a few of them.
+    let side = GRID() * std::f32::consts::SQRT_2 + 0.5;
+    let mut close: Vec<Aabb> = Vec::new();
+    let mut band: Vec<Aabb> = Vec::new();
     let dirs: Vec<(Vec3, f32)> = (0..8)
         .map(|i| {
             let a = i as f32 * std::f32::consts::FRAC_PI_4;
@@ -2000,27 +2385,54 @@ fn path_over(
             best = i;
             break;
         }
-        if closed.len() > max_nodes {
+        if closed.len() > max_nodes
+            || (closed.len().is_multiple_of(32) && until.is_some_and(|t| Instant::now() >= t))
+        {
             break;
         }
-        // Only the boxes around this node for its steps.
+        // Only the boxes around this node: those of its steps, and those of its jumps once one is needed.
         let (lo, hi) = (
             p - Vec3::new(4.0, JUMP_DROP() + 0.5, 4.0),
             p + Vec3::new(4.0, JUMP_CLEAR() + 0.5, 4.0),
         );
-        let local: Vec<Aabb> = boxes
-            .iter()
-            .filter(|b| b.max.cmpgt(lo).all() && b.min.cmplt(hi).all())
-            .copied()
-            .collect();
+        let (clo, chi) = (
+            Vec3::new(p.x - side, lo.y, p.z - side),
+            Vec3::new(p.x + side, hi.y, p.z + side),
+        );
+        grid.near(&Aabb { min: clo, max: chi }, &mut near);
+        close.clear();
+        close.extend(
+            near.iter()
+                .map(|&j| boxes[j as usize])
+                .filter(|b| b.max.cmpgt(clo).all() && b.min.cmplt(chi).all()),
+        );
+        let mut gathered = false;
         for &(d, len) in &dirs {
             // A walk, else a jump (through a window, over a ledge, down onto a lower roof).
-            let (n, len, jump) = match step_in(&local, p, d, len) {
+            let (n, len, jump) = match step_in(&close, p, d, len) {
                 Some(n) => (n, len, false),
-                None => match jump_in(&local, p, d) {
-                    Some((n, dist)) => (n, dist + JUMP_COST(), true),
-                    None => continue,
-                },
+                None => {
+                    if !gathered {
+                        gathered = true;
+                        grid.near(&Aabb { min: lo, max: hi }, &mut near);
+                        local.clear();
+                        local.extend(
+                            near.iter()
+                                .map(|&j| boxes[j as usize])
+                                .filter(|b| b.max.cmpgt(lo).all() && b.min.cmplt(hi).all()),
+                        );
+                    }
+                    let far = p + d * (JUMP_DIST[JUMP_DIST.len() - 1] + 0.3);
+                    let (blo, bhi) = (p.min(far) - 0.3, p.max(far) + 0.3);
+                    band.clear();
+                    band.extend(local.iter().filter(|b| {
+                        b.max.x > blo.x && b.min.x < bhi.x && b.max.z > blo.z && b.min.z < bhi.z
+                    }));
+                    match jump_in(&band, p, d) {
+                        Some((n, dist)) => (n, dist + JUMP_COST(), true),
+                        None => continue,
+                    }
+                }
             };
             if (n - from).abs().cmpgt(reach).any() {
                 continue;
@@ -2057,15 +2469,14 @@ fn run_dogs(
     time: Res<Time>,
     level: Res<Level>,
     exposure: Res<Exposure>,
-    trail: Res<Trail>,
-    noises: Res<Noises>,
+    (trail, noises): (Res<Trail>, Res<Noises>),
     mut call: ResMut<DogCall>,
     mut player: Single<(&mut Player, &Transform)>,
     mut dogs: Query<
         (Entity, &mut Dog, &mut Transform, &Children, &mut Shootable),
         (Without<Killed>, Without<Player>),
     >,
-    mut legs: Query<(&Leg, &mut Transform), (Without<Dog>, Without<Player>)>,
+    mut legs: Query<(&Leg, &mut Transform), (Without<Dog>, Without<Player>, Without<Sided>)>,
     mut rng: ResMut<DogRng>,
     mut sound: ResMut<SoundQueue>,
     (mut gather_t, mut sighting): (Local<HashMap<u32, f32>>, Local<Option<(Vec3, f32)>>),
@@ -2078,14 +2489,29 @@ fn run_dogs(
     ),
     mut pack_text: Single<&mut Text, With<PackText>>,
     mut commands: Commands,
+    (others, mut hits, help, mut rally, mut answered): (
+        Query<(Entity, &Transform, &Sided), (Without<Dog>, Without<Killed>, Without<Player>)>,
+        ResMut<Hits>,
+        Res<StrangerHelp>,
+        ResMut<Rally>,
+        Local<u32>,
+    ),
 ) {
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
+    // The player called the friends (once per call); how many friends are within reach.
+    let rally_now = rally.call != *answered;
+    *answered = rally.call;
+    let mut in_reach = 0;
     let (player, camera) = &mut *player;
     let eye = camera.translation;
     let feet = player.feet();
     let called = call.0.take();
-    let ends = player.rope.map(|r| rope_ends(&level, &r));
+    // A player flying out of reach is waited for below, as one on a rope.
+    let ends = player
+        .rope
+        .map(|r| rope_ends(&level, &r))
+        .or_else(|| below_flyer(&level, player));
     // The end the player is nearer to.
     let near_end = player
         .rope
@@ -2094,12 +2520,26 @@ fn run_dogs(
     let indoor = level.raycast(eye, Vec3::Y, 8.0).is_some();
     let silent = director.style == Style::Stalkers;
     let barking = tuning.get(Knob::Barking);
-    // Pets and hostile creatures (tame ones are neither), and bites between them this frame.
-    let mut pets: Vec<(Entity, Vec3)> = Vec::new();
-    // Hostile creatures: place and whether they are hunting; those near the player by kind.
+    let (provoke, friendly_fire) = (tuning.on(Knob::Provoke), tuning.on(Knob::FriendlyFire));
+    // Everything alive that takes sides (creatures, strangers, other players): who, where, its group and side,
+    // whether it hunts the player. Foes are chosen from these.
+    let mut beings: Vec<(Entity, Vec3, Group, Side, bool)> = others
+        .iter()
+        .map(|(e, tf, s)| (e, tf.translation, s.group, s.side, s.hunts))
+        .collect();
+    // Hostile creatures: place and whether they are hunting; those near the player by kind, and the friendly
+    // and neutral ones near; bites between creatures this frame (whom, damage, by whom).
     let mut hostiles: Vec<(Entity, Vec3, bool)> = Vec::new();
     let mut close: Vec<(String, u32)> = Vec::new();
-    let mut bites: Vec<(Entity, f32)> = Vec::new();
+    let mut friends_near: Vec<(String, u32)> = Vec::new();
+    let mut neutrals_near: Vec<(String, u32)> = Vec::new();
+    let mut living: Vec<String> = Vec::new();
+    let mut bites: Vec<(Entity, f32, Entity)> = Vec::new();
+    // Packs the player provoked (or scared off), and the attacker of a neutral pack.
+    let mut provoked_packs: HashSet<u32> = HashSet::new();
+    let mut scared_packs: HashSet<u32> = HashSet::new();
+    let mut grudges: HashMap<u32, Entity> = HashMap::new();
+    let mut enemy_packs: HashSet<u32> = HashSet::new();
 
     // Pass 1: who sees, hears or is called; the pack follows its first alerted dog.
     let mut pack_alert: HashMap<u32, (Vec3, bool)> = HashMap::new();
@@ -2111,24 +2551,59 @@ fn run_dogs(
     // Per pack: (health share sum, smartness sum, night sum, start size, knows), tracker (lowest slot, place).
     let mut stats: HashMap<u32, (f32, f32, f32, u32, bool)> = HashMap::new();
     let mut trackers: HashMap<u32, (u32, Vec3)> = HashMap::new();
-    for (e, mut dog, tf, _, body) in &mut dogs {
+    for (e, mut dog, tf, _, mut body) in &mut dogs {
         let pos = tf.translation;
         positions.push(pos);
-        let role = dog.role(&tuning);
-        if role == Role::Pet {
-            pets.push((e, pos));
-            continue;
-        }
-        if role == Role::Wild {
-            hostiles.push((e, pos, matches!(dog.mode, Mode::Chase { .. })));
-            if pos.distance(feet) < INTEL_NEAR {
-                match close.iter_mut().find(|n| n.0 == dog.kind) {
-                    Some(n) => n.1 += 1,
-                    None => close.push((dog.kind.clone(), 1)),
+        let role = dog.role;
+        let hunting = matches!(dog.mode, Mode::Chase { .. }) && dog.foe.is_none();
+        beings.push((
+            e,
+            pos,
+            Group::Creature,
+            role.side(),
+            role == Role::Enemy && hunting,
+        ));
+        // Who hit it: the player provokes a neutral pack (a friend with friendly fire) or scares it off;
+        // another's bite or shot makes a neutral pack fight that attacker.
+        match body.hurt_by.take() {
+            Some(Attacker::Player) if role != Role::Pet => {
+                match hit_by_player(role.side(), provoke, friendly_fire) {
+                    Reaction::Provoked => {
+                        provoked_packs.insert(dog.pack);
+                    }
+                    Reaction::Flee => {
+                        scared_packs.insert(dog.pack);
+                    }
+                    Reaction::None => {}
                 }
             }
+            Some(Attacker::Ent(by)) if role == Role::Neutral => {
+                grudges.insert(dog.pack, by);
+            }
+            _ => {}
         }
-        members.push((dog.pack, pos, matches!(dog.mode, Mode::Chase { .. })));
+        if role == Role::Pet {
+            continue;
+        }
+        if dog.called_as.is_none() && !living.contains(&dog.kind) {
+            living.push(dog.kind.clone());
+        }
+        let near_list = match role {
+            Role::Enemy => {
+                hostiles.push((e, pos, matches!(dog.mode, Mode::Chase { .. })));
+                enemy_packs.insert(dog.pack);
+                &mut close
+            }
+            Role::Friend => &mut friends_near,
+            _ => &mut neutrals_near,
+        };
+        if pos.distance(feet) < INTEL_NEAR {
+            match near_list.iter_mut().find(|n| n.0 == dog.kind) {
+                Some(n) => n.1 += 1,
+                None => near_list.push((dog.kind.clone(), 1)),
+            }
+        }
+        members.push((dog.pack, pos, role == Role::Enemy && hunting));
         let st = stats.entry(dog.pack).or_insert((0.0, 0.0, 0.0, 0, false));
         st.0 += (body.hp / dog.max_hp).clamp(0.0, 1.0);
         st.1 += dog.traits.smart;
@@ -2142,8 +2617,8 @@ fn run_dogs(
         let c = pack_pos.entry(dog.pack).or_insert((Vec3::ZERO, 0.0));
         c.0 += pos;
         c.1 += 1.0;
-        // A tame creature does not look for the player.
-        if role == Role::Tame {
+        // Only an enemy looks for the player.
+        if role != Role::Enemy {
             dog.sees = false;
             continue;
         }
@@ -2190,10 +2665,23 @@ fn run_dogs(
     let sight = sighting.filter(|s| now - s.1 < MEMORY());
     if let Some((place, at)) = sight {
         let target = if now - at < LIVE() { feet } else { place };
-        for &pack in pack_pos.keys() {
+        for &pack in &enemy_packs {
             pack_alert.entry(pack).or_insert((target, false));
         }
     }
+    // A provoked pack knows where the player is at once.
+    for &pack in &provoked_packs {
+        pack_alert.insert(pack, (feet, true));
+    }
+    // Where each living thing is, by entity; what hunts the player near it (friends come for those).
+    let where_is: HashMap<Entity, (Vec3, Group, Side)> =
+        beings.iter().map(|b| (b.0, (b.1, b.2, b.3))).collect();
+    let attackers: Vec<(Entity, Vec3)> = beings
+        .iter()
+        .filter(|b| b.3 == Side::Enemy && b.4 && b.1.distance(feet) < TROUBLE)
+        .map(|b| (b.0, b.1))
+        .collect();
+    let whistle = help.whistle.map(|w| w.0);
 
     // Packs: center, size, spread, nearest dog to the player; a spread-out chasing pack gathers first.
     let mut packs: HashMap<u32, (Vec3, u32, f32, f32, bool)> = HashMap::new();
@@ -2234,7 +2722,7 @@ fn run_dogs(
             knows: knows || sight.is_some() || ends.is_some(),
             indoor: indoor && ends.is_none(),
             rope: ends.is_some(),
-            player_health: player.health / crate::player::MAX_HEALTH,
+            player_health: player.health / player.max_health(),
             artifacts: found.0,
             style: director.style,
         };
@@ -2254,6 +2742,9 @@ fn run_dogs(
     intel.packs = intel_packs;
     intel.seen_ago = sight.map(|s| now - s.1);
     intel.near = close;
+    intel.friends = friends_near;
+    intel.neutrals = neutrals_near;
+    intel.living = living;
     pack_text.0 = shown
         .iter()
         .map(|(_, s)| format!("pack: {}", s.name()))
@@ -2268,14 +2759,84 @@ fn run_dogs(
     let patrol = intel.patrol;
     let player_runs = player.motion() == crate::player::Motion::Run;
     let mut searches = 0;
-    for (_, mut dog, mut tf, children, _) in &mut dogs {
+    for (me, mut dog, mut tf, children, _) in &mut dogs {
         let dog = &mut *dog;
         let pos = tf.translation;
         let mut traits = dog.traits;
         let form = dog.form;
         traits.smart = (traits.smart * tuning.get(Knob::DogSmart) * form.smart).clamp(0.0, 1.0);
-        let role = dog.role(&tuning);
+        // What the pack's hits made of it: provoked (an enemy for good), scared off, or angry at an attacker.
+        if provoked_packs.contains(&dog.pack) {
+            if !dog.provoked && !intel.angry.contains(&dog.kind) {
+                intel.angry.push(dog.kind.clone());
+            }
+            dog.provoked = true;
+            dog.role = Role::Enemy;
+            dog.grudge = None;
+            dog.foe = None;
+        }
+        if scared_packs.contains(&dog.pack) {
+            dog.flee = FLEE_TIME;
+            dog.foe = None;
+        }
+        if let Some(&by) = grudges.get(&dog.pack) {
+            dog.grudge = Some((by, GRUDGE));
+            dog.foe = Some(by);
+            dog.foe_in = FOE_EVERY.1;
+        }
+        let role = dog.role;
         let pet = role == Role::Pet;
+        // The player's call: a friend within reach comes and stays near for a while.
+        if role == Role::Friend && pos.distance(feet) < RALLY_RANGE {
+            in_reach += 1;
+            if rally_now {
+                dog.rally = RALLY_TIME;
+            }
+        }
+        dog.rally = (dog.rally - dt).max(0.0);
+        let rallied = dog.rally > 0.0 && role == Role::Friend && !player.dead;
+        dog.flee = (dog.flee - dt).max(0.0);
+        if let Some((by, left)) = &mut dog.grudge {
+            *left -= dt;
+            if *left <= 0.0 || role != Role::Neutral || !where_is.contains_key(by) {
+                dog.grudge = None;
+            }
+        }
+        // Its foe: kept while it lives, chosen again every few tenths of a second; a friendly stranger's
+        // call sends the friends near it to the enemy it saw.
+        if dog.foe.is_some_and(|f| !where_is.contains_key(&f)) {
+            dog.foe = None;
+            dog.foe_in = 0.0;
+        }
+        if let Some((enemy, _, from)) = help.call
+            && role == Role::Friend
+            && from.distance(pos) < CALLED_FROM
+            && where_is.contains_key(&enemy)
+        {
+            dog.foe = Some(enemy);
+            dog.foe_in = 3.0;
+        }
+        dog.foe_in -= dt;
+        if !pet && dog.foe_in <= 0.0 {
+            dog.foe_in = rng.0.range(FOE_EVERY.0, FOE_EVERY.1);
+            let sight = FOE_SIGHT * tuning.get(Knob::DogSight) * form.sight * traits.sight();
+            let eyes = pos + Vec3::Y * (EYE() * form.tall + form.hover);
+            dog.foe = choose_foe(&Chooser {
+                role,
+                me,
+                pos,
+                feet,
+                player_alive: !player.dead,
+                sight,
+                grudge: dog.grudge.map(|g| g.0),
+                beings: &beings,
+                attackers: &attackers,
+                sees: &|p: Vec3| !level.blocked(eyes, p + Vec3::Y * 0.5),
+            });
+        }
+        if dog.flee > 0.0 {
+            dog.foe = None;
+        }
         // How close it must be to bite: a designed dog's range and what its body reaches farther (or less).
         let bite_range = (BITE_RANGE() + form.reach).max(0.3);
 
@@ -2288,6 +2849,7 @@ fn run_dogs(
             let face = next + Vec3::Y * 0.8;
             let hit = leap.attack
                 && !player.dead
+                && role == Role::Enemy
                 && (face.distance(eye) < 1.0 || face.distance(feet + Vec3::Y * 1.0) < 0.9);
             if !wall {
                 tf.translation = next;
@@ -2330,20 +2892,6 @@ fn run_dogs(
             dog.idle_from = tf.translation;
             continue;
         }
-        if pet && matches!(dog.mode, Mode::Wander { .. }) {
-            dog.mode = Mode::Chase {
-                last_seen: feet,
-                lost: 0.0,
-                bark_in: rng.0.range(BARK_EVERY().0, BARK_EVERY().1),
-            };
-        }
-        if role == Role::Tame && matches!(dog.mode, Mode::Chase { .. }) {
-            dog.mode = Mode::Wander {
-                heading: rng.0.range(0.0, std::f32::consts::TAU),
-                turn_in: 3.0,
-            };
-            dog.path.clear();
-        }
         // A pet's post on the patrol ring, spread round the player by its place among the pets, on the ground.
         let pet_post = pet
             .then(|| {
@@ -2355,7 +2903,8 @@ fn run_dogs(
                 ground(&level, Vec3::new(p.x, feet.y, p.z), 1.5).map(|g| Vec3::new(p.x, g, p.z))
             })
             .flatten();
-        // The threat a pet takes on: hunting the player within reach, or anything very close.
+        // The threat a pet takes on: hunting the player within reach, or anything very close; any other
+        // creature's foe.
         let enemy = if pet {
             hostiles
                 .iter()
@@ -2366,11 +2915,37 @@ fn run_dogs(
                 .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
                 .map(|(e, p, hunting)| (*e, *p, *hunting))
         } else {
-            None
+            dog.foe
+                .and_then(|f| where_is.get(&f).map(|w| (f, w.0, true)))
         };
+        // Drawn off by a friendly stranger's whistle: an enemy hunting the player runs to its spot.
+        let whistled = whistle
+            .filter(|w| role == Role::Enemy && enemy.is_none() && w.distance(pos) < WHISTLE_RANGE);
+        // A pet is always on the go, and so is a friend the player called; any creature with a foe goes for
+        // it (barking when it starts).
+        if (pet || rallied || enemy.is_some()) && matches!(dog.mode, Mode::Wander { .. }) {
+            if !pet && !rallied && barking > 0.0 && !silent {
+                sound.play_pitched(Sfx::Bark, Some(pos), 1.0, form.pitch);
+            }
+            dog.mode = Mode::Chase {
+                last_seen: enemy.map_or(feet, |f| f.1),
+                lost: 0.0,
+                bark_in: rng.0.range(BARK_EVERY().0, BARK_EVERY().1),
+            };
+            dog.path.clear();
+        }
+        // A neutral or friendly one without a foe, or one running away, goes back to its own life.
+        let calm = matches!(role, Role::Neutral | Role::Friend) && enemy.is_none() && !rallied;
+        if (calm || dog.flee > 0.0) && matches!(dog.mode, Mode::Chase { .. }) {
+            dog.mode = Mode::Wander {
+                heading: rng.0.range(0.0, std::f32::consts::TAU),
+                turn_in: 3.0,
+            };
+            dog.path.clear();
+        }
 
         // A lone dog joins the nearest other pack, else it stays alone (and does not attack).
-        let mut alone = role == Role::Wild && packs.get(&dog.pack).is_some_and(|p| p.1 == 1);
+        let mut alone = role == Role::Enemy && packs.get(&dog.pack).is_some_and(|p| p.1 == 1);
         if alone
             && let Some((&other, o)) = packs
                 .iter()
@@ -2387,7 +2962,7 @@ fn run_dogs(
         let tracker = trackers.get(&dog.pack).copied();
         let is_tracker = tracker.is_none_or(|t| t.0 == dog.slot.0);
         // Rope: the pack splits between both ends; a dog alone goes to the nearer one.
-        let on_rope = ends.filter(|_| !pet).map(|e| {
+        let on_rope = ends.filter(|_| !pet && !rallied).map(|e| {
             if strategy == Some(Strategy::RopeWatch) && size >= 2 {
                 e[(dog.slot.0 % 2) as usize]
             } else {
@@ -2402,7 +2977,8 @@ fn run_dogs(
         let (wander_speed, chase_speed) = (WANDER_SPEED() * pace, CHASE_SPEED() * pace);
 
         // Alerts: start or refresh the chase.
-        if role == Role::Wild
+        if role == Role::Enemy
+            && dog.flee <= 0.0
             && let Some(&(target, _)) = pack_alert.get(&dog.pack)
         {
             let target = if dog.sees { feet } else { target };
@@ -2476,13 +3052,30 @@ fn run_dogs(
                 // Shared sighting: live, or the last-seen place this dog has not checked yet.
                 let live = sight.is_some_and(|s| now - s.1 < LIVE());
                 let remembered = sight.filter(|s| s.1 != dog.checked).map(|s| s.0);
-                let guided = pet || live || remembered.is_some() || on_rope.is_some();
+                let guided = pet
+                    || rallied
+                    || live
+                    || remembered.is_some()
+                    || on_rope.is_some()
+                    || enemy.is_some()
+                    || whistled.is_some();
                 let target = if let Some((_, foe, _)) = enemy {
                     dog.crumb = None;
                     foe
+                } else if let Some(spot) = whistled {
+                    dog.crumb = None;
+                    spot
                 } else if pet {
                     dog.crumb = None;
                     pet_post
+                        .filter(|p| !level.blocked(feet + Vec3::Y * 0.8, *p + Vec3::Y * 0.8))
+                        .unwrap_or(feet)
+                } else if rallied {
+                    // Called: to a place `RALLY_NEAR` m from the player on its own side, else the player.
+                    dog.crumb = None;
+                    let p = feet + flat_dir(feet, pos) * RALLY_NEAR;
+                    ground(&level, Vec3::new(p.x, feet.y, p.z), 1.5)
+                        .map(|g| Vec3::new(p.x, g, p.z))
                         .filter(|p| !level.blocked(feet + Vec3::Y * 0.8, *p + Vec3::Y * 0.8))
                         .unwrap_or(feet)
                 } else if let Some(end) = on_rope {
@@ -2530,6 +3123,8 @@ fn run_dogs(
                         .map_or(Vec3::new(p.x, feet.y, p.z), |h| top - Vec3::Y * h.0)
                 };
                 let post: Option<(Vec3, bool)> = match strategy {
+                    // Fighting a foe or drawn off by a whistle: no post.
+                    _ if enemy.is_some() || whistled.is_some() || rallied => None,
                     Some(Strategy::Siege) if !is_tracker => {
                         let k = dog.slot.0 as f32;
                         let a =
@@ -2572,25 +3167,31 @@ fn run_dogs(
                     dog.leap_roll = None;
                 }
                 'decide: {
-                    // A pet bites the hostile creature it reached, or sits by the player.
-                    if pet {
-                        if let Some((foe, _, _)) = enemy {
-                            if d < bite_range && level_diff < 1.2 {
-                                if dog.bite_in <= 0.0 {
-                                    dog.bite_in = BITE_EVERY();
-                                    bites.push((
-                                        foe,
-                                        BITE_DAMAGE() * traits.strength * PET_BITE() * form.bite,
-                                    ));
-                                    sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
+                    // A creature bites the foe it reached (a pet harder, by `PET_BITE`; size matters).
+                    if let Some((foe, _, _)) = enemy {
+                        if d < bite_range && level_diff < 1.2 {
+                            if dog.bite_in <= 0.0 {
+                                dog.bite_in = BITE_EVERY();
+                                let k = if pet {
+                                    PET_BITE()
+                                } else {
+                                    tuning.get(Knob::DogBite)
+                                };
+                                let damage =
+                                    BITE_DAMAGE() * traits.strength * k * form.bite * form.fight;
+                                match where_is.get(&foe) {
+                                    Some((_, Group::Creature, _)) => bites.push((foe, damage, me)),
+                                    _ => hits.0.push((foe, damage, Attacker::Ent(me))),
                                 }
-                                break 'decide (Vec3::ZERO, 0.0);
+                                sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
                             }
-                        } else if d < if target == feet { PET_NEAR() } else { 1.2 }
-                            && level_diff < 1.5
-                        {
                             break 'decide (Vec3::ZERO, 0.0);
                         }
+                    } else if (pet || rallied)
+                        && d < if target == feet { PET_NEAR() } else { 1.2 }
+                        && level_diff < 1.5
+                    {
+                        break 'decide (Vec3::ZERO, 0.0);
                     }
                     // At a rope end it can reach: gnaws it through, the player falls.
                     if on_rope.is_some() && d < 1.2 && level_diff < 1.2 {
@@ -2620,9 +3221,11 @@ fn run_dogs(
                         let a = now * 1.5 + dog.slot.0 as f32;
                         break 'decide (Vec3::new(a.cos(), 0.0, a.sin()), wander_speed * 0.6);
                     }
-                    // Close to the player on open ground: half of the approaches end in a leap at the face.
+                    // Close to the player on open ground: half of the approaches end in a leap at the face
+                    // (an enemy's only: a friend called to the player never leaps at it).
                     if direct
-                        && !pet
+                        && role == Role::Enemy
+                        && !rallied
                         && on_rope.is_none()
                         && level_diff < 1.0
                         && (LEAP_RANGE().0..LEAP_RANGE().1).contains(&d)
@@ -2793,6 +3396,12 @@ fn run_dogs(
             }
             _ => speed,
         };
+        // Scared off by the player's shot: away from the player.
+        let (want, speed) = if dog.flee > 0.0 {
+            (flat_dir(feet, pos), chase_speed)
+        } else {
+            (want, speed)
+        };
 
         // Stood still: a random run (chasing) or a new heading (wandering).
         let mut relocate = false;
@@ -2807,7 +3416,8 @@ fn run_dogs(
                     if dog.dead_ends.len() > DEAD_ENDS() {
                         dog.dead_ends.pop_front();
                     }
-                    if let Some(path) = explore(&level, pos, &mut rng.0, traits.search()) {
+                    let until = Instant::now() + SEARCH_TIME;
+                    if let Some(path) = explore(&level, pos, &mut rng.0, traits.search(), until) {
                         dog.path = path.into();
                         dog.path_age = 0.0;
                         dog.exploring = true;
@@ -2828,7 +3438,8 @@ fn run_dogs(
             let left = |p: Vec3| {
                 Vec2::new(target.x - p.x, target.z - p.z).length() + 1.5 * (target.y - p.y).abs()
             };
-            let useful = find_path(&level, pos, target, traits.search()).filter(|path| {
+            let until = Instant::now() + SEARCH_TIME;
+            let useful = find_path(&level, pos, target, traits.search(), until).filter(|path| {
                 let end = path.last().map_or(pos, |w| w.0);
                 left(end) < 2.5
                     || (left(pos) - left(end) > DEAD_END_GAIN()
@@ -2850,7 +3461,7 @@ fn run_dogs(
                     if dog.dead_ends.len() > DEAD_ENDS() {
                         dog.dead_ends.pop_front();
                     }
-                    match explore(&level, pos, &mut rng.0, traits.search()) {
+                    match explore(&level, pos, &mut rng.0, traits.search(), until) {
                         Some(path) => {
                             dog.path = path.into();
                             dog.path_age = 0.0;
@@ -2891,24 +3502,36 @@ fn run_dogs(
         } * form.tall.max(0.25);
         let down = 1.2 * form.tall.max(1.0);
         let rise = feet.y - pos.y;
-        // A hostile creature bites the player, else a pet next to it.
-        if role == Role::Wild && !alone && dog.bite_in <= 0.0 {
+        // A hostile creature bites the player (not when alone), else a foe next to it: a pet, a friend, another
+        // player (a quick look now and then).
+        if role == Role::Enemy && dog.bite_in <= 0.0 && dog.flee <= 0.0 {
             let bite = BITE_DAMAGE() * traits.bite() * tuning.get(Knob::DogBite) * form.bite;
-            if !player.dead && flat < bite_range && rise < up && rise > -down {
+            if !alone && !player.dead && flat < bite_range && rise < up && rise > -down {
                 dog.bite_in = BITE_EVERY();
                 player.hurt(bite);
                 sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
-            } else if let Some(&(foe, _)) = pets.iter().find(|(_, p)| {
-                Vec2::new(p.x - pos.x, p.z - pos.z).length() < bite_range
-                    && (p.y - pos.y).abs() < down
+            } else if let Some(&(it, _, group, _, _)) = beings.iter().find(|b| {
+                b.0 != me
+                    && foe((Group::Creature, Side::Enemy), (b.2, b.3))
+                    && Vec2::new(b.1.x - pos.x, b.1.z - pos.z).length() < bite_range
+                    && (b.1.y - pos.y).abs() < down
             }) {
                 dog.bite_in = BITE_EVERY();
-                bites.push((foe, bite));
+                let damage = bite * form.fight;
+                if group == Group::Creature {
+                    bites.push((it, damage, me));
+                } else {
+                    hits.0.push((it, damage, Attacker::Ent(me)));
+                }
                 sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
+            } else {
+                dog.bite_in = BITE_LOOK;
             }
         }
         let mut moving = false;
-        if speed > 0.0 && want != Vec3::ZERO && flat > bite_range * 0.8 {
+        // A hostile creature stops at the player to bite; others go where they want.
+        let at_player = role == Role::Enemy && enemy.is_none() && flat <= bite_range * 0.8;
+        if speed > 0.0 && want != Vec3::ZERO && !at_player {
             match step_toward(&level, pos, want, speed * dt, dog.bias) {
                 Some((next, d)) => {
                     tf.translation = next;
@@ -3015,16 +3638,95 @@ fn run_dogs(
             }
         }
     }
-    // Bites between pets and hostile creatures: hit points off, a yelp, killed at 0.
-    for (foe, damage) in bites {
-        if let Ok((_, _, tf, _, mut body)) = dogs.get_mut(foe) {
+    rally.creatures = in_reach;
+    // Bites between creatures: hit points off, the attacker remembered, a yelp, killed at 0.
+    for (foe, damage, by) in bites {
+        if let Ok((_, _, tf, _, mut body)) = dogs.get_mut(foe)
+            && body.hp > 0.0
+        {
             body.hp -= damage;
+            body.hurt_by = Some(Attacker::Ent(by));
             sound.play(Sfx::Yelp, Some(tf.translation), 0.6);
             if body.hp <= 0.0 {
                 commands.entity(foe).insert(Killed::default());
             }
         }
     }
+}
+
+/// What a creature knows when it chooses its foe: what it is, itself, where it and the player are, whether
+/// the player lives, how far it sees, the attacker of its pack (a neutral one), everything alive, what hunts
+/// the player near it, and whether it sees a place.
+struct Chooser<'a> {
+    role: Role,
+    me: Entity,
+    pos: Vec3,
+    feet: Vec3,
+    player_alive: bool,
+    sight: f32,
+    grudge: Option<Entity>,
+    beings: &'a [(Entity, Vec3, Group, Side, bool)],
+    attackers: &'a [(Entity, Vec3)],
+    sees: &'a dyn Fn(Vec3) -> bool,
+}
+
+/// The foe a creature fights now: a neutral one only its pack's attacker; a friend the nearest attacker of the
+/// player when the player is in trouble and it is within `HELP_RANGE`, else the nearest enemy it sees; an
+/// enemy the nearest friend it sees when that is nearer than the player. None: it lives its own life (an
+/// enemy hunts the player).
+fn choose_foe(c: &Chooser) -> Option<Entity> {
+    if let Some(attacker) = c.grudge {
+        return Some(attacker);
+    }
+    match c.role {
+        Role::Neutral | Role::Pet => None,
+        Role::Friend => {
+            if c.pos.distance(c.feet) < HELP_RANGE
+                && let Some(a) = c
+                    .attackers
+                    .iter()
+                    .min_by(|a, b| a.1.distance(c.pos).total_cmp(&b.1.distance(c.pos)))
+            {
+                return Some(a.0);
+            }
+            seen_foe(c, f32::MAX)
+        }
+        Role::Enemy => {
+            let player = if c.player_alive {
+                c.pos.distance(c.feet)
+            } else {
+                f32::MAX
+            };
+            seen_foe(c, player)
+        }
+    }
+}
+
+/// The nearest foe of a creature it sees within its sight and nearer than `limit` (enemy strangers within
+/// `FOE_STRANGER`, nothing far above or below); of the three nearest the first in view. An enemy goes only
+/// for the player's friends: other enemies (enemy players) it bites only when they stand next to it, as
+/// before.
+fn seen_foe(c: &Chooser, limit: f32) -> Option<Entity> {
+    let me = (Group::Creature, c.role.side());
+    let mut near: Vec<(Entity, Vec3, f32)> = c
+        .beings
+        .iter()
+        .filter(|b| {
+            b.0 != c.me && foe(me, (b.2, b.3)) && (c.role != Role::Enemy || b.3 == Side::Friend)
+        })
+        .map(|b| (b.0, b.1, b.1.distance(c.pos), b.2))
+        .filter(|(_, p, d, group)| {
+            *d < c.sight.min(limit)
+                && (p.y - c.pos.y).abs() < FOE_LEVEL
+                && (*group != Group::Stranger || *d < FOE_STRANGER)
+        })
+        .map(|(e, p, d, _)| (e, p, d))
+        .collect();
+    near.sort_by(|a, b| a.2.total_cmp(&b.2));
+    near.iter()
+        .take(3)
+        .find(|(_, p, _)| (c.sees)(*p))
+        .map(|f| f.0)
 }
 
 /// Falls on its side, lies, sinks, removed.
@@ -3076,7 +3778,7 @@ mod tests {
     /// The path ends at the target, and each waypoint is one walkable step from the one before.
     fn assert_walkable(boxes: &[Aabb], from: Vec3, to: Vec3) {
         let reach = Vec3::new(SEARCH_RADIUS(), SEARCH_HEIGHT(), SEARCH_RADIUS());
-        let path = path_over(boxes, from, to, reach, SEARCH_NODES()).expect("a path");
+        let path = path_over(boxes, from, to, reach, (SEARCH_NODES(), None)).expect("a path");
         let end = path.last().unwrap().0;
         assert!(
             Vec2::new(end.x - to.x, end.z - to.z).length() < 1.0 && (end.y - to.y).abs() < 1.0,
@@ -3113,7 +3815,7 @@ mod tests {
             Vec3::new(15.0, roof, 6.0),
             target,
             reach,
-            SEARCH_NODES(),
+            (SEARCH_NODES(), None),
         )
         .unwrap();
         assert!(path.iter().any(|w| w.1), "no jump in {path:?}");
@@ -3130,6 +3832,78 @@ mod tests {
             Vec3::new(-6.0, 0.0, 8.0),
             Vec3::new(12.0, roof, 10.0),
         );
+    }
+
+    /// From the street up to the top of a stepped building (in through its door, up past its setbacks), of
+    /// one on stilts (under its open ground floor, into its core) and of a pyramid and a ruin.
+    #[test]
+    fn path_up_every_style() {
+        use crate::form::{Roof, Style};
+        for style in [Style::Stepped, Style::Stilts, Style::Pyramid, Style::Ruin] {
+            let t = crate::level::test_styled(style, Roof::Flat, 4);
+            assert_walkable(&t.boxes, Vec3::new(-6.0, 0.0, 8.0), t.top);
+        }
+    }
+
+    /// `ground_under` finds what a ray straight down finds (`ray_box`), over the boxes of a chunk of towers.
+    #[test]
+    fn ground_under_is_a_ray_down() {
+        let boxes = crate::level::test_tower_chunk(3);
+        let mut r = Rng(5);
+        for _ in 0..3000 {
+            let top = Vec3::new(r.range(0.0, 60.0), r.range(-2.0, 60.0), r.range(0.0, 60.0));
+            let range = r.range(0.5, 6.0);
+            let ray = boxes
+                .iter()
+                .filter_map(|b| crate::level::ray_box(top, Vec3::NEG_Y, range, b))
+                .map(|h| top.y - h.0)
+                .max_by(f32::total_cmp);
+            let g = ground_under(&boxes, top, range);
+            assert_eq!(ray.is_some(), g.is_some(), "{top} {range}");
+            if let (Some(a), Some(b)) = (ray, g) {
+                assert!((a - b).abs() < 1e-4, "{a} {b}");
+            }
+        }
+    }
+
+    /// A full search (every node used: the target hangs in the air over a chunk of towers) stays cheap, as
+    /// one runs nearly every frame while many creatures hunt (printed; before the steps and jumps took only
+    /// the boxes they may meet it took 90-540 ms, which held a scripted run at 9 fps with thirty rats), and a
+    /// search given `SEARCH_TIME` ends in about that time with the nearest place it reached.
+    #[test]
+    fn full_search_is_cheap() {
+        let mut worst = 0.0f32;
+        for seed in [3, 40, 90] {
+            let boxes = crate::level::test_tower_chunk(seed);
+            let reach = Vec3::new(SEARCH_RADIUS(), SEARCH_HEIGHT(), SEARCH_RADIUS());
+            let (from, to) = (Vec3::new(2.0, 0.0, 2.0), Vec3::new(30.0, 80.0, 30.0));
+            let start = Instant::now();
+            let path = path_over(&boxes, from, to, reach, (SEARCH_NODES(), None));
+            let ms = start.elapsed().as_secs_f32() * 1000.0;
+            let start = Instant::now();
+            let cut = path_over(
+                &boxes,
+                from,
+                to,
+                reach,
+                (SEARCH_NODES(), Some(start + SEARCH_TIME)),
+            );
+            let cut_ms = start.elapsed().as_secs_f32() * 1000.0;
+            println!(
+                "full search over {} boxes: {ms:.1} ms, {} waypoints; cut short: {cut_ms:.1} ms, {} waypoints",
+                boxes.len(),
+                path.map_or(0, |p| p.len()),
+                cut.as_ref().map_or(0, |p| p.len()),
+            );
+            assert!(cut.is_some_and(|p| !p.is_empty()));
+            // On a machine busy with another game the times are only printed.
+            assert!(
+                !crate::script::times_count() || cut_ms < SEARCH_TIME.as_secs_f32() * 1000.0 + 6.0,
+                "{cut_ms} ms"
+            );
+            worst = worst.max(ms);
+        }
+        assert!(!crate::script::times_count() || worst < 250.0, "{worst} ms");
     }
 
     /// A pack of four healthy dogs that knows where the player is, close by, outdoors.
@@ -3273,11 +4047,127 @@ mod tests {
     #[test]
     fn orders_keep_to_the_room() {
         let mut orders = Orders::default();
-        assert_eq!(orders.spawn("dog", 30), 30);
+        assert_eq!(orders.spawn_as("dog", 30, None), 30);
         orders.room = 7;
-        assert_eq!(orders.spawn("dog", 30), 7);
-        assert_eq!(orders.spawn("dog", 30), 0);
+        assert_eq!(orders.spawn_as("dog", 30, None), 7);
+        assert_eq!(orders.spawn_as("dog", 30, None), 0);
         assert_eq!(orders.list.len(), 2);
+    }
+
+    /// Creatures called at once come by their kind's shares, whatever the seed: ten spiders half friends are
+    /// five of each, a third friends of nine three; the rolls stay in 0..1 and are not in row order.
+    #[test]
+    fn called_creatures_come_by_shares() {
+        let half = Sides::new(1.0, 0.0, 1.0).unwrap();
+        let third = Sides::new(2.0, 0.0, 1.0).unwrap();
+        for seed in 0..200 {
+            let mut rng = Rng(seed);
+            let rolls = side_rolls(10, &mut rng);
+            assert_eq!(rolls.len(), 10);
+            assert!(rolls.iter().all(|r| (0.0..1.0).contains(r)));
+            let friends = rolls
+                .iter()
+                .filter(|r| half.pick(**r) == Side::Friend)
+                .count();
+            assert_eq!(friends, 5, "seed {seed}");
+            let rolls = side_rolls(9, &mut rng);
+            let friends = rolls
+                .iter()
+                .filter(|r| third.pick(**r) == Side::Friend)
+                .count();
+            assert_eq!(friends, 3, "seed {seed}");
+        }
+        let mut rng = Rng(7);
+        let rolls = side_rolls(10, &mut rng);
+        assert!(rolls.windows(2).any(|w| w[0] > w[1]));
+        assert!(side_rolls(0, &mut rng).is_empty());
+    }
+
+    /// A call for the friends counts the friends ordered but not made yet (a mixed kind by its share) and
+    /// makes them answer it; a side wish turns those called with a side of their own.
+    #[test]
+    fn orders_answer_the_call() {
+        let mut orders = Orders::default();
+        let mut bear = creatures::Kind::named("bear", creatures::Species::Bear);
+        bear.sides = Sides::new(1.0, 0.0, 1.0).unwrap();
+        orders.spawn_as("bear", 3, Some(Side::Friend));
+        orders.spawn_as("rat", 5, Some(Side::Enemy));
+        orders.spawn_as("bear", 4, None);
+        assert_eq!(orders.rally_ordered(std::slice::from_ref(&bear)), 5);
+        assert!(
+            orders
+                .list
+                .iter()
+                .all(|o| matches!(o, Order::Spawn(_, _, _, true)))
+        );
+        orders.called = vec![("bear".into(), Side::Friend)];
+        assert_eq!(orders.called_sides("bear"), vec![Side::Friend]);
+        assert!(orders.called_sides("rat").is_empty());
+        orders.turn("bear");
+        assert_eq!(orders.turned, vec!["bear".to_string()]);
+    }
+
+    /// A death takes only the enemies: friends and neutrals, called or not, outlive it; the grace after a
+    /// spawn takes every one neither called nor a friend, packs off every one not called.
+    #[test]
+    fn a_death_keeps_the_players_army() {
+        use Side::{Enemy, Friend, Neutral};
+        // (dead, grace, packs off, called, side) -> gone
+        let cases = [
+            (
+                (true, true, false, true, Friend),
+                false,
+                "a called friend stays at a death",
+            ),
+            (
+                (true, true, false, false, Friend),
+                false,
+                "a friendly pack stays at a death",
+            ),
+            (
+                (true, true, false, true, Neutral),
+                false,
+                "called neutrals stay at a death",
+            ),
+            (
+                (true, true, false, true, Enemy),
+                true,
+                "called enemies go at a death",
+            ),
+            (
+                (false, true, false, false, Enemy),
+                true,
+                "enemies go in the grace",
+            ),
+            (
+                (false, true, false, false, Neutral),
+                true,
+                "neutral packs go in the grace",
+            ),
+            (
+                (false, true, false, true, Enemy),
+                false,
+                "called ones stay in the grace",
+            ),
+            (
+                (false, true, false, false, Friend),
+                false,
+                "friends stay in the grace",
+            ),
+            (
+                (false, false, true, false, Friend),
+                true,
+                "packs off: every one not called goes",
+            ),
+            (
+                (false, false, false, false, Enemy),
+                false,
+                "no quiet time: nobody goes",
+            ),
+        ];
+        for ((dead, grace, off, called, side), gone, what) in cases {
+            assert_eq!(quiet_gone(dead, grace, off, called, side), gone, "{what}");
+        }
     }
 
     /// Called creatures stand in front of the player: ordinary ones 6 to 13 m away, nano ones at the feet,
@@ -3320,5 +4210,147 @@ mod tests {
             let (front, right) = call_place(0, 1, 1.0, scale);
             assert!(front.is_finite() && right.is_finite(), "{scale}");
         }
+    }
+
+    /// A creature's side: its pack's roll of its kind's sides; the tame share makes that share of the
+    /// enemies neutral (never a friend); a called side wins over both; provoked is an enemy.
+    #[test]
+    fn tame_share_on_top_of_sides() {
+        let mix = Sides::new(1.0, 0.0, 1.0).unwrap();
+        assert_eq!(
+            creature_side(Sides::ENEMY, 0.3, None, 0.9, 0.0, false),
+            Side::Enemy
+        );
+        assert_eq!(
+            creature_side(Sides::ENEMY, 0.3, None, 0.2, 0.5, false),
+            Side::Neutral
+        );
+        assert_eq!(
+            creature_side(Sides::ENEMY, 0.3, None, 0.7, 0.5, false),
+            Side::Enemy
+        );
+        assert_eq!(
+            creature_side(mix, 0.2, None, 0.1, 0.5, false),
+            Side::Neutral
+        );
+        assert_eq!(creature_side(mix, 0.8, None, 0.1, 1.0, false), Side::Friend);
+        let friends = Sides::pure(Side::Friend);
+        assert_eq!(
+            creature_side(friends, 0.5, None, 0.0, 1.0, false),
+            Side::Friend
+        );
+        assert_eq!(
+            creature_side(Sides::ENEMY, 0.5, Some(Side::Friend), 0.0, 1.0, false),
+            Side::Friend
+        );
+        assert_eq!(
+            creature_side(friends, 0.5, None, 0.0, 0.0, true),
+            Side::Enemy
+        );
+        assert_eq!(
+            creature_side(friends, 0.5, Some(Side::Neutral), 0.0, 0.0, true),
+            Side::Enemy
+        );
+    }
+
+    /// Foes: a friend takes on the nearest enemy it sees (an enemy stranger only near), the attackers of
+    /// the player first when it is near the player; an enemy a friend only when that is nearer than the
+    /// player; a neutral only its attacker; nothing it does not see.
+    #[test]
+    fn foes_chosen() {
+        let e = |n: u32| Entity::from_raw_u32(n).unwrap();
+        let at = |x: f32| Vec3::new(x, 0.0, 0.0);
+        let beings = vec![
+            (e(1), at(10.0), Group::Creature, Side::Enemy, false),
+            (e(2), at(2.0), Group::Creature, Side::Neutral, false),
+            (e(3), at(-8.0), Group::Stranger, Side::Enemy, false),
+            (e(4), at(-28.0), Group::Stranger, Side::Enemy, false),
+            (e(5), at(6.0), Group::Creature, Side::Friend, false),
+            (e(6), at(-12.0), Group::Player, Side::Enemy, true),
+            (e(9), at(0.0), Group::Creature, Side::Friend, false),
+        ];
+        let all = |_: Vec3| true;
+        let base = Chooser {
+            role: Role::Friend,
+            me: e(9),
+            pos: Vec3::ZERO,
+            feet: at(200.0),
+            player_alive: true,
+            sight: 30.0,
+            grudge: None,
+            beings: &beings,
+            attackers: &[],
+            sees: &all,
+        };
+        // A friend far from the player: the nearest enemy in view (the stranger at 8 m), not the neutral.
+        assert_eq!(choose_foe(&base), Some(e(3)));
+        // Not seeing the stranger, the next one.
+        let no_stranger = |p: Vec3| p.x > -9.0 && p.x != -8.0;
+        assert_eq!(
+            choose_foe(&Chooser {
+                sees: &no_stranger,
+                ..base
+            }),
+            Some(e(1))
+        );
+        // The player in trouble near by: its attacker first, also out of sight.
+        let attackers = [(e(6), at(-12.0))];
+        let near_player = Chooser {
+            feet: at(20.0),
+            attackers: &attackers,
+            ..base
+        };
+        assert_eq!(choose_foe(&near_player), Some(e(6)));
+        // Seeing nothing: no foe.
+        let none = |_: Vec3| false;
+        assert_eq!(
+            choose_foe(&Chooser {
+                sees: &none,
+                ..base
+            }),
+            None
+        );
+        // An enemy: the friend at 6 m when the player is farther, else the player.
+        let enemy = Chooser {
+            role: Role::Enemy,
+            me: e(1),
+            pos: at(10.0),
+            feet: at(40.0),
+            ..base
+        };
+        assert_eq!(choose_foe(&enemy), Some(e(5)));
+        assert_eq!(
+            choose_foe(&Chooser {
+                feet: at(12.0),
+                ..enemy
+            }),
+            None
+        );
+        // An enemy never goes for an enemy player it sees, nearer than the player or not (it bites one only
+        // next to it, as before); with no friend about it keeps to the player.
+        let enemies_only = |p: Vec3| p.x != 6.0 && p.x != 0.0;
+        assert_eq!(
+            choose_foe(&Chooser {
+                pos: at(-10.0),
+                sees: &enemies_only,
+                ..enemy
+            }),
+            None
+        );
+        // A neutral one fights only its pack's attacker.
+        let neutral = Chooser {
+            role: Role::Neutral,
+            me: e(2),
+            pos: at(2.0),
+            ..base
+        };
+        assert_eq!(choose_foe(&neutral), None);
+        assert_eq!(
+            choose_foe(&Chooser {
+                grudge: Some(e(6)),
+                ..neutral
+            }),
+            Some(e(6))
+        );
     }
 }

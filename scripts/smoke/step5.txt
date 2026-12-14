@@ -1,0 +1,157 @@
+# Step 5 (weapons as data), part 1: the arsenal by the agent's answers. The designed pistol and artifact gun as
+# before, weapons added from presets and drawn by their keys, shooting by kind (semi-automatic, automatic, pellets,
+# rockets and grenades in flight, beams, a friend ray, a shrink ray, a sword), models by screenshot, a weapon of
+# its own, the other players' weapon, undo / redo, save / new game / load.
+say arrange the arsenal
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet streets."}
+expect Quiet streets.
+expect-count weapons = 2
+expect-count equipped:pistol = 1
+expect-doc /equipped "pistol"
+expect-doc /rival_weapon "pistol"
+expect-count rounds = 12
+tp 60 0.5 30
+look 90 -10
+wait 1
+
+# The pistol: one shot a click, holding fires no more (not automatic).
+click
+expect-count shots = 1
+expect-count rounds = 11
+expect-count marks >= 1
+wait 0.3
+hold 1
+expect-count shots = 2
+expect-count rounds = 10
+shot w-pistol
+
+# The artifact gun: one carried artifact a shot, a blast where it hits.
+say give me 3 artifacts
+expect-count carried = 3
+key Digit2
+expect-count equipped:artifact-gun = 1
+click
+expect-count carried = 2
+expect-count blasts >= 1
+shot w-artifact-gun
+key Digit1
+expect-count equipped:pistol = 1
+expect-count rounds = 10
+
+# Eight weapons from the presets, on their own keys; undo and redo.
+say arm me
+agent {"weapons": [{"name": "minigun"}, {"name": "shotgun"}, {"name": "laser"}, {"name": "rocket launcher"}, {"name": "grenade launcher"}, {"name": "friend ray"}, {"name": "shrink ray"}, {"name": "sword"}], "say": "Armed."}
+expect Armed.
+expect-count weapons = 10
+say undo
+expect-count weapons = 2
+say redo
+expect-count weapons = 10
+expect-doc /weapons/weapons/2/name "minigun"
+
+# The shotgun: one shot, many pellets, many marks.
+key Digit3
+expect-count equipped:shotgun = 1
+wait 0.5
+shot w-shotgun
+click
+expect-count shots = 4
+expect-count marks >= 6
+
+# The minigun: automatic while held, the frame rate holds.
+key Digit7
+expect-count equipped:minigun = 1
+wait 0.5
+shot w-minigun
+hold 2
+expect-count shots >= 30
+expect-count fps >= 20
+expect-count rounds < 175
+
+# The rocket launcher: a rocket in flight, a blast on contact.
+key Digit8
+expect-count equipped:rocket-launcher = 1
+wait 0.5
+shot w-rocket-launcher
+click
+expect-count projectiles >= 1
+expect-count blasts >= 2
+
+# The grenade launcher (same key again): the grenade bounces and goes off on its fuse.
+key Digit8
+expect-count equipped:grenade-launcher = 1
+wait 0.5
+look 90 5
+click
+expect-count projectiles >= 1
+expect-count blasts >= 3
+expect-count projectiles = 0
+
+# The laser: a beam while held.
+key Digit9
+expect-count equipped:laser = 1
+wait 0.5
+shot w-laser
+look 90 -10
+hold 1
+expect-count fps >= 20
+
+# The friend ray turns a pack of bears friendly; the shrink ray makes one smaller.
+say spawn three bears
+expect-count enemies:bear = 3
+key Digit9
+expect-count equipped:friend-ray = 1
+look 90 -6
+hold 1
+expect-count friends:bear = 3
+shot w-friend-ray
+key Digit9
+expect-count equipped:shrink-ray = 1
+hold 1
+shot w-shrink-ray
+say kill all creatures
+
+# The sword (key 1 again after the pistol).
+key Digit1
+key Digit1
+expect-count equipped:sword = 1
+wait 0.5
+click
+expect-count shots >= 1
+shot w-sword
+
+# A weapon of its own: a red minigun with 500 rounds, drawn by the agent.
+say make me a shredder
+agent {"weapons": [{"name": "shredder", "base": "minigun", "color": "red", "magazine": 500}], "equipped": "shredder", "say": "Shredder."}
+expect Shredder.
+expect-count equipped:shredder = 1
+expect-count rounds = 500
+expect-doc /equipped "shredder"
+expect-doc /weapons/weapons/10/magazine 500
+wait 0.5
+shot w-shredder
+
+# Infinite ammo: the magazine never empties.
+say arrange the arsenal
+agent {"settings": {"infinite_ammo": true}, "say": "Endless."}
+hold 1
+expect-count rounds = 500
+
+# The other players' weapon.
+say arm the players
+agent {"rival_weapon": "rocket launcher", "say": "Rockets for them."}
+expect-doc /rival_weapon "rocket launcher"
+
+# Save, new game, load: the arsenal and the weapon in hand come back, the magazines full.
+say save game as arsenal test
+expect-title WATCH - arsenal test
+say new game
+expect-count weapons = 2
+expect-count equipped:pistol = 1
+expect-doc /rival_weapon "pistol"
+say load game arsenal test
+expect-count weapons = 11
+expect-count equipped:shredder = 1
+expect-count rounds = 500
+expect-doc /rival_weapon "rocket launcher"
+dump

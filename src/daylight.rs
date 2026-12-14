@@ -1,15 +1,20 @@
 //! Day and night: the clock runs `DAY_SECONDS` real seconds per 24 h and starts at a random hour on launch
 //! and on every new world (N); a scripted run (`script`) starts at noon. The one directional light is the sun by day (rising in the east at 6:00,
 //! highest at noon, warm near the horizon) and the moon by night (dim, bluish, from the opposite side);
-//! sky, fog and ambient light follow: blue day, orange dusk and dawn, dark navy night. A sun disc and a moon
+//! sky, fog and ambient light follow: blue day, orange dusk and dawn, dark navy night; the city's look
+//! (`look`) may give the sky, fog, sun, moon their own colours and the light its own brightness. A sun disc and a moon
 //! disc sit far away in the sky along the light directions (unlit, no fog, behind clouds and buildings). The
-//! hour is shown under the fps.
+//! hour is shown under the fps. The weather (`weather`) darkens the sun or moon, the ambient light and the
+//! sky toward grey by its gloom (a heavy one hides the discs), and a storm's lightning flashes the ambient
+//! light and the sky.
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use crate::level::Rng;
+use crate::look::{Light, SkyColor};
 use crate::player::Player;
+use crate::tuning::Tuning;
 
 pub struct DaylightPlugin;
 
@@ -95,6 +100,14 @@ pub struct DayTime {
     rng: Rng,
 }
 
+impl DayTime {
+    /// A time of day at this hour (for tests).
+    #[cfg(test)]
+    pub(crate) fn at(hour: f32) -> DayTime {
+        DayTime { hour, rng: Rng(1) }
+    }
+}
+
 #[derive(Component)]
 struct Clock;
 
@@ -112,6 +125,7 @@ fn setup_clock(mut commands: Commands) {
             ..default()
         },
         Clock,
+        crate::hud::HudPart(crate::tuning::Knob::Corner),
     ));
 }
 
@@ -179,14 +193,22 @@ fn warmth(h: f32) -> f32 {
     1.0 - smooth(0.05, 0.4, h)
 }
 
-#[allow(clippy::type_complexity)]
+/// A colour as a vector of its sRGB channels.
+fn rgb(c: Color) -> Vec3 {
+    let s = c.to_srgba();
+    Vec3::new(s.red, s.green, s.blue)
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn apply(
     day: Res<DayTime>,
+    tuning: Res<Tuning>,
     mut light: Single<(&mut DirectionalLight, &mut Transform), Without<Player>>,
     mut fog: Single<&mut DistanceFog, With<Player>>,
     mut clear: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut clock: Single<&mut Text, With<Clock>>,
+    flash: Res<crate::weather::Flash>,
 ) {
     let (h, sun_dir, moon_dir) = directions(day.hour);
     let day_k = smooth(-0.05, 0.25, h);
@@ -197,35 +219,72 @@ fn apply(
         (night_k, moon_dir)
     };
     let (dl, tf) = &mut *light;
+    // The city's look (`look::CityLook`) may colour the sky and the lights and scale their brightness; the
+    // weather darkens them (`Weather::gloom`) and a storm's lightning flashes (`weather::Flash`).
+    let look = &tuning.city;
+    let gloom = tuning.weather.gloom();
+    let flash = flash.0;
     // Low sun is warm, high sun white, the moon bluish.
     let warm = warmth(h);
     dl.illuminance = if h > -0.02 {
-        SUN_LUX() * lit
+        SUN_LUX() * lit * look.light(Light::Sun)
     } else {
-        MOON_LUX() * lit
-    };
+        MOON_LUX() * lit * look.light(Light::Moon)
+    } * (1.0 - gloom);
+    let tint = Vec3::new(1.0, 1.0 - 0.25 * warm, 1.0 - 0.5 * warm);
     dl.color = if h > -0.02 {
-        Color::srgb(1.0, 1.0 - 0.25 * warm, 1.0 - 0.5 * warm)
+        let c = look.sky(SkyColor::Sun).map_or(Vec3::ONE, rgb) * tint;
+        Color::srgb(c.x, c.y, c.z)
     } else {
-        Color::srgb(0.6, 0.7, 1.0)
+        look.sky(SkyColor::Moon)
+            .unwrap_or(Color::srgb(0.6, 0.7, 1.0))
     };
     let pos = dir * 60.0;
     **tf = Transform::from_translation(pos).looking_at(Vec3::ZERO, Vec3::Y);
 
     // Sky: night -> dusk around the horizon -> day.
     let dusk = smooth(-0.2, 0.0, h) * (1.0 - smooth(0.05, 0.3, h));
-    let base = NIGHT_SKY.lerp(DAY_SKY, smooth(-0.1, 0.25, h));
-    let sky = base.lerp(DUSK_SKY, dusk * 0.6);
+    let day_sky = look.sky(SkyColor::Day).map_or(DAY_SKY, rgb);
+    let night_sky = look.sky(SkyColor::Night).map_or(NIGHT_SKY, rgb);
+    let dusk_sky = look.sky(SkyColor::Dusk).map_or(DUSK_SKY, rgb);
+    let daylight = smooth(-0.1, 0.25, h);
+    let base = night_sky.lerp(day_sky, daylight);
+    let sky = base.lerp(dusk_sky, dusk * 0.6);
+    // Overcast: toward a grey as bright as the sky's light; a lightning flash lights it up.
+    let grey = Vec3::splat(0.5 * daylight + 0.03);
+    let sky = sky
+        .lerp(grey, gloom * 0.8)
+        .lerp(Vec3::new(0.85, 0.87, 1.0), flash * 0.7);
     let color = Color::srgb(sky.x, sky.y, sky.z);
     clear.0 = color;
-    fog.color = color;
-    ambient.brightness =
-        NIGHT_AMBIENT() + (DAY_AMBIENT() - NIGHT_AMBIENT()) * smooth(-0.15, 0.2, h);
-    ambient.color = if h > -0.05 {
-        Color::WHITE
+    // A fog colour of its own darkens at night like the sky.
+    fog.color = look.sky(SkyColor::Fog).map_or(color, |c| {
+        let f = rgb(c) * (0.06 + 0.94 * daylight);
+        Color::srgb(f.x, f.y, f.z)
+    });
+    let (day_amb, night_amb) = (
+        DAY_AMBIENT() * look.light(Light::Day),
+        NIGHT_AMBIENT() * look.light(Light::Night),
+    );
+    ambient.brightness = (night_amb + (day_amb - night_amb) * smooth(-0.15, 0.2, h))
+        * (1.0 - gloom * 0.6)
+        + flash * 2500.0;
+    let natural = if h > -0.05 {
+        Vec3::ONE
     } else {
-        Color::srgb(0.7, 0.75, 1.0)
+        Vec3::new(0.7, 0.75, 1.0)
     };
+    // A sky of its own colour tints the light it gives, a little.
+    let own = if h > -0.05 {
+        look.sky(SkyColor::Day)
+    } else {
+        look.sky(SkyColor::Night)
+    };
+    let a = own.map_or(natural, |c| {
+        let v = rgb(c);
+        natural.lerp(v / v.max_element().max(0.01), 0.35)
+    });
+    ambient.color = Color::srgb(a.x, a.y, a.z);
 
     let minutes = (day.hour * 60.0) as u32;
     clock.0 = format!("{:02}:{:02}", minutes / 60, minutes % 60);
@@ -236,6 +295,7 @@ fn apply(
 #[allow(clippy::type_complexity)]
 fn place_discs(
     day: Res<DayTime>,
+    tuning: Res<Tuning>,
     camera: Single<&Transform, With<Player>>,
     mut discs: Query<
         (
@@ -256,14 +316,28 @@ fn place_discs(
             Disc::Moon => (moon_dir, moon_dir.y > -0.05 && h < 0.15),
         };
         tf.translation = eye + d * DISC_DISTANCE();
-        *vis = if shown {
+        // A heavy overcast hides them.
+        *vis = if shown && tuning.weather.gloom() < 0.4 {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
-        if let (Disc::Sun, Some(mut m)) = (disc, materials.get_mut(&mat.0)) {
-            let warm = warmth(h);
-            m.base_color = Color::srgb(1.0, 0.95 - 0.4 * warm, 0.8 - 0.55 * warm);
-        }
+        let Some(mut m) = materials.get_mut(&mat.0) else {
+            continue;
+        };
+        let look = &tuning.city;
+        m.base_color = match disc {
+            Disc::Sun => {
+                let warm = warmth(h);
+                let natural = Vec3::new(1.0, 0.95 - 0.4 * warm, 0.8 - 0.55 * warm);
+                let c = look
+                    .sky(SkyColor::Sun)
+                    .map_or(natural, |c| rgb(c) * (natural * 0.3 + 0.7));
+                Color::srgb(c.x, c.y, c.z)
+            }
+            Disc::Moon => look
+                .sky(SkyColor::Moon)
+                .unwrap_or(Color::srgb(0.8, 0.84, 0.92)),
+        };
     }
 }

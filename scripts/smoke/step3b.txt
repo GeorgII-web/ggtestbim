@@ -1,0 +1,224 @@
+# Step 3, part 2 in the real game: the city's form by the agent's answers to a line the rules do not read ("hmm";
+# part 3 adds the rules' wordings):
+# every building style and every roof form alone, a mix by weight, windows, doors, footprint, 60-floor towers,
+# trees, parks and plazas. A form change rebuilds the loaded world, a look change does not; undo, save / new
+# game / load. Screenshots from above a crossing (C) and in a street (B), as in step3.txt.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+wait 2
+expect-count chunks = 25
+expect-count buildings > 10
+expect-count style:blocks > 10
+expect-count style:ruin = 0
+expect-count roof:flat > 10
+expect-count trees > 10
+expect-count rebuilds = 0
+dump
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot form-designed
+
+# A5: every style alone; each change rebuilds the loaded world.
+say hmm
+agent {"city": {"form": {"styles": "stepped"}}, "say": "Stepped."}
+expect-doc /city/form/styles/stepped 1
+expect-doc /city/form/styles/blocks 0
+expect-count rebuilds = 1
+expect-count style:stepped > 10
+expect-count style:blocks = 0
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot style-stepped
+say hmm
+agent {"city": {"form": {"styles": ["pyramid"]}}, "say": "Pyramids."}
+expect-count rebuilds = 2
+expect-count style:pyramid > 10
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot style-pyramid
+say hmm
+agent {"city": {"form": {"styles": "slender"}}, "say": "Slender."}
+expect-count style:slender > 10
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot style-slender
+say hmm
+agent {"city": {"form": {"styles": "stilts"}}, "say": "Stilts."}
+expect-count style:stilts > 10
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot style-stilts
+tp 60 0.5 30
+look 90 0
+wait 0.3
+shot style-stilts-street
+say hmm
+agent {"city": {"form": {"styles": "bunker"}}, "say": "Bunkers."}
+expect-count style:bunker > 10
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot style-bunker
+say hmm
+agent {"city": {"form": {"styles": "ruins"}}, "say": "Ruins."}
+expect-count style:ruin > 10
+expect-count style:bunker = 0
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot style-ruin
+
+# A5: every roof form alone on plain blocks.
+say hmm
+agent {"city": {"form": {"styles": "natural", "roofs": "tiers"}}, "say": "Tiers."}
+expect-doc /city/form/styles/blocks 1
+expect-count roof:tiers > 10
+expect-count roof:flat = 0
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot roof-tiers
+say hmm
+agent {"city": {"form": {"roofs": "spire"}}, "say": "Spires."}
+expect-count roof:spire > 10
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot roof-spire
+say hmm
+agent {"city": {"form": {"roofs": "gable"}}, "say": "Gables."}
+expect-count roof:gable > 10
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot roof-gable
+say hmm
+agent {"city": {"form": {"roofs": "open"}}, "say": "Open."}
+expect-count roof:open > 10
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot roof-open
+
+# A5: a mix by weight; the agent's sloppy keys next to "form" are taken too.
+say hmm
+agent {"city": {"form": {"styles": {"blocks": 1, "pyramid": 1, "ruin": 1, "stilts": 1, "stepped": 1}}, "roof_forms": "mixed"}, "say": "Mixed."}
+expect-doc /city/form/roofs/spire 1
+expect-doc /city/form/styles/ruin 1
+expect-count style:pyramid > 0
+expect-count style:ruin > 0
+expect-count style:stilts > 0
+expect-count roof:gable > 0
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot mixed
+
+# A1 / part 1: a look change alone does not rebuild.
+expect-count rebuilds = 11
+say make all buildings red
+expect Done. The buildings are red.
+wait 0.5
+expect-count rebuilds = 11
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot mixed-red
+
+# Undo takes a form change back (and rebuilds).
+say hmm
+agent {"city": {"form": {"windows": {"share": 0}}}, "say": "No windows."}
+expect-doc /city/form/windows/share 0
+expect-count rebuilds = 12
+say undo
+expect Undone
+expect-doc /city/form/windows/share 1
+expect-count rebuilds = 13
+
+# A6: windows, doors, footprint, trees, parks and plazas.
+say new game
+expect-doc /city/form/styles/blocks 1
+expect-doc /city/colors/walls "natural"
+say hmm
+agent {"city": {"form": {"windows": 0}}, "say": "No windows."}
+expect-doc /city/form/windows/share 0
+wait 0.5
+tp 60 0.5 30
+look 90 0
+wait 0.3
+shot no-windows
+say hmm
+agent {"city": {"form": {"windows": {"share": 1, "width": 2, "height": 1.8}, "doors": {"width": 1.6}}}, "say": "Big."}
+expect-doc /city/form/windows/width 2
+expect-doc /city/form/doors/width 1.6
+wait 0.5
+tp 60 0.5 30
+look 90 0
+wait 0.3
+shot big-windows
+say hmm
+agent {"city": {"form": {"windows": "natural", "doors": "natural", "footprint": 0.5, "trees": {"count": 2, "size": 5}, "parks": 4, "plazas": 0}}, "say": "Green."}
+expect-doc /city/form/footprint 0.5
+expect-doc /city/form/trees/size 5
+expect-count trees > 40
+wait 0.5
+tp 15 50 15
+look 45 -30
+wait 0.3
+shot giant-trees
+tp 60 0.5 30
+look 90 0
+wait 0.3
+shot giant-trees-street
+
+# A6 / A11: 60-floor towers (box count in the dump, frame rate in the log's end).
+say hmm
+agent {"city": {"form": {"footprint": 1, "trees": "natural", "parks": 1, "plazas": 1, "max_floors": 60}}, "say": "Skyscrapers."}
+expect-doc /city/form/max_floors 60
+wait 1
+expect-count boxes < 62500
+dump
+tp -70 70 -70
+look 45 -15
+wait 0.5
+shot skyscrapers
+
+# A10: saved with the game, a new game is the designed city, loading brings the form back.
+say hmm
+agent {"city": {"form": {"styles": "pyramid", "roofs": "spire", "max_floors": 18}}, "say": "Done."}
+say save game as pyramid town
+expect Saved as pyramid town.
+say new game
+expect-doc /city/form/styles/pyramid 0
+expect-count style:pyramid = 0
+expect-count style:blocks > 10
+say load game pyramid town
+expect Loaded pyramid town
+expect-doc /city/form/styles/pyramid 1
+expect-doc /city/form/roofs/spire 1
+expect-count style:pyramid > 10
+expect-count roof:spire > 10
+wait 0.5
+tp 15 30 15
+look 45 -25
+wait 0.3
+shot loaded
+say new game
+expect-doc /city/form/roofs/flat 1

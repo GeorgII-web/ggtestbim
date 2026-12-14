@@ -1,11 +1,13 @@
 //! Radar at the bottom left, above the health bar: a round screen turning with the view (up is where the
-//! player looks), the player in the middle, hostile creatures as red dots (tame ones amber, pets green) and strangers as pale dots within `RANGE`; a
-//! stranger that noticed the player is pink.
+//! player looks), the player in the middle, everything alive within its range (`Knob::RadarRange`, 60 m as designed, read live) as a dot coloured by its side
+//! (`dot_color`): creatures red (enemies), amber (neutral), green (friends and pets); strangers pale (enemies;
+//! pink when they noticed the player), grey (neutral), green (friends); other players violet (enemies),
+//! yellow (neutral), cyan (friends).
 
 use bevy::prelude::*;
 
 use crate::player::Player;
-use crate::targets::{Blip, Killed, Kind};
+use crate::targets::{Blip, Killed, Kind, Side, Sided};
 
 pub struct RadarPlugin;
 
@@ -16,7 +18,6 @@ impl Plugin for RadarPlugin {
     }
 }
 
-const RANGE: f32 = 60.0;
 const SIZE: f32 = 150.0;
 const DOT: f32 = 7.0;
 /// Dot nodes kept for blips; more blips than this are not shown.
@@ -40,6 +41,7 @@ fn setup_radar(mut commands: Commands) {
             },
             BackgroundColor(Color::srgba(0.0, 0.08, 0.03, 0.55)),
             BorderColor::all(Color::srgba(0.4, 0.9, 0.5, 0.6)),
+            crate::hud::HudPart(crate::tuning::Knob::Radar),
         ))
         .with_children(|c| {
             // Range ring at half distance and the player marker.
@@ -84,11 +86,31 @@ fn setup_radar(mut commands: Commands) {
         });
 }
 
+/// A dot's colour: by what it is, its side, and whether it noticed the player (a stranger).
+fn dot_color(kind: Kind, side: Side, alert: bool) -> Color {
+    match (kind, side) {
+        (Kind::Pet, _) | (Kind::Dog | Kind::Stranger, Side::Friend) => Color::srgb(0.25, 1.0, 0.35),
+        (Kind::Dog, Side::Enemy) => Color::srgb(1.0, 0.25, 0.2),
+        (Kind::Dog, Side::Neutral) => Color::srgb(1.0, 0.75, 0.2),
+        (Kind::Stranger, Side::Enemy) if alert => Color::srgb(1.0, 0.4, 0.8),
+        (Kind::Stranger, Side::Enemy) => Color::srgb(0.9, 0.9, 0.8),
+        (Kind::Stranger, Side::Neutral) => Color::srgb(0.5, 0.5, 0.5),
+        (Kind::Rival, Side::Enemy) => Color::srgb(0.8, 0.3, 1.0),
+        (Kind::Rival, Side::Neutral) => Color::srgb(0.95, 0.85, 0.3),
+        (Kind::Rival, Side::Friend) => Color::srgb(0.3, 0.85, 1.0),
+    }
+}
+
 fn radar(
     camera: Single<&Transform, With<Player>>,
-    blips: Query<(&Blip, &GlobalTransform), Without<Killed>>,
+    blips: Query<(&Blip, &GlobalTransform, Option<&Sided>), Without<Killed>>,
     mut dots: Query<(&Dot, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+    tuning: Res<crate::tuning::Tuning>,
 ) {
+    if !tuning.on(crate::tuning::Knob::Radar) {
+        return;
+    }
+    let range = tuning.get(crate::tuning::Knob::RadarRange);
     let eye = camera.translation;
     let f = camera.forward();
     // Screen up = the view direction, screen right = its right.
@@ -96,19 +118,26 @@ fn radar(
         Vec2::new(f.x, f.z).normalize_or_zero(),
         Vec2::new(-f.z, f.x).normalize_or_zero(),
     );
-    let mut shown: Vec<(Vec2, Kind, bool)> = blips
+    let mut shown: Vec<(Vec2, Kind, Color)> = blips
         .iter()
-        .filter_map(|(b, tf)| {
+        .filter_map(|(b, tf, sided)| {
             let d = tf.translation() - eye;
             let flat = Vec2::new(d.x, d.z);
-            (flat.length() < RANGE).then(|| (Vec2::new(flat.dot(right), -flat.dot(fwd)), b.0, b.1))
+            let side = sided.map_or(Side::Enemy, |s| s.side);
+            (flat.length() < range).then(|| {
+                (
+                    Vec2::new(flat.dot(right), -flat.dot(fwd)),
+                    b.0,
+                    dot_color(b.0, side, b.1),
+                )
+            })
         })
         .collect();
     shown.truncate(DOTS);
-    let scale = (SIZE / 2.0 - DOT) / RANGE;
+    let scale = (SIZE / 2.0 - DOT) / range;
     for (dot, mut node, mut color, mut vis) in &mut dots {
         match shown.get(dot.0) {
-            Some((p, kind, alert)) => {
+            Some((p, kind, dot)) => {
                 // A pet close by (they walk a few meters off) stays clear of the player mark in the middle.
                 let min = 2.0 * DOT / scale;
                 let p = &if *kind == Kind::Pet && p.length() < min {
@@ -118,18 +147,40 @@ fn radar(
                 };
                 node.left = Val::Px(SIZE / 2.0 + p.x * scale - DOT / 2.0 - 1.0);
                 node.top = Val::Px(SIZE / 2.0 + p.y * scale - DOT / 2.0 - 1.0);
-                color.0 = match kind {
-                    Kind::Dog if *alert => Color::srgb(1.0, 0.75, 0.2),
-                    Kind::Dog => Color::srgb(1.0, 0.25, 0.2),
-                    Kind::Pet => Color::srgb(0.25, 1.0, 0.35),
-                    Kind::Stranger if *alert => Color::srgb(1.0, 0.4, 0.8),
-                    Kind::Stranger => Color::srgb(0.9, 0.9, 0.8),
-                    Kind::Rival if *alert => Color::srgb(0.3, 0.85, 1.0),
-                    Kind::Rival => Color::srgb(0.8, 0.3, 1.0),
-                };
+                color.0 = *dot;
                 *vis = Visibility::Inherited;
             }
             None => *vis = Visibility::Hidden,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every group shows its side in its own colours; a stranger that noticed the player is pink, a neutral
+    /// one never is.
+    #[test]
+    fn colours_by_side() {
+        let red = Color::srgb(1.0, 0.25, 0.2);
+        let green = Color::srgb(0.25, 1.0, 0.35);
+        assert_eq!(dot_color(Kind::Dog, Side::Enemy, false), red);
+        assert_eq!(dot_color(Kind::Dog, Side::Friend, true), green);
+        assert_eq!(dot_color(Kind::Pet, Side::Friend, false), green);
+        assert_eq!(dot_color(Kind::Stranger, Side::Friend, false), green);
+        assert_eq!(
+            dot_color(Kind::Stranger, Side::Enemy, true),
+            Color::srgb(1.0, 0.4, 0.8)
+        );
+        assert_eq!(
+            dot_color(Kind::Stranger, Side::Neutral, true),
+            dot_color(Kind::Stranger, Side::Neutral, false)
+        );
+        let rivals: Vec<Color> = Side::ALL
+            .iter()
+            .map(|s| dot_color(Kind::Rival, *s, false))
+            .collect();
+        assert!(rivals[0] != rivals[1] && rivals[1] != rivals[2] && rivals[0] != rivals[2]);
     }
 }

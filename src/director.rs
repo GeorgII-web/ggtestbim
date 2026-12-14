@@ -3,7 +3,8 @@
 //! deaths. Every `EVERY` s (the first time after `WARMUP`) it picks the dogs' `Style` from a fixed menu: the local
 //! AI chooses when it is ready (the option it scores highest, see `Ai::choose`), else the rules of `rule_style`;
 //! an AI that does not answer within `AI_WAIT` s falls back to the rules too. The dogs read the style: pack
-//! count and size, tactics, stealth. A change is announced on the watch.
+//! count and size, tactics, stealth. A change is announced on the watch. The player may fix the style
+//! (`world::WorldLook::director`): it holds and nobody is asked until the director is set to auto again.
 
 use bevy::prelude::*;
 
@@ -229,9 +230,23 @@ fn direct(
     profile: Res<Profile>,
     mut ai: ResMut<Ai>,
     mut director: ResMut<Director>,
+    tuning: Res<crate::tuning::Tuning>,
 ) {
     let dt = time.delta_secs();
     let d = &mut *director;
+    // A style the player fixed (`world::WorldLook::director`) holds; nobody is asked.
+    if let Some(style) = tuning.world.director {
+        if d.style != style || d.by_ai || d.waiting.is_some() {
+            if d.style != style {
+                d.announce = Some(style);
+            }
+            d.style = style;
+            d.by_ai = false;
+            d.waiting = None;
+            d.timer = 0.0;
+        }
+        return;
+    }
     let mut decided: Option<(Style, bool)> = None;
     if let Some(w) = d.waiting.as_mut() {
         *w += dt;

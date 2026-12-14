@@ -1,0 +1,81 @@
+# Fixes of the review of steps 5 and 6, by typed lines the rules read (no AI): "no clip" is the ghost mode,
+# weather remarks change nothing, a double jump, a number with "and", a lift with nothing above, a move down
+# into the ground, director words, a weapon got by "gimme" and a part taken off it; then what the second
+# verify round found.
+say arrange
+agent {"settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0}, "say": "Quiet."}
+expect Quiet.
+
+# The player.
+say no clip
+expect-doc /settings/ghost true
+say ghost mode off
+expect-doc /settings/ghost false
+say let me jump twice
+expect-doc /settings/jumps 2
+say field of view one hundred and ten
+expect-doc /settings/field_of_view 110
+say lift me 50 meters
+expect let me fly
+say move me 20 meters down
+expect nothing lower
+shot fix-ground
+
+# The weather: a remark is no wish.
+say make it rain
+expect-doc /weather/kind "rain"
+say its snowing
+expect-doc /weather/kind "rain"
+say make the rain stronger
+expect-doc /weather/kind "rain"
+say the weather is nice
+expect-doc /weather/kind "rain"
+
+# The creatures' director.
+say hunter mode
+expect-doc /world/director "hunters"
+say lull
+expect-doc /world/director "lull"
+
+# Weapons.
+say gimme a shotgun
+expect shotgun
+say put a scope on the shotgun
+expect scope
+say remove the scope from the shotgun
+expect shotgun
+# Second verify round: a wish shared by me and the dogs, the flashlight switched, wishes the rules do not
+# read go to the agent, barrel words, a weapon carried already, the weather's strength.
+say make me and the dogs faster
+expect-doc /settings/run_speed 1.5
+expect-doc /settings/creature_speed 1.5
+say turn on the flashlight
+expect The flashlight is on.
+expect-count flashlight = 1
+say it's dark, turn off the flashlight
+expect The flashlight is off.
+expect-count flashlight = 0
+say i'm tired of the rain, make it stop
+expect The weather is clear.
+say teleport me 30 meters forward
+expect I do not understand that wish without the AI.
+say collect two artifacts
+expect I do not understand that wish without the AI.
+say make the barrels shorter
+expect length
+say make the barrel of my gun longer
+expect length
+say give me a shotgun and make me fly
+expect You can fly
+say stop flying
+expect-doc /settings/fly false
+say make it snow
+say make the snow heavier
+expect 1.5 times normal strength
+say make the rain weaker
+expect It is not raining.
+expect-doc /weather/kind "snow"
+say i love the snow, make it snow
+expect It is snowing
+shot fix-shotgun
+quit

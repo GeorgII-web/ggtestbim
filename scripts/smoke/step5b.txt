@@ -1,0 +1,203 @@
+# Step 5 (weapons by voice), part 2a: every preset by typed lines the rules read. Each is given, drawn by a
+# line, fired and seen (`p-<preset>.png`); the shotgun's pellets mark the wall, the minigun empties and
+# reloads, a rocket blows a hole in a building, a grenade bounces down the street, the laser's beam is seen
+# while it fires. The street of step5.txt: a building wall to the north-east.
+say arrange the stage
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+wait 2
+expect-count weapons = 2
+tp 60 0.5 30
+look 90 -10
+wait 1
+expect-count carves = 0
+
+# Every weapon there is room for: ten presets join the pistol and the artifact gun.
+say give me every weapon
+expect You have a shotgun on key
+expect-count weapons = 12
+expect-count equipped:pistol = 1
+say give me every weapon
+expect-count weapons = 12
+
+# The pistol and the artifact gun.
+say take the pistol
+expect-count equipped:pistol = 1
+click
+expect-count shots = 1
+shot p-pistol
+say give me 3 artifacts
+say switch to the artifact gun
+expect You hold the artifact gun.
+expect-count equipped:artifact-gun = 1
+wait 0.4
+click
+expect-count carried = 2
+shot p-artifact-gun
+
+# The shotgun: one shot, many pellet marks on the wall.
+say use the shotgun
+expect-count equipped:shotgun = 1
+wait 0.5
+click
+expect-count marks >= 5
+shot p-shotgun
+
+say equip the rifle
+expect-count equipped:rifle = 1
+wait 0.5
+click
+expect-count shots = 4
+shot p-rifle
+say switch to the sniper
+expect-count equipped:sniper = 1
+wait 0.5
+click
+expect-count shots = 5
+shot p-sniper
+
+# The minigun with a small magazine: held, it empties; R reloads it in half a second.
+say give the minigun a magazine of 20 and make it reload in half a second
+expect The minigun
+expect-doc /weapons/weapons/5/magazine 20
+expect-doc /weapons/weapons/5/reload 0.5
+say switch to the minigun
+expect-count equipped:minigun = 1
+wait 0.5
+shot p-minigun
+hold 3
+expect-count rounds = 0
+key KeyR
+wait 1
+expect-count rounds = 20
+
+say use the smg
+expect-count equipped:smg = 1
+wait 0.5
+click
+expect-count shots >= 26
+shot p-smg
+say use the revolver
+expect-count equipped:revolver = 1
+wait 0.5
+click
+shot p-revolver
+
+# A rocket into the building: a blast and a hole.
+say switch to the rocket launcher
+expect-count equipped:rocket-launcher = 1
+wait 0.5
+look 55 0
+wait 0.3
+shot p-rocket-launcher
+click
+expect-count blasts >= 2
+expect-count carves >= 1
+wait 1
+shot p-rocket-hole
+
+# A grenade down the street: it bounces, then its fuse sets it off.
+say switch to the grenade launcher
+expect-count equipped:grenade-launcher = 1
+look 90 5
+wait 0.5
+shot p-grenade-launcher
+click
+expect-count projectiles = 1
+wait 0.6
+shot p-grenade-bounce
+expect-count projectiles = 0
+expect-count blasts >= 3
+
+# The laser's beam and the plasma gun.
+look 90 -10
+say switch to the laser
+expect-count equipped:laser = 1
+wait 0.5
+press
+wait 0.3
+shot p-laser-beam
+release
+say switch to the plasma gun
+expect-count equipped:plasma-gun = 1
+wait 0.5
+click
+shot p-plasma-gun
+
+# The rest: only the pistol stays, then nine presets more.
+say take my weapons away
+expect-count weapons = 1
+expect-count equipped:pistol = 1
+say give me a cannon
+expect You have a cannon on key
+say add a friend ray
+say I want a shrink ray
+say give me a growth ray
+say give me a push gun
+say add a sword
+say give me a club
+say give me a healing gun
+say add a rage ray
+expect-count weapons = 10
+say switch to the cannon
+expect-count equipped:cannon = 1
+wait 0.5
+click
+shot p-cannon
+say switch to the friend ray
+expect-count equipped:friend-ray = 1
+wait 0.5
+click
+shot p-friend-ray
+say switch to the shrink ray
+expect-count equipped:shrink-ray = 1
+wait 0.5
+click
+shot p-shrink-ray
+say switch to the growth ray
+expect-count equipped:growth-ray = 1
+wait 0.5
+click
+shot p-growth-ray
+say switch to the push gun
+expect-count equipped:push-gun = 1
+wait 0.5
+click
+shot p-push-gun
+say switch to the sword
+expect-count equipped:sword = 1
+wait 0.5
+click
+shot p-sword
+say switch to the club
+expect-count equipped:club = 1
+wait 0.5
+click
+shot p-club
+say switch to the healing gun
+expect-count equipped:healing-gun = 1
+wait 0.5
+click
+shot p-healing-gun
+say switch to the rage ray
+expect-count equipped:rage-ray = 1
+wait 0.5
+click
+shot p-rage-ray
+say next weapon
+expect-count equipped:pistol = 1
+
+# Dropping, keeping one, a weapon not carried, normal weapons.
+say drop the club
+expect The club is gone.
+expect-count weapons = 9
+say use the shotgun
+expect You carry no shotgun.
+expect-count equipped:pistol = 1
+say only the sword
+expect-count weapons = 1
+expect-count equipped:sword = 1
+say normal weapons
+expect-count weapons = 2
+expect-count equipped:pistol = 1
+dump

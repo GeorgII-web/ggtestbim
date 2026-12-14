@@ -1,0 +1,121 @@
+# Evaluation of the AI agent's path: 30 wishes the rules leave unread or read only in part, each with the JSON
+# answer a small model (Claude Haiku) gave to the game's real prompt (`prompt <wish>`), carried out as the
+# agent's answer, and what the wish means checked in the document and the world. Areas: creatures (kinds,
+# bodies, sizes, sides), the city's look and form, destruction, weapons, the world (cars, weather, sound),
+# the player (jumping, teleports, flying), things on call, the rules of a game, saving and loading, compound
+# wishes and sloppy speech. The rules' part of each line is done first here (the AI is off in a scripted run).
+say turn the dogs into fire breathing lizards the size of a bus
+agent {"set": {}, "creatures": [{"name": "lizard", "size": 8}], "say": "There are no dogs in the game, so the lizards are now bus-sized; creatures cannot breathe fire."}
+expect-doc /creatures/kinds/0/name lizard
+expect-doc /creatures/kinds/0/size 8
+say I want an army of tiny robot ants that fight on my side
+agent {"set": {}, "creatures": [{"name": "robot ant", "base": "ant", "size": 0.3, "metal": true, "side": "friend", "share": 0}], "do": [{"spawn": {"kind": "robot ant", "count": 30, "side": "friend"}}], "say": "An army of 30 tiny robot ants is coming to fight on your side."}
+expect-doc /creatures/kinds/1/name robot ant
+expect-doc /creatures/kinds/1/metal true
+expect-doc /creatures/kinds/1/side friend
+expect-count kind:robot-ant > 0
+say give the bears six legs and make them glow like fireflies
+agent {"set": {}, "creatures": [{"name": "bear", "base": "bear", "legs": 6, "glow": 1}], "say": "There were no bears, so I added a six-legged bear that glows like a firefly."}
+expect-doc /creatures/kinds/2/name bear
+expect-doc /creatures/kinds/2/legs 6
+expect-doc /creatures/kinds/2/glow 1
+say make the spiders as fast as a car but weaker
+agent {"set": {}, "creatures": [{"name": "spider", "base": "spider", "speed": 3, "bite": 0.5, "health": 0.5}], "say": "There were no spiders, so I added them: fast, with half the bite and health."}
+expect-doc /creatures/kinds/3/speed 3
+expect-doc /creatures/kinds/3/health 0.5
+say the wolves should ignore me unless I shoot them
+agent {"set": {}, "creatures": [{"name": "wolf", "base": "wolf", "side": "neutral"}], "say": "There were no wolves, so I added neutral ones; they turn hostile only when you shoot them."}
+expect-doc /creatures/kinds/4/name wolf
+expect-doc /creatures/kinds/4/side neutral
+say paint the town like a candy store
+agent {"set": {}, "city": {"palette": "candy"}, "say": "The town now has a candy store palette."}
+expect-doc /city/textures/walls stripes
+expect-doc /city/colors/streets "#d474b4"
+say make the buildings look like old stone temples
+agent {"set": {}, "city": {"colors": {"walls": "beige"}, "textures": {"walls": "stone"}, "shine": {"walls": 0}}, "say": "The buildings are now matte beige stone, like old temples."}
+expect-doc /city/textures/walls stone
+say I want the streets to be rivers of lava
+agent {"set": {}, "city": {"colors": {"streets": "orange", "water": "orange"}, "glow": {"streets": 4, "water": 4}}, "say": "The streets and rivers now glow orange like lava."}
+expect-doc /city/colors/streets orange
+expect-doc /city/glow/streets 4
+say make the city taller than ever with pointy roofs everywhere
+agent {"set": {"building_height": 3}, "city": {"form": {"max_floors": 60, "roofs": "spire"}}, "say": "The buildings are three times taller, towers reach 60 floors, and every roof is pointed; the frame rate may drop."}
+expect-doc /settings/building_height 3
+expect-doc /city/form/max_floors 60
+expect-doc /city/form/roofs/spire 1
+say fewer windows and grey concrete everywhere
+agent {"set": {}, "city": {"form": {"windows": {"share": 0.25}}, "colors": {"walls": "grey", "floors": "grey", "streets": "grey", "paving": "grey", "stone": "grey", "stairs": "grey", "interior": "grey"}, "textures": {"walls": "concrete", "floors": "concrete", "streets": "concrete", "paving": "concrete", "stone": "concrete", "stairs": "concrete", "interior": "concrete"}}, "say": "Fewer windows and grey concrete everywhere."}
+expect-doc /city/form/windows/share 0.25
+expect-doc /city/colors/walls grey
+expect-doc /city/textures/walls concrete
+say wreck everything around me
+agent {"set": {}, "do": ["level_city", {"earthquake": "strong"}], "say": "The buildings near you come down, and the ground shakes hard."}
+expect-count blasts > 0
+say the houses should be made of glass and shatter easily
+agent {"set": {"collapse": 2}, "say": "This game has no glass look for houses, so weak overhangs now fall too and houses break more easily."}
+expect-doc /settings/collapse 2
+say let fire rain from the sky
+agent {"set": {}, "do": [{"meteors": 12}], "say": "Twelve meteors are falling from the sky."}
+expect-count blasts > 1
+say give me something that shoots lightning
+agent {"set": {}, "weapons": [{"name": "lightning gun", "base": "laser", "color": "cyan"}], "equipped": "lightning gun", "say": "You have a lightning gun in hand now."}
+expect-count equipped:lightning-gun = 1
+say make my gun spray bullets like a firehose
+agent {"set": {}, "weapons": [{"name": "pistol", "automatic": true, "rate": 30, "pellets": 5, "spread": 0.3, "magazine": 100}], "say": "Your gun now sprays a steady stream while you hold the trigger."}
+expect-doc /weapons/weapons/0/automatic true
+expect-doc /weapons/weapons/0/rate 30
+say a rocket launcher with way bigger explosions please
+agent {"set": {}, "weapons": [{"name": "rocket launcher", "blast": 15}], "say": "The rocket launcher now makes a much bigger explosion."}
+expect-doc /weapons/weapons/3/name rocket launcher
+expect-doc /weapons/weapons/3/blast 15
+say I want a thunderstorm at night
+agent {"set": {}, "weather": {"kind": "storm"}, "do": [{"hour": 23}], "say": "A thunderstorm is coming, and it is night."}
+expect-doc /weather/kind storm
+expect-count weather:storm = 1
+say get rid of all the traffic
+agent {"set": {"cars": 0}, "say": "No new cars will drive on the streets now."}
+expect-doc /settings/cars 0
+say make everything quieter
+agent {"set": {"volume": 0.5}, "say": "Sounds are now half as loud."}
+expect-doc /settings/volume 0.5
+say the cars should be huge monster trucks that drive like crazy
+agent {"set": {"car_speed": 2}, "say": "The cars are already at the largest truck size, so they drive twice as fast."}
+expect-doc /settings/car_size 3
+expect-doc /settings/car_speed 2
+say let me jump over houses
+agent {"set":{"jump_height":4,"gravity":0.5},"say":"Your jump is four times higher and gravity is halved, so you can clear houses."}
+expect-doc /settings/jump_height 4
+say take me somewhere high where I can see the whole city
+agent {"set":{},"do":[{"teleport":"highest"}],"say":"Taking you to the highest point, where you can see the whole city."}
+expect-count height > 100
+say I want to fly like superman
+agent {"set":{"fly_speed":4},"say":"You already fly, and now you are four times faster, like Superman."}
+expect-doc /settings/fly true
+expect-doc /settings/fly_speed 4
+say I need a couple of bodyguards who follow me everywhere
+agent {"set":{"pets":2},"say":"Two pets will follow you everywhere and fight the hostile creatures."}
+expect-doc /settings/pets 2
+say I want a game where I have to survive ten minutes with only one life
+agent {"set":{},"rules":{"goal":"survive","count":10,"lives":1},"say":"Survive ten minutes with one life."}
+expect-doc /rules/goal survive
+expect-doc /rules/count 10
+expect-doc /rules/lives 1
+say keep this world as my lava town
+agent {"set":{"save_game":"lava town"},"say":"Saved this world as lava town."}
+expect-title WATCH - lava town
+say night, thick fog, zombies everywhere and a shotgun
+agent {"set": {"fog_distance": 0.3}, "creatures": [{"name": "zombie", "side": "enemy"}], "equipped": "shotgun", "do": [{"hour": 0}], "say": "Night, thick fog, hunting zombies, and the shotgun in your hands."}
+expect-doc /settings/fog_distance 0.3
+expect-doc /creatures/kinds/5/name zombie
+expect-count equipped:shotgun = 1
+say make it a peaceful sunny day with no enemies and green trees
+agent {"set":{"hour":12},"sides":{"everyone":"neutral"},"say":"A peaceful sunny day: everyone is neutral now, and the trees are already green."}
+expect-doc /sides/strangers neutral
+say maek the dogz purpel and fastr pls
+agent {"set":{},"creatures":[{"name":"dog","base":"dog","color":"purple","speed":1.5}],"say":"Added purple, faster dogs."}
+expect-doc /creatures/kinds/6/color purple
+say bring back my lava town
+agent {"set": {}, "load_game": "lava town", "say": "Loading the saved lava town."}
+expect-doc /name lava town
+expect-doc /settings/fog_distance 1
+expect-count kinds = 5

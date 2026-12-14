@@ -1,10 +1,12 @@
 //! Health: a bar at the bottom left (green, yellow, red), a red flash on every hit, regeneration
 //! (`REGEN` per second, times the player's setting, after `REGEN_AFTER` seconds without damage) and death: at 0 the screen goes dark red
 //! with "You died" for `DEAD_TIME` seconds (no control meanwhile), then the player respawns at the spawn point with full health.
+//! Full health is the player's (`Player::max_health`, 100 × `Knob::MaxHealth`): the bar, its number and the
+//! regrowth follow it.
 
 use bevy::prelude::*;
 
-use crate::player::{MAX_HEALTH, Player};
+use crate::player::Player;
 use crate::sound::{Sfx, SoundQueue};
 
 pub struct HealthPlugin;
@@ -61,6 +63,7 @@ fn setup_health(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
+            crate::hud::HudPart(crate::tuning::Knob::HealthBar),
         ))
         .with_children(|c| {
             c.spawn((
@@ -86,6 +89,7 @@ fn setup_health(mut commands: Commands) {
             ..default()
         },
         HealthText,
+        crate::hud::HudPart(crate::tuning::Knob::HealthBar),
     ));
     commands.spawn((
         Node {
@@ -129,6 +133,7 @@ fn health(
     if *last == 0.0 && dead.is_none() {
         *last = player.health;
     }
+    show_bar(player.health, player.max_health(), &mut fill, &mut text);
     if let Some(t) = dead {
         *t += dt;
         overlay.0 = Color::srgba(0.25, 0.0, 0.0, 0.85);
@@ -153,22 +158,54 @@ fn health(
     }
     player.since_hurt += dt;
     if player.since_hurt > REGEN_AFTER() {
-        player.health =
-            (player.health + REGEN() * tuning.get(crate::tuning::Knob::Regen) * dt).min(MAX_HEALTH);
+        player.health = (player.health + REGEN() * tuning.get(crate::tuning::Knob::Regen) * dt)
+            .min(player.max_health());
     }
     *last = player.health;
     *flash = (*flash - dt * 1.5).max(0.0);
     overlay.0 = Color::srgba(0.7, 0.0, 0.0, *flash * 0.5);
 
-    let k = player.health / MAX_HEALTH;
-    let (node, color) = &mut *fill;
-    node.width = Val::Percent(k * 100.0);
-    color.0 = if k > 0.6 {
+    show_bar(player.health, player.max_health(), &mut fill, &mut text);
+}
+
+/// The bar's width in percent, its colour and its number for a health out of a full one (0 while dead).
+fn bar(health: f32, full: f32) -> (f32, Color, String) {
+    let health = health.max(0.0);
+    let k = (health / full).clamp(0.0, 1.0);
+    let color = if k > 0.6 {
         Color::srgb(0.3, 0.8, 0.3)
     } else if k > 0.3 {
         Color::srgb(0.9, 0.75, 0.2)
     } else {
         Color::srgb(0.9, 0.2, 0.15)
     };
-    text.0 = format!("{:.0}", player.health);
+    (k * 100.0, color, format!("{health:.0}"))
+}
+
+/// Shows the health on the bar and its number, every frame, also on the death screen.
+fn show_bar(
+    health: f32,
+    full: f32,
+    fill: &mut (Mut<Node>, Mut<BackgroundColor>),
+    text: &mut Mut<Text>,
+) {
+    let (width, color, number) = bar(health, full);
+    fill.0.width = Val::Percent(width);
+    fill.1.0 = color;
+    text.0 = number;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The death screen's bar is empty and red, never the full bar of the frame before.
+    #[test]
+    fn dead_bar_is_empty() {
+        let (width, color, number) = bar(-12.0, 100.0);
+        assert_eq!(width, 0.0);
+        assert_eq!(color, Color::srgb(0.9, 0.2, 0.15));
+        assert_eq!(number, "0");
+        assert_eq!(bar(100.0, 100.0).0, 100.0);
+    }
 }

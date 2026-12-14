@@ -1,5 +1,5 @@
 //! The watch's game knowledge ("skills"): short cards on how the game really works (dogs, strangers, night,
-//! artifacts, weapons, tools, the director, saving games), with the numbers the code uses. A question gets the cards whose
+//! artifacts, weapons, tools, the director, saving games, the city and its form, the city's look, weather, cars and the rest of the world), with the numbers the code uses. A question gets the cards whose
 //! keywords it mentions (at most `MAX_CARDS`, the prompt stays short: the model reads ~40 tokens a second);
 //! a tip gets a card picked at random from the ones that fit the moment, a random tone, and an instruction to
 //! say something new.
@@ -15,7 +15,7 @@ pub(crate) struct Card {
     pub(crate) text: &'static str,
 }
 
-pub(crate) const CARDS: [Card; 15] = [
+pub(crate) const CARDS: [Card; 23] = [
     Card {
         topic: "other players",
         keywords: &[
@@ -23,8 +23,8 @@ pub(crate) const CARDS: [Card; 15] = [
             "squad", "team", "surround", "shoot", "shooting", "gunmen", "people", "others",
         ],
         text: "Other players carry pistols and ropes. Red jackets with a red armband are enemies (violet on the \
-radar), blue with a cyan band are friends (cyan on the radar; your bullets pass them). They shoot dogs, \
-strangers and each other, collect artifacts (kill one and walk to its body to take them) and many hide in \
+radar), blue with a cyan band are friends (cyan on the radar; your bullets pass them), grey with a yellow \
+band neutral (shoot one and those near it turn on you). Friends and enemies shoot their foes, collect artifacts (kill one and walk to its body to take them) and many hide in \
 buildings at night. Enemies that see you tell their squad; a squad spreads round you from cover and closes \
 the ring, and when you are indoors one comes in while the rest hold outside. Running, jumping and crouching \
 make you harder to hit; they reload after 15 shots.",
@@ -92,7 +92,32 @@ one small, weaker pack. Daylight is the time for long trips and pits.",
         text: "Strangers are tall dark watchers at windows, corners and roofs. They notice you within 25 m by \
 day and 12 m at night, half that crouched, 60 m on a rope, 70 m with the flashlight, or when they hear you. \
 Pink on the radar means one noticed you, and then every dog knows where you are. They never fight; 3 pistol \
-hits kill one.",
+hits kill one. Neutral strangers call nobody until you shoot one; friendly ones have green eyes, stay out and \
+whistle the hunting creatures away from you.",
+    },
+    Card {
+        topic: "sides",
+        keywords: &[
+            "side", "sides", "neutral", "ally", "allies", "allied", "hostile", "provoke",
+            "provoked", "fight", "fights", "friendly", "peaceful", "tame", "friends", "enemies",
+            "rally", "peace", "war",
+        ],
+        text: "Every creature kind, the strangers and the other players have a side: enemy, neutral or friend, \
+or a mix. Enemies hunt you; friends hunt the enemies within sight, come when you are in trouble and never \
+bite you (your bullets pass them unless friendly fire is on); neutrals wander and only fight back. Shoot a \
+neutral and its pack or the neutral players near it turn hostile for good, unless provoking is off: then \
+they run. Creatures fight for real: the bigger one bites harder. Eyes and radar: red enemies, amber \
+neutrals, green friends. Strangers: neutral ones call nobody, friendly ones whistle hunters away; other \
+players: friends fight your enemies, neutrals shoot back only at who shot them. Ask by voice: \"make the \
+spiders friendly\", \"make the dogs neutral\", \"the bears are my enemies\", \"half of the spiders are \
+friendly\", \"make the strangers friendly\", \"make the players neutral\", \"everyone is my friend\", \
+\"world peace\", \"war\", \"spawn five friendly bears\" or \"spawn four bears on my side\" (that pack \
+only; \"make the bears hostile\" turns it too), \"give me a friendly dragon\", \"add friendly cats\" (a new \
+kind on that side), \"make the bears friendly and everyone else neutral\", \"friendly fire on\", \
+\"neutrals never fight back\"; \"kill the enemies\" kills only the hostile ones. \"Friends, to me\", \
+\"protect me\" or \"everybody help me\" calls every \
+friend within 150 m to stay near you for 30 s. \"Who is on my side?\" names every group's side; \"undo\" \
+or \"cancel that\" takes a wrong change back.",
     },
     Card {
         topic: "artifacts and pits",
@@ -118,9 +143,95 @@ retreat more readily when you carry several. Pits have one way down, so dogs can
             "pistol", "shoot", "shot", "weapon", "damage", "health", "heal", "hurt", "ammo",
             "reload",
         ],
-        text: "The pistol (key 1) does 25 damage: a stranger takes 3 hits, a dog 1 to 7 (night dogs and \
-big ones are tougher). Each shot is heard 90 m away. Health regrows slowly after 8 s without damage. A fall \
-of more than about one storey hurts.",
+        text: "The weapon in hand shows at the bottom right with its key and rounds; R reloads. The pistol \
+(key 1) does 25 damage a hit: a stranger takes 3 hits, a dog 1 to 7 (night dogs and big ones are tougher); \
+the artifact gun (key 2) uses one carried artifact a shot and kills at once. Shotguns, rifles, miniguns, \
+rockets, grenades, beams and blades each hit their own way; a rocket or grenade blasts what is near where it \
+ends and can hurt you too. Each shot is heard as far as its weapon is loud (a pistol 90 m, a silent one not \
+at all). Health regrows slowly after 8 s without damage, a healing gun heals friends. A fall of more than \
+about one storey hurts.",
+    },
+    Card {
+        topic: "the arsenal",
+        keywords: &[
+            "weapons", "gun", "guns", "arsenal", "shotgun", "minigun", "rifle", "sniper", "rocket",
+            "rockets", "grenade", "grenades", "laser", "beam", "sword", "club", "ray", "melee",
+            "revolver", "cannon", "plasma",
+        ],
+        text: "You carry the pistol on key 1 and the artifact gun on key 2 (one artifact a shot, it kills at \
+once); keys 1 to 9 draw the weapon on that key, pressed again the next one on it. Up to 12 weapons: shotgun \
+(pellets), rifle, sniper (with a scope), minigun and smg (hold the button), revolver, rocket launcher and \
+cannon (blast on contact), grenade launcher (grenades bounce and go off after 2.5 s), laser (a beam while \
+held), plasma gun, sword and club (close range), friend ray (makes a creature's pack, a stranger or a player \
+your friend), rage ray, shrink and growth rays, push gun and healing gun (heals your friends). Say \"give me \
+a rocket launcher\", \"give me every weapon\", \"next weapon\", \"take my weapons away\", \"normal \
+weapons\". Any weapon changes by voice: \"make the pistol automatic\", \"pistol with 50 rounds\", \"faster \
+fire rate\", \"no recoil\", \"instant reload\", \"put a scope on the pistol\", \"make the pistol \
+silent\", \"make my gun shoot rockets\", \"make my gun kill with one shot\", \"make the pistol red\", \"a \
+gun that makes creatures friendly\", \"shrink ray\", \"create a gun called shredder: a minigun with \
+explosive bullets and three barrels\", \"rename the pistol to old faithful\", \"reset the pistol\"; \
+\"switch to\" a weapon draws it, \"remove\" drops it. Other players carry the pistol unless given another: \
+\"give the other players shotguns\". A weapon on key 4 takes the light stick's key; infinite ammo keeps \
+every magazine full.",
+    },
+    Card {
+        topic: "blasts",
+        keywords: &[
+            "blast",
+            "blasts",
+            "bomb",
+            "bombs",
+            "explode",
+            "explosion",
+            "debris",
+            "wreck",
+            "wrecks",
+            "smash",
+            "crater",
+            "dynamite",
+            "grenade",
+        ],
+        text: "B throws a bomb that blasts 1.5 s later and cuts a 3 m hole in whatever it lies on. The \
+artifact gun's shot (key 2, one artifact each) blasts a 2.5 m hole where it hits, so you can open a wall or \
+a floor anywhere. A blast hurts and throws back everything near it, less with the distance and not behind \
+solid cover; your own blasts hurt you too unless self damage is off, and spare friends and pets unless \
+friendly fire is on. Creatures caught in it die or are thrown back, cars become burning wrecks and one hit hard explodes a \
+moment later (a chain). Debris flies, lies 20 s and hurts when it hits you fast. Creatures of size 5 and \
+more smash through buildings as they walk. Settings: destructible, blast size and damage, debris amount and \
+life, self damage, chain reactions, the smallest size that smashes, bullets that blast (0-3 m) and the \
+artifact gun's blast. Falling floors crush what is under them.",
+    },
+    Card {
+        topic: "destruction",
+        keywords: &[
+            "destroy",
+            "destruction",
+            "destructible",
+            "indestructible",
+            "collapse",
+            "collapses",
+            "earthquake",
+            "meteor",
+            "meteors",
+            "flatten",
+            "rebuild",
+            "repair",
+            "demolish",
+            "blow",
+            "rubble",
+            "ruins",
+        ],
+        text: "Walls, floors, stairs and roofs can all be destroyed, and what loses its support falls and \
+breaks into rubble. Say \"blow that up\" or \"a huge explosion over there\" for a blast where you look \
+(small 1.5 m, normal 3, big 6, huge 12, nuclear 30, or \"a ten meter explosion\"); \"destroy that \
+building\" brings the building you look at down, \"start an earthquake\" shakes the ground and breaks \
+buildings within 100 m (weak, normal or strong), \"meteor shower\" drops 12 meteors around you, \"drop a \
+meteor on that building\" one there, \"blow up the dogs\" bombs the nearest group of them in view, \"level \
+the city\" destroys every building near you, \"rebuild the city\" repairs everything. Settings: \"make \
+buildings indestructible\", \"nothing collapses\" (buildings are blasted storey by storey instead), \"weak \
+buildings\", \"bigger explosions\", \"more debris\", \"debris stays longer\", \"explosive bullets\", \
+\"explosions do not hurt me\", \"big creatures smash buildings\"; low gravity slows debris and falls. Damage \
+is never saved and undo does not bring it back; a rebuild, a new game or a new part of the city repairs it.",
     },
     Card {
         topic: "tools",
@@ -147,17 +258,32 @@ strangers notice you from 70 m. Crouching (Ctrl) quiets your steps and fits you 
             "control", "power", "say", "cheat", "settings", "gravity", "god", "setting",
         ],
         text: "By voice (hold Tab) or text the player can change any setting: the creatures' number, pack \
-size, speed, bite, health, sight, leaps, smartness, barking, size, species, fur and eye colour, tame creatures \
-and pets; strangers; run speed, jump, gravity, god mode, health regrowth; infinite ammo, pistol damage; the \
+size, speed, bite, health, sight, leaps, smartness, barking, size, species, fur and eye colour, the sides \
+(friends, neutral, enemies) and pets; strangers; run speed, jump, gravity, god mode, health regrowth; infinite ammo, pistol damage; the \
 speed and time of day, fog, light sticks, flashlight; the city (building height, number of buildings, \
 towers, pits and their depth, bridges, wings, hills); heal, give artifacts, tree colours and \"reset \
-everything\". Kinds of creatures by name: \"add giant spiders\" brings a kind next to the others, \"give the \
+everything\". The city's look: \"make all buildings red\", \"blue and yellow buildings\", \"neon city\", \
+\"make the streets glow\", \"make the sky green\", \"brighter nights\", \"natural colours back\". The \
+city's form (it is rebuilt at once): \"make the buildings pyramids\", \"half ruins half pyramids\", \"pointed \
+roofs\", \"no windows\", \"giant trees\", \"skyscrapers everywhere\", \"normal city again\". Kinds of creatures by name: \"add giant spiders\" brings a kind next to the others, \"give the \
 spiders ten legs\", \"make the dogs metal\", \"make the spiders faster\" and \"more spiders than dogs\" change \
 one kind, \"turn the spiders into wolves\" makes it another, \"reset the spiders\" makes it as designed \
 again, \"remove the spiders\" takes it away, \"only spiders\" all the others; \"spawn five spiders\" or \
 \"give me five spiders\" puts them in front of the player now, \"kill all creatures\" drops the living ones, \
-\"give me a pet dragon\" makes the pets dragons. Several wishes fit in one line: \"make the dogs purple and \
-the spiders green\". A line that asks how or why is answered and never carried out. Games are kept \
+\"kill everything except the spiders\" spares those, \
+\"give me a pet dragon\" makes the pets dragons, \"make my pets glow\" changes the kind the pets are. \
+Sides: \"make the spiders friendly\", \"everyone is my friend\", \"world peace\", \"spawn five friendly \
+bears\", \"friends, to me\", \"come here\". Destruction: \"blow that up\", \"destroy that \
+building\", \"start an earthquake\", \"meteor shower\", \"level the city\", \"rebuild the city\", \"make \
+buildings indestructible\". Weapons: \"give me a shotgun\", \"make the pistol automatic\", \"give me \
+every weapon\", \"normal weapons\". The world, your body and the rules: \"make it rain\", \"more \
+cars\", \"hide the radar\", \"let me fly\", \"make me a giant\", \"take me to the roof\", \"spawn three enemy \
+players\", \"the goal is to collect ten artifacts\", \"three lives\", \"restart the round\". A wrong change is taken back by \"undo\" or \"cancel that\" (up to \
+20 steps), \"redo\" does it again. \
+Several wishes fit in one line: \"make the dogs purple and \
+the spiders green\", \"remove the dogs, keep the spiders\". A line that asks how or why, or only says how \
+things are or what the creatures do, is answered and never carried out; a short wish after such a remark \
+is: \"the dogs are too slow, more speed please\". Games are kept \
 the same way: \"save game as lava world\", \"load game lava world\", \"list \
 games\", \"delete game lava world\" and \"new game\". Simple wishes act at once; the AI agent handles any \
 other wish, even several at once.",
@@ -181,12 +307,65 @@ other wish, even several at once.",
             "hills",
             "flat",
             "skyscraper",
+            "skyscrapers",
+            "pyramid",
+            "pyramids",
+            "ruin",
+            "ruins",
+            "stilts",
+            "bunker",
+            "bunkers",
+            "spire",
+            "spires",
+            "gable",
+            "roofs",
+            "windows",
+            "parks",
+            "plazas",
+            "shape",
         ],
         text: "The city can be reshaped by voice: building height (up to 3 times), how many blocks hold \
 buildings instead of plazas and parks, how many towers of 10-18 floors, how many pits and how deep, bridges \
-and corridors between buildings, wings (L, T, U and cross shapes), terraced hills or a flat city. A change \
-rebuilds the city around the player at once and puts the player on the nearest street; strangers and \
-artifacts start over. Dogs reach roofs up to about 70 m high.",
+and corridors between buildings, wings (L, T, U and cross shapes), terraced hills or a flat city. Its form \
+too: building styles mixed by weight (plain blocks, stepped with walkable terraces, pyramids, slender \
+towers, buildings on stilts with an open ground floor, low bunkers with slit windows, ruins without a roof), \
+roofs (flat, tiers, spires, gables, open without a parapet), window size and how many (or none), door width, \
+how much of its block a building fills, the tallest buildings up to 60 floors, trees per park and their size \
+up to giant, benches, and how many parks and plazas. Say a style: \"make the buildings pyramids\", \"ruined \
+city\", \"put the houses on stilts\", \"thin towers\", \"only bunkers\"; a mix: \"half ruins half \
+pyramids\", \"add some ruins\", \"mix all building styles\"; roofs: \"pointed roofs\", \"gable roofs\", \
+\"tiered roofs\", \"flat roofs\"; \"no windows\", \"huge windows\", \"wide doors\", \"smaller buildings\", \
+\"skyscrapers\", \"sixty floors\", \"no trees\", \"a forest\", \"giant trees\", \"more parks\", \"no \
+plazas\"; with the look in one line: \"red pyramids\", \"neon skyscrapers\"; \"normal buildings again\", \
+\"normal city again\" (form and look as designed). A change rebuilds the city around the player at once and \
+puts the player on the nearest street; strangers, creatures and artifacts start over, so \"undo\" brings the \
+form back but rebuilds the city again. Every floor and roof can be climbed by its stairs; dogs reach roofs \
+up to about 70 m high. The form is saved with the game. Every part of the city can be destroyed: a hole cut \
+into a wall, floor or street is real for everyone (walk, shoot and find a way through it); what loses its \
+hold falls straight down and lands as rubble that can be walked on, a fast falling floor punches through the \
+one below, and a tower whose ground floor is gone comes down. The collapse setting steers it: 0 nothing \
+falls, 1 as designed, 2 weak overhangs break off too. Damage is not saved: an area loaded again, a new world \
+or a rebuilt city is whole.",
+    },
+    Card {
+        topic: "the city's look",
+        keywords: &[
+            "look", "colour", "colours", "color", "colors", "paint", "palette", "theme", "neon",
+            "glow", "texture", "textures", "brick", "sky", "moon", "sun", "brighter", "darker",
+            "walls", "streets", "palettes",
+        ],
+        text: "The city's look changes at once without rebuilding it: a colour for every group of surfaces \
+(buildings, floors and roofs, streets, paving, grass, stairs, water, stone, inner walls, railings, tree \
+trunks), one colour, several in turn (\"blue and yellow buildings\") or random ones; a texture (brick, \
+wood, stone, tiles, panels, stripes...); a glow from 0 to 5 that shows best at night; a shine from matte to \
+polished. The sky has its own colours by day, at dusk and by night, and so do the fog, the sun, the moon \
+and the clouds; the sun, the moon and the light by day and by night can be made brighter or darker, up to \
+10 times. Palettes set it all at once: neon, pastel, snow, desert, lava, noir (black and white), candy, \
+jungle, toxic, sunset, ocean, gold, blood moon and autumn. Say \"make all buildings red\", \"paint the \
+walls blue and yellow\", \"black streets\", \"brick buildings\", \"glowing buildings\", \"neon city\", \
+\"a ruined city in the snow\", \"red fog\", \"brighter nights\", \"make the sky purple at night\", \
+\"make the buildings glow less\", \"turn off the glow\". \"Natural colours back\" restores the \
+designed look; the look is saved with the game.",
     },
     Card {
         topic: "creatures and pets",
@@ -255,7 +434,52 @@ the player.",
         ],
         text: "The game watches how you play. Open fighting brings Hunters: more and bigger packs that rush. \
 Hiding brings Stalkers: silent dogs that sneak in and besiege. Struggling brings a Lull with fewer dogs. \
-Mixing your style keeps them guessing.",
+Mixing your style keeps them guessing. You can also fix one style for good, or let the game choose again.",
+    },
+    Card {
+        topic: "weather, cars and the world",
+        keywords: &[
+            "weather",
+            "rain",
+            "raining",
+            "snow",
+            "snowing",
+            "storm",
+            "thunder",
+            "lightning",
+            "cloud",
+            "clouds",
+            "wind",
+            "car",
+            "cars",
+            "traffic",
+            "truck",
+            "trucks",
+            "radar",
+            "compass",
+            "crosshair",
+            "hud",
+            "screen",
+            "volume",
+            "loud",
+            "voice",
+            "view",
+        ],
+        text: "The weather can be clear, rain, snow or a storm, each up to three times as strong: rain and \
+snow fall only where the sky is open, a storm darkens the day, flashes lightning with thunder seconds later \
+(three seconds is about a kilometre) and blows the clouds fast. Clouds can be more, fewer, bigger, lower or \
+gone. Cars can be up to five times as many, faster, trucks three times their size, painted in colours that \
+take turns, parked, or reckless: then they never brake for you and a hit hurts by their speed. Strangers and \
+other players can be giants or small, strangers painted and faster or tougher. The flashlight, light sticks \
+and artifacts take any colour and brightness; up to 40 light sticks may lie. The volume, the watch's voice \
+and its speed, the radar and its range, the compass, the crosshair, the corner with fps and clock, the health \
+bar and the field of view are yours to set. All of it is saved with a game. Say it plainly: \"make it \
+rain\", \"heavy rain\", \"let it snow\", \"a thunderstorm\", \"clear weather\", \"no clouds\", \"more \
+wind\", \"more cars\", \"faster cars\", \"make the cars trucks\", \"red and yellow cars\", \"stop the \
+traffic\", \"cars do not stop for me\", \"normal cars\", \"giant strangers\", \"strangers with blue eyes\", \
+\"small players\", \"a red flashlight\", \"blue light sticks\", \"green artifacts\", \"mute the game\", \"stop \
+talking\", \"hide the radar\", \"hide the hud\", \"show everything\", \"field of view 100\", \"make the \
+packs hunters\", \"give me a break\", \"let the dogs decide again\".",
     },
     Card {
         topic: "saving games",
@@ -265,10 +489,75 @@ Mixing your style keeps them guessing.",
         ],
         text: "The game as the player changed it (settings, creatures, trees, city) is saved by voice or text: \
 \"save game as lava world\" stores every change under that name, \"save the game\" saves again under the same \
-name. \"load game lava world\" or \"open lava world\" brings a saved game back (the name may be said loosely), \
+name. \"load game lava world\" or \"open lava world\" brings a saved game back (the name may be said loosely; going back to it by its exact name works too), \
 \"list games\" or \"which games do I have\" names them, \"delete game lava world\" removes one, and \"new game\" \
 puts everything back to the design. The game saved or loaded last comes back at the next start. The watch's \
 title shows the game's name, with a star while changes are unsaved.",
+    },
+    Card {
+        topic: "your body, flying and teleports",
+        keywords: &[
+            "fly",
+            "flying",
+            "ghost",
+            "teleport",
+            "teleports",
+            "teleporting",
+            "tiny",
+            "smaller",
+            "taller",
+            "jumps",
+            "summon",
+            "anywhere",
+            "body",
+        ],
+        text: "You can be a third of your size or four times it (your eyes, your body, your steps and jumps \
+grow with you; grown in a narrow place you stand on what is above), have up to ten times the health, jump up \
+to five times in the air, walk faster or slower, and fall without harm. Flying has no gravity: WASD along the \
+view, Space up, Ctrl down, up to ten times your running speed, and walls still stop you; ghost mode flies \
+through walls and floors, and when it ends inside a wall you stand on top. Dogs, strangers and other players \
+wait on the ground under you. The watch takes you to where you look, onto a roof, to the highest place within \
+300 m, to the street, to a pit's rim or floor, next to an artifact, some metres in a direction or up, or back \
+to the start, and says where you are; only within about 150 m, where the world is. It brings enemy, neutral \
+or friendly players, strangers, cars, artifacts and light sticks in front of you (up to 30 at once), and takes \
+the cars, strangers or players away. A teleport or what was brought cannot be undone. Say it plainly: \"make \
+me a giant\", \"make me tiny\", \"normal size\", \"give me 500 health\", \"double jump\", \"no fall \
+damage\", \"let me fly\", \"fly faster\", \"land\", \"ghost mode\", \"put me on top of that building\", \
+\"take me to the highest tower\", \"take me to a pit\", \"take me to the nearest artifact\", \"move me 100 \
+meters north\", \"take me home\", \"spawn three enemy players\", \"bring two friendly soldiers\", \"spawn \
+ten cars\", \"drop five artifacts here\", \"remove all cars\", \"remove the strangers\".",
+    },
+    Card {
+        topic: "goals and rules of a game",
+        keywords: &[
+            "goal",
+            "goals",
+            "round",
+            "rounds",
+            "rules",
+            "lives",
+            "life",
+            "win",
+            "won",
+            "lose",
+            "limit",
+            "permadeath",
+            "objective",
+            "mission",
+            "own",
+            "game",
+        ],
+        text: "A game can have rules: a goal (collect artifacts, kill creatures or one kind, kill players, \
+survive some minutes, climb some metres), a time limit, a number of lives, the hour, health and artifacts you \
+start with, and whether a new round starts in a new world when it ends. A change of the rules starts a new \
+round. The goal's progress shows under the compass, the end screen five seconds; the rules are saved with a \
+game, the progress is not. Say it plainly: \"the goal is to collect ten artifacts\", \"win by killing twenty \
+spiders\", \"survive for five minutes\", \"I win when I reach 200 meters\", \"no goal\", \"a time limit \
+of three minutes\", \"no time limit\", \"three lives\", \"permadeath\", \"endless lives\", \"the game \
+starts at midnight\", \"start with 50 health\", \"restart the round\"; \"what is my goal?\" is answered \
+at once. To make a game of your own, start from \"new game\", say the world and the rules (\"snow city\", \
+\"giant spiders\", \"the goal is to collect two artifacts\", \"three lives\"), then \"save game as spider \
+winter\"; \"load game spider winter\" plays it again.",
     },
 ];
 
@@ -365,6 +654,30 @@ mod tests {
         assert_eq!(topics("where are the artifacts")[0], "artifacts and pits");
         assert_eq!(topics("how do I save a game?")[0], "saving games");
         assert_eq!(topics("which game is this")[0], "saving games");
+        assert_eq!(topics("which side are the spiders on?")[0], "sides");
+        assert_eq!(topics("can the city glow like neon?")[0], "the city's look");
+        assert_eq!(topics("which palettes are there")[0], "the city's look");
+        assert_eq!(topics("how do I throw a bomb?")[0], "blasts");
+        assert_eq!(topics("does the debris of a blast hurt")[0], "blasts");
+        assert_eq!(topics("can I destroy buildings?")[0], "destruction");
+        assert_eq!(topics("how do I blow things up?")[0], "destruction");
+        assert_eq!(topics("which guns can I have?")[0], "the arsenal");
+        assert_eq!(topics("what does the shrink ray do")[0], "the arsenal");
+        assert_eq!(topics("what does an earthquake do")[0], "destruction");
+        assert_eq!(topics("can I fly?")[0], "your body, flying and teleports");
+        assert_eq!(
+            topics("how do I win a round")[0],
+            "goals and rules of a game"
+        );
+        assert_eq!(
+            topics("how do I make a game of my own?")[0],
+            "goals and rules of a game"
+        );
+        assert_eq!(topics("how do I save a game?")[0], "saving games");
+        assert_eq!(
+            topics("how do I teleport?")[0],
+            "your body, flying and teleports"
+        );
         assert!(topics("hello").is_empty());
         assert!(cards_for("night dogs pack attack rope artifacts").len() <= MAX_CARDS);
     }
@@ -421,6 +734,122 @@ mod tests {
         assert!(ops.iter().any(|op| matches!(op, GameOp::Delete(_))));
         assert!(ops.iter().any(|op| matches!(op, GameOp::New)));
         assert!(said.len() > ops.len(), "the other commands are quoted too");
+    }
+
+    /// What the card on destruction quotes is read whole by the rules (with dogs), and a question about it
+    /// stays a question.
+    #[test]
+    fn destruction_card_quotes_commands() {
+        let tuning = crate::tuning::Tuning::default();
+        let card = CARDS
+            .iter()
+            .find(|c| c.topic == "destruction")
+            .expect("the card");
+        let quotes: Vec<&str> = card.text.split('"').skip(1).step_by(2).collect();
+        assert!(quotes.len() >= 15, "{quotes:?}");
+        for line in quotes {
+            let reading = crate::commands::read(line, &tuning);
+            assert!(
+                reading.whole && !reading.commands.is_empty(),
+                "\"{line}\" is no command: {reading:?}"
+            );
+        }
+        for q in ["can I destroy buildings?", "how do I blow things up?"] {
+            assert!(crate::commands::read(q, &tuning).commands.is_empty(), "{q}");
+        }
+    }
+
+    /// What the card on the arsenal quotes is read whole by the rules (in the designed game), except "switch
+    /// to" and "remove", which are no lines of their own.
+    #[test]
+    fn arsenal_card_quotes_commands() {
+        let tuning = crate::tuning::Tuning::default();
+        let card = CARDS
+            .iter()
+            .find(|c| c.topic == "the arsenal")
+            .expect("the card");
+        let quotes: Vec<&str> = card.text.split('"').skip(1).step_by(2).collect();
+        assert!(quotes.len() >= 18, "{quotes:?}");
+        for line in quotes
+            .into_iter()
+            .filter(|q| !["switch to", "remove"].contains(q))
+        {
+            let reading = crate::commands::read(line, &tuning);
+            assert!(
+                reading.whole && !reading.commands.is_empty(),
+                "\"{line}\" is no command: {reading:?}"
+            );
+        }
+    }
+
+    /// What the cards on the city and its look quote is read whole by the rules.
+    #[test]
+    fn city_cards_quote_commands() {
+        let tuning = crate::tuning::Tuning::default();
+        for topic in ["the city", "the city's look"] {
+            let card = CARDS.iter().find(|c| c.topic == topic).expect("the card");
+            let quotes: Vec<&str> = card.text.split('"').skip(1).step_by(2).collect();
+            assert!(quotes.len() >= 10, "{topic}: {quotes:?}");
+            for line in quotes {
+                let reading = crate::commands::read(line, &tuning);
+                assert!(
+                    reading.whole && !reading.commands.is_empty(),
+                    "{topic}: \"{line}\" is no command: {reading:?}"
+                );
+            }
+        }
+    }
+
+    /// What the cards on the world, the player's body and the rules of a game quote is read whole by the
+    /// rules (in the designed game), except the question about the goal, which the watch answers itself.
+    #[test]
+    fn world_cards_quote_commands() {
+        let tuning = crate::tuning::Tuning::default();
+        for topic in [
+            "weather, cars and the world",
+            "your body, flying and teleports",
+            "goals and rules of a game",
+        ] {
+            let card = CARDS.iter().find(|c| c.topic == topic).expect("the card");
+            let quotes: Vec<&str> = card.text.split('"').skip(1).step_by(2).collect();
+            assert!(quotes.len() >= 15, "{topic}: {quotes:?}");
+            for line in quotes {
+                if crate::commands::asks_goal(line) {
+                    continue;
+                }
+                let reading = crate::commands::read(line, &tuning);
+                assert!(
+                    reading.whole && !reading.commands.is_empty(),
+                    "{topic}: \"{line}\" is no command: {reading:?}"
+                );
+            }
+        }
+    }
+
+    /// What the card on sides quotes is read whole by the rules (in a game with dogs and spiders), except the
+    /// question it quotes, which stays a question.
+    #[test]
+    fn sides_card_quotes_commands() {
+        use crate::commands::{asks_sides, read};
+        use crate::creatures::{Kind, Species};
+        let mut tuning = crate::tuning::Tuning::default();
+        tuning.set_kinds(vec![
+            Kind::named("dog", Species::Dog),
+            Kind::named("spider", Species::Spider),
+            Kind::named("bear", Species::Bear),
+        ]);
+        let card = CARDS.iter().find(|c| c.topic == "sides").expect("sides");
+        for line in card.text.split('"').skip(1).step_by(2) {
+            if asks_sides(line) {
+                continue;
+            }
+            let reading = read(line, &tuning);
+            assert!(
+                reading.whole && !reading.commands.is_empty(),
+                "\"{line}\" is no command: {:?}",
+                reading.rest
+            );
+        }
     }
 
     /// Tips stay on topics that fit the moment most of the time, and every topic name used exists.

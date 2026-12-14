@@ -9,7 +9,7 @@
 //! dogs, strangers, night, artifacts and tools work, plus the player's pets and every setting changed from
 //! the design. A line that is a command changes the game and is confirmed instead: a simple one by the rules
 //! at once (`commands::read`, which knows the game's kinds of creatures: "make the trees red", "turn the dogs
-//! into spiders", "add giant spiders", "give the spiders ten legs", "spawn five spiders"), any other or
+//! into spiders", "add giant spiders", "give the spiders ten legs", "spawn five spiders", "neon city"), any other or
 //! compound wish ("make the dogs giant pink friendly bears") and a line the rules read only in part by the AI
 //! agent, which sees every setting and answers with the changes (`agent_prompt`, `agent_reply`; waits up to
 //! `ASK_WAIT` s); without the agent the rules' part is done and the watch names the words it did not
@@ -24,6 +24,7 @@
 //! The watch also speaks up by itself (at most every `ALERT_GAP` s): at nightfall, when the player is badly hurt
 //! with dogs near, when several dogs search nearby while the player hides, when a stranger notices the player,
 //! and when the director changes the dogs' style. The AI words alerts when it is free, else a fixed sentence.
+//! The first time a friendly stranger whistles the hunters away it says "A stranger is drawing them off." once.
 //! A question waits up to `ASK_WAIT` s while the AI is busy.
 //! A scripted run (`script`) drives the watch without a keyboard and with the AI off: `Watch::send` is a typed
 //! and sent line, `Watch::agent_says` an answer of the AI agent, `Watch::take_reply` the watch's answer to
@@ -35,23 +36,26 @@ use bevy::input::{ButtonState, InputSystems};
 use bevy::prelude::*;
 
 use crate::ai::{Ai, MODELS, Status, missing_bytes};
+use crate::arsenal::{Ammo, WField};
 use crate::artifacts::Found;
 use crate::commands::{
-    AGENT_SYSTEM, Action, Command, Reading, SPAWN_MOST, agent_prompt, agent_reply, changed,
-    confirm, is_command_like, param_changed, read,
+    AGENT_SYSTEM, Action, Command, GameOp, Reading, SPAWN_MOST, agent_prompt, agent_reply,
+    as_typed, asks_goal, asks_sides, changed, confirm, param_changed, read, wish_like,
 };
 use crate::daylight::{DayTime, sun_height};
 use crate::director::{Director, Style};
 use crate::dogs::{DogIntel, MOST_LIVING};
-use crate::game::{GameState, Games};
+use crate::game::{GameState, Games, Snap};
 use crate::knowledge::{Card, Moment, TONES, cards_for, tip_card};
 use crate::level::{Level, Rng};
 use crate::mic::Mic;
-use crate::player::{MAX_HEALTH, Player};
+use crate::player::Player;
 use crate::rivals::RivalIntel;
-use crate::targets::{Blip, Killed, Kind};
+use crate::targets::{Blip, Killed, Kind, Side, Sides};
 use crate::tuning::{Knob, Tuning};
 use crate::voice::Voice;
+use crate::watchers::StrangerHelp;
+use crate::weapon::Gun;
 
 pub struct WatchPlugin;
 
@@ -91,6 +95,9 @@ const MIN_SPEECH: usize = 4_800;
 /// a question.
 const NO_AGENT: &str = "I do not understand that wish without the AI.";
 const NO_ANSWER: &str = "I cannot answer questions without the AI.";
+/// The answer to a wish that brings buildings down while they are indestructible.
+const INDESTRUCTIBLE: &str =
+    "The buildings are indestructible now; say make buildings destructible again.";
 
 /// The watch's state: the shown message (or the AI's answer while it follows it), the text line being typed,
 /// a question waiting for the AI, the last exchange, and what the alerts remember.
@@ -265,10 +272,123 @@ fn typing(
     }
 }
 
+/// The saved game a line goes back to: a going-back verb ("bring back", "go back to", "return to", "play")
+/// and then, after "my" / "the", exactly a saved game's name to the end of the line, any case.
+fn back_to_saved(line: &str, saved: &[String]) -> Option<String> {
+    let line = line
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .trim_end_matches(" please")
+        .to_lowercase();
+    let rest = ["bring back ", "go back to ", "return to ", "play "]
+        .iter()
+        .find_map(|v| line.strip_prefix(v))?;
+    let rest = ["my ", "the "]
+        .iter()
+        .find_map(|a| rest.strip_prefix(a))
+        .unwrap_or(rest)
+        .trim();
+    saved
+        .iter()
+        .find(|name| name.to_lowercase() == rest)
+        .cloned()
+}
+
+/// Creatures by kind and other players in words: "3 bears, 1 rat, 2 players" (empty when none).
+fn near_words(kinds: &[(String, u32)], players: usize) -> String {
+    let mut list: Vec<String> = kinds
+        .iter()
+        .map(|(name, n)| match n {
+            1 => format!("1 {name}"),
+            n => format!("{n} {}", crate::creatures::plural(name)),
+        })
+        .collect();
+    match players {
+        0 => {}
+        1 => list.push("1 player".into()),
+        n => list.push(format!("{n} players")),
+    }
+    list.join(", ")
+}
+
+/// Names in words: "a", "a and b", "a, b and c".
+fn and_list(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// Every group by the side it is on: (friends, neutral, enemies), each a list of "the spiders", "half of
+/// the bears", "your pets". A kind that does not come by itself (it comes only when called, or the packs
+/// are off) and has no creature living now (`living`) is left out: nobody of it is on any side.
+fn side_lists(tuning: &Tuning, living: &[String]) -> [Vec<String>; 3] {
+    let mut lists: [Vec<String>; 3] = Default::default();
+    if tuning.get(Knob::Pets) >= 1.0 {
+        lists[0].push("your pets".into());
+    }
+    let mut put = |who: String, sides: Sides| {
+        for (i, side) in [Side::Friend, Side::Neutral, Side::Enemy]
+            .iter()
+            .enumerate()
+        {
+            let share = sides.share(*side);
+            if share >= 0.999 {
+                lists[i].push(format!("the {who}"));
+            } else if (share - 0.5).abs() < 0.005 {
+                lists[i].push(format!("half of the {who}"));
+            } else if share > 0.0 {
+                lists[i].push(format!("{:.0} % of the {who}", share * 100.0));
+            }
+        }
+    };
+    for kind in tuning.kinds() {
+        let comes = kind.share > 0.0 && tuning.get(Knob::Dogs) > 0.0;
+        if comes || living.contains(&kind.name) {
+            put(kind.plural(), kind.sides);
+        }
+    }
+    put("strangers".into(), tuning.strangers());
+    put("other players".into(), tuning.players());
+    lists
+}
+
+/// The answer to "who is on my side?": every group by its side, and the friends and neutrals near.
+fn sides_answer(tuning: &Tuning, intel: &DogIntel, rivals: &RivalIntel) -> String {
+    let [friends, neutral, enemies] = side_lists(tuning, &intel.living);
+    let near_friends = near_words(&intel.friends, rivals.friends);
+    let mut text = Vec::new();
+    // Friends called with a side of their own count, whatever their kind is.
+    if !friends.is_empty() {
+        text.push(format!("On your side: {}.", and_list(&friends)));
+    } else if near_friends.is_empty() {
+        text.push("Nobody is on your side.".to_string());
+    }
+    if !neutral.is_empty() {
+        text.push(format!("Neutral: {}.", and_list(&neutral)));
+    }
+    if !enemies.is_empty() {
+        text.push(format!("Against you: {}.", and_list(&enemies)));
+    }
+    if !near_friends.is_empty() {
+        text.push(format!("Friends near you: {near_friends}."));
+    }
+    let near = near_words(&intel.neutrals, rivals.neutrals_near);
+    if !near.is_empty() {
+        text.push(format!("Neutral near you: {near}."));
+    }
+    // Enemies near count whatever their kind is (also creatures called as enemies).
+    let near = near_words(&intel.near, rivals.enemies_near);
+    if !near.is_empty() {
+        text.push(format!("Enemies near you: {near}."));
+    }
+    text.join(" ")
+}
+
 /// What the watch knows about the moment, in words.
 fn facts(
     (day, found, intel, tuning, games): (&DayTime, &Found, &DogIntel, &Tuning, &Games),
-    rivals: &RivalIntel,
+    (rivals, gun): (&RivalIntel, Option<&Gun>),
     player: &Player,
     eye: Vec3,
     blips: &Query<(&Blip, &GlobalTransform), Without<Killed>>,
@@ -284,6 +404,27 @@ fn facts(
     } else {
         String::new()
     };
+    // Who is on my side near me, and who stays out of it (only hostile ones count as hostile above).
+    let mut sides = String::new();
+    let friends = near_words(&intel.friends, rivals.friends);
+    if !friends.is_empty() {
+        sides += &format!(" Friends near me: {friends}.");
+    }
+    let neutrals = near_words(&intel.neutrals, rivals.neutrals_near);
+    if !neutrals.is_empty() {
+        sides += &format!(" Neutral near me: {neutrals}.");
+    }
+    // Who is on which side, every group.
+    let [on, out, against] = side_lists(tuning, &intel.living);
+    for (list, name) in [
+        (on, "my friends"),
+        (out, "neutral"),
+        (against, "my enemies"),
+    ] {
+        if !list.is_empty() {
+            sides += &format!(" Sides, {name}: {}.", and_list(&list));
+        }
+    }
     let fine = crate::params::changes();
     let changes = match (tuning.changes(), fine.is_empty()) {
         (c, true) => c,
@@ -341,12 +482,13 @@ fn facts(
         String::new()
     };
     format!(
-        "Time {:02}:{:02} ({night}, {next} in {until:.0} min). Health {:.0} of {MAX_HEALTH:.0}. Artifacts \
+        "Time {:02}:{:02} ({night}, {next} in {until:.0} min). Health {:.0} of {:.0}. Artifacts \
          carried: {}. Hostile {} within {NEAR:.0} m: {dogs}{by_kind}. {packs}{seen} Strangers that noticed \
-         me: {watching}.{pets}{}{}{settings} {}",
+         me: {watching}.{pets}{sides}{}{}{settings} {} {}",
         minutes / 60,
         minutes % 60,
         player.health,
+        player.max_health(),
         found.0,
         tuning.kinds_text(),
         if player.rope.is_some() {
@@ -355,7 +497,33 @@ fn facts(
             ""
         },
         rivals.text(),
+        weapon_facts(tuning, gun),
         games.describe(),
+    )
+}
+
+/// The weapon in hand with its rounds and the weapons carried, for the facts: "In hand: the shotgun, 6 of 8
+/// rounds. Weapons carried: pistol (key 1), artifact gun (key 2), shotgun (key 3)."
+fn weapon_facts(tuning: &Tuning, gun: Option<&Gun>) -> String {
+    let a = &tuning.arsenal;
+    let held = a.equipped();
+    let rounds = match (held.ammo, held.count(WField::Magazine)) {
+        (Ammo::Artifacts, _) => "it fires carried artifacts".to_string(),
+        (_, 0) => "it needs no rounds".to_string(),
+        (_, mag) => {
+            let now = gun.map_or(mag, |g| g.rounds_of(held));
+            format!("{now} of {mag} rounds")
+        }
+    };
+    let carried: Vec<String> = a
+        .weapons()
+        .iter()
+        .map(|w| format!("{} (key {})", w.name, w.count(WField::Slot)))
+        .collect();
+    format!(
+        "In hand: the {}, {rounds}. Weapons carried: {}.",
+        held.name,
+        carried.join(", ")
     )
 }
 
@@ -369,6 +537,8 @@ fn carry_out(
     trouble: &mut Vec<String>,
 ) -> String {
     let mut value = 0.0;
+    // A setting asked beyond its range is held at its end, and the answer says so.
+    let mut clamped = None;
     // An answer that says what was not done.
     let mut refused = |text: String| {
         trouble.push(text.clone());
@@ -384,7 +554,17 @@ fn carry_out(
         }
         Command::Game(op) => return game.run(op),
         Command::Say(text) => return text.clone(),
-        Command::Act(Action::Spawn { kind, count }) => {
+        Command::Act(Action::Rally) => {
+            // The friends within reach, and those ordered by the same answer that are not made yet.
+            let ordered = game.orders.rally_ordered(game.tuning.kinds());
+            let coming = game.rally.call() + ordered;
+            let said = confirm(cmd, coming as f32);
+            if coming == 0 {
+                return refused(said);
+            }
+            return said;
+        }
+        Command::Act(Action::Spawn { kind, count, side }) => {
             // The kind by its name as spoken; one that is not there yet but names a preset is made, to
             // come only when called.
             if game.tuning.find_kind(kind).is_none() && crate::creatures::base_of(kind).is_some() {
@@ -396,7 +576,7 @@ fn carry_out(
             let name = game.tuning.kinds()[at].name.clone();
             let count = (*count).clamp(1, SPAWN_MOST);
             // As many as there is room for.
-            let came = game.orders.spawn(&name, count);
+            let came = game.orders.spawn_as(&name, count, *side);
             if came == 0 {
                 return refused(format!(
                     "No room for more creatures: {MOST_LIVING} live already."
@@ -406,6 +586,7 @@ fn carry_out(
                 &Command::Act(Action::Spawn {
                     kind: name,
                     count: came,
+                    side: *side,
                 }),
                 0.0,
             );
@@ -427,6 +608,127 @@ fn carry_out(
             game.orders.clear(name.as_deref());
             return confirm(&Command::Act(Action::ClearCreatures(name)), 0.0);
         }
+        Command::Act(Action::ClearSide(side)) => {
+            game.orders.clear_side(*side);
+            return confirm(cmd, 0.0);
+        }
+        // Destruction: the blasts and demolitions start in the city (`destruction::Havoc`).
+        Command::Act(Action::Blast(r)) => {
+            game.havoc.blast(&game.level, &game.tuning, *r);
+            return confirm(cmd, 0.0);
+        }
+        Command::Act(Action::BombKind { kind, radius }) => {
+            let name = match kind {
+                None => None,
+                Some(kind) => match game.tuning.find_kind(kind) {
+                    Some(at) => Some(game.tuning.kinds()[at].name.clone()),
+                    None => {
+                        return refused(format!(
+                            "There are no {}.",
+                            crate::creatures::plural(kind)
+                        ));
+                    }
+                },
+            };
+            let hit = game
+                .havoc
+                .bomb(&game.level, &game.tuning, name.as_deref(), *radius);
+            let said = confirm(
+                &Command::Act(Action::BombKind {
+                    kind: name,
+                    radius: *radius,
+                }),
+                f32::from(u8::from(hit)),
+            );
+            return if hit { said } else { refused(said) };
+        }
+        Command::Act(Action::DestroyBuilding | Action::LevelCity)
+            if !game.tuning.on(Knob::Destructible) =>
+        {
+            return refused(INDESTRUCTIBLE.into());
+        }
+        Command::Act(Action::DestroyBuilding) => {
+            let hit = game.havoc.destroy_in_view(&game.level, &game.tuning);
+            let said = confirm(cmd, f32::from(u8::from(hit)));
+            return if hit { said } else { refused(said) };
+        }
+        Command::Act(Action::LevelCity) => {
+            let n = game.havoc.level_city(&game.level, &game.tuning);
+            let said = confirm(cmd, n as f32);
+            return if n > 0 { said } else { refused(said) };
+        }
+        Command::Act(Action::Earthquake(strength)) => {
+            game.havoc.earthquake(&game.level, &game.tuning, *strength);
+            return confirm(cmd, 0.0);
+        }
+        Command::Act(Action::Meteors { count, strike }) => {
+            game.havoc.meteors(&game.level, *count, *strike);
+            return confirm(cmd, 0.0);
+        }
+        Command::Act(Action::RebuildCity) => {
+            game.havoc.rebuild();
+            return confirm(cmd, 0.0);
+        }
+        // A teleport: the player lands where `teleport::target` finds room, or the answer says why not.
+        Command::Act(Action::Teleport(place)) => {
+            let size = game.tuning.get(Knob::PlayerSize);
+            let here = crate::teleport::Here {
+                feet: player.feet(),
+                eye: player.feet() + Vec3::Y * player.eye_height(),
+                view: player.view(),
+                body: crate::player::body_of(size),
+                fly: game.tuning.on(Knob::Fly) || game.tuning.on(Knob::Ghost),
+            };
+            return match crate::teleport::target(&game.level, *place, here, &game.calls.lying) {
+                Ok((feet, words)) => {
+                    player.place(feet);
+                    format!("Done. {words}")
+                }
+                Err(why) => refused(why),
+            };
+        }
+        // Things on call: as many as there is room for, and the answer says how many came.
+        Command::Act(Action::Call { thing, count, side }) => {
+            let side = side.filter(|_| thing.sided());
+            let fit = match thing {
+                crate::calls::Thing::Sticks => {
+                    (*count).min(crate::lightsticks::most(&game.tuning) as u32)
+                }
+                // As many cars as fit in one row in the loaded world.
+                crate::calls::Thing::Cars => (*count).min(crate::cars::row_most(&game.tuning)),
+                _ => *count,
+            };
+            let came = game.calls.order(*thing, fit, side);
+            let said = confirm(
+                &Command::Act(Action::Call {
+                    thing: *thing,
+                    count: came,
+                    side,
+                }),
+                came as f32,
+            );
+            if came == 0 {
+                return refused(said);
+            }
+            if came < *count {
+                return refused(format!("{said} No room for more."));
+            }
+            return said;
+        }
+        Command::Act(Action::Clear(thing)) => {
+            let n = game.calls.clear(*thing);
+            let said = confirm(cmd, n as f32);
+            return if n == 0 { refused(said) } else { said };
+        }
+        Command::Act(Action::RestartRound) => {
+            game.round.restart();
+            return confirm(cmd, 0.0);
+        }
+        Command::Act(Action::Flashlight(on)) => {
+            let already = game.flashlight.0 == *on;
+            game.flashlight.0 = *on;
+            return confirm(cmd, f32::from(u8::from(already)));
+        }
         Command::TreeColor(c) => {
             game.look.color = c.map(|(_, color)| color);
             game.look.haunted = true;
@@ -438,11 +740,18 @@ fn carry_out(
             let v = changed(*k, game.tuning.get(*k), *c);
             game.tuning.set(*k, v);
             value = game.tuning.get(*k);
+            if (v - value).abs() > 1e-4 {
+                clamped = Some(if v > value {
+                    "the highest it goes"
+                } else {
+                    "the lowest it goes"
+                });
+            }
         }
         Command::Param(i, c) => {
             value = crate::params::set(*i, param_changed(*i, crate::params::get(*i), *c));
         }
-        Command::Heal => player.health = MAX_HEALTH,
+        Command::Heal => player.health = player.max_health(),
         Command::GiveArtifacts(n) => game.found.0 += n,
         Command::ResetAll => game.reset(),
         Command::Species(s) => game.tuning.set_species(*s),
@@ -467,19 +776,58 @@ fn carry_out(
             )
         };
     }
-    confirm(cmd, value)
+    let said = confirm(cmd, value);
+    match clamped {
+        Some(note) => format!("{} ({note}).", said.trim_end_matches('.')),
+        None => said,
+    }
 }
 
 /// Carries out what the rules read in a line, in order, and returns the watch's answer: the confirmations
 /// in one go ("Done. New kind: spiders, they come only when called. Five spiders are in front of you."), and
 /// the words the rules did not understand, when there are any (the AI agent was not there to read them).
 fn carry_all(reading: &Reading, game: &mut GameState, player: &mut Player) -> String {
+    let before = game.snapshot();
     let said: Vec<String> = reading
         .commands
         .iter()
         .map(|cmd| carry_out(cmd, game, player, &mut Vec::new()))
         .collect();
+    remember(game, before, &reading.commands);
     in_one(&said, &reading.rest)
+}
+
+/// Remembers a line carried out for undo (`game::Games::record`), unless it was an undo or redo itself;
+/// a line that did something in the world (creatures came or died, healing, time) is told apart, as that
+/// cannot be undone.
+fn remember(game: &mut GameState, before: Snap, cmds: &[Command]) {
+    if cmds
+        .iter()
+        .any(|c| matches!(c, Command::Game(GameOp::Undo | GameOp::Redo)))
+    {
+        return;
+    }
+    let acted = cmds.iter().any(|c| {
+        matches!(
+            c,
+            Command::Act(_) | Command::Heal | Command::GiveArtifacts(_) | Command::Time(..)
+        )
+    });
+    game.record(before, acted);
+    // Damage in the city stays: its undo says so.
+    if cmds
+        .iter()
+        .any(|c| matches!(c, Command::Act(a) if a.damages()))
+    {
+        game.games.bypass_change_detection().damaged();
+    }
+    // A rebuild stays too, and so does the damage it repaired.
+    if cmds
+        .iter()
+        .any(|c| matches!(c, Command::Act(Action::RebuildCity)))
+    {
+        game.games.bypass_change_detection().rebuilt();
+    }
 }
 
 /// Several confirmations as one answer: "Done." only once, a part that changed nothing ("spawn five giant
@@ -517,6 +865,7 @@ fn in_one(said: &[String], rest: &[String]) -> String {
 /// sentence the confirmations.
 fn agent_answer(answer: &str, game: &mut GameState, player: &mut Player) -> String {
     let (cmds, say) = agent_reply(answer);
+    let before = game.snapshot();
     let mut done = Vec::new();
     let mut results = Vec::new();
     for cmd in &cmds {
@@ -525,8 +874,23 @@ fn agent_answer(answer: &str, game: &mut GameState, player: &mut Player) -> Stri
         if matches!(cmd, Command::Game(_)) {
             results.push(text.clone());
         }
+        // Where a teleport put the player: the agent's sentence cannot know it.
+        if matches!(cmd, Command::Act(Action::Teleport(_))) && trouble.is_empty() {
+            results.push(text.trim_start_matches("Done. ").to_string());
+        }
         results.append(&mut trouble);
         done.push(text);
+    }
+    remember(game, before, &cmds);
+    // A change of the city's form rebuilds the world: the agent's sentence does not know it.
+    if done
+        .iter()
+        .any(|t| t.to_lowercase().contains(crate::game::REBUILT))
+    {
+        results.push(format!(
+            "{}.",
+            crate::commands::capital(crate::game::REBUILT)
+        ));
     }
     match (say, done.is_empty()) {
         (Some(say), _) if results.is_empty() => say,
@@ -554,7 +918,7 @@ fn keys(
     mut mic: ResMut<Mic>,
     mut watch: ResMut<Watch>,
     mut game: GameState,
-    (intel, rivals): (Res<DogIntel>, Res<RivalIntel>),
+    (intel, rivals, gun): (Res<DogIntel>, Res<RivalIntel>, Option<Res<Gun>>),
     player: Single<(&mut Player, &Transform)>,
     blips: Query<(&Blip, &GlobalTransform), Without<Killed>>,
     mut rng: Local<Option<Rng>>,
@@ -574,7 +938,7 @@ fn keys(
     let player = &mut *player;
     let facts = facts(
         (&game.day, &game.found, &intel, &game.tuning, &game.games),
-        &rivals,
+        (&rivals, gun.as_deref()),
         player,
         camera.translation,
         &blips,
@@ -662,10 +1026,33 @@ fn keys(
     if let Some(q) = w.submitted.take() {
         // A simple command changes the game at once by the rules; any other command and every compound wish
         // goes to the AI agent (the rules too when the AI is busy); anything else is a question.
-        let rule = read(&q, &game.tuning);
+        // Who is on which side: answered from the sides of all groups, at once.
+        if asks_sides(&q) {
+            w.message = sides_answer(&game.tuning, &intel, &rivals);
+            w.follow_ai = false;
+            return;
+        }
+        // The goal of the game: answered from its rules and the round's progress, at once.
+        if asks_goal(&q) {
+            w.message = crate::rules::goal_answer(&game.tuning.rules, &game.round);
+            w.follow_ai = false;
+            return;
+        }
+        let mut rule = read(&q, &game.tuning);
+        // "bring back my lava town": a saved game named after a going-back verb is loaded, whatever the
+        // rules made of its words ("lava" is a palette too).
+        if let Some(name) = back_to_saved(&q, &game.games.list()) {
+            rule = Reading {
+                commands: vec![Command::Game(GameOp::Load(name))],
+                whole: true,
+                rest: Vec::new(),
+            };
+        }
+        // The words not read are named as the player typed them.
+        rule.rest = as_typed(&q, &rule.rest);
         // What the rules did not read whole is the agent's: a compound wish, a command they do not know.
-        let for_agent = !rule.whole
-            && (!rule.commands.is_empty() || !rule.rest.is_empty() || is_command_like(&q));
+        let for_agent =
+            !rule.whole && (!rule.commands.is_empty() || !rule.rest.is_empty() || wish_like(&q));
         if for_agent && ai.status == Status::Ready {
             let (parts, games) = game.split();
             if ai.ask(AGENT_SYSTEM, &agent_prompt(&parts, games, &q)) {
@@ -752,19 +1139,20 @@ fn fine_list(q: &str) -> String {
 }
 
 /// The watch speaks up by itself: nightfall, badly hurt with dogs near, dogs searching while the player hides,
-/// noticed by a stranger, a new dog style.
+/// noticed by a stranger, a new dog style; once a friendly stranger drawing the hunters off.
 #[allow(clippy::too_many_arguments)]
 fn alerts(
     time: Res<Time>,
     mut watch: ResMut<Watch>,
     mut director: ResMut<Director>,
     level: Res<Level>,
-    (day, found, intel, tuning): (Res<DayTime>, Res<Found>, Res<DogIntel>, Res<Tuning>),
-    games: Res<Games>,
-    rivals: Res<RivalIntel>,
+    (day, found, mut intel, tuning): (Res<DayTime>, Res<Found>, ResMut<DogIntel>, Res<Tuning>),
+    (games, gun): (Res<Games>, Option<Res<Gun>>),
+    mut rivals: ResMut<RivalIntel>,
     player: Single<(&Player, &Transform)>,
     blips: Query<(&Blip, &GlobalTransform), Without<Killed>>,
     mut squad_was: Local<bool>,
+    (mut help, mut told_help): (ResMut<StrangerHelp>, Local<bool>),
 ) {
     let w = &mut *watch;
     w.cooldown -= time.delta_secs();
@@ -793,6 +1181,29 @@ fn alerts(
     let new_squad = squad && !*squad_was;
     *squad_was = squad;
 
+    // A friendly stranger draws the hunters off: told once.
+    if std::mem::take(&mut help.news) && !*told_help {
+        *told_help = true;
+        w.message = "A stranger is drawing them off.".into();
+        w.follow_ai = false;
+        w.cooldown = ALERT_GAP;
+        return;
+    }
+    // A neutral group the player provoked: told when it happens.
+    let angry = std::mem::take(&mut intel.angry);
+    let players = std::mem::take(&mut rivals.angry);
+    if !angry.is_empty() || players {
+        let mut who: Vec<String> = angry
+            .iter()
+            .map(|k| format!("the {}", crate::creatures::plural(k)))
+            .collect();
+        if players {
+            who.push("the other players".into());
+        }
+        w.message = format!("You made {} angry.", and_list(&who));
+        w.follow_ai = false;
+        return;
+    }
     // A new dog style is told in a fixed sentence (not more often than the alerts; the state line shows it).
     if let Some(style) = director.announce.take()
         && w.cooldown <= 0.0
@@ -827,7 +1238,7 @@ fn alerts(
     w.cooldown = ALERT_GAP;
     let facts = facts(
         (&day, &found, &intel, &tuning, &games),
-        &rivals,
+        (&rivals, gun.as_deref()),
         player,
         eye,
         &blips,
@@ -867,6 +1278,7 @@ fn show(
     mut watch: ResMut<Watch>,
     director: Res<Director>,
     mut missing: Local<Option<(f32, u64)>>,
+    (tuning, mut was_speaking): (Res<Tuning>, Local<bool>),
     mut status: Single<&mut Text, (With<WatchStatus>, Without<WatchText>)>,
     mut message: Single<&mut Text, (With<WatchText>, Without<WatchStatus>)>,
 ) {
@@ -920,12 +1332,20 @@ fn show(
     } else {
         watch.pending.is_none()
     };
+    // The voice switch off: the text only, and what is being read stops.
+    let speaks = tuning.on(Knob::Voice);
+    if !speaks && *was_speaking {
+        voice.hush();
+    }
+    *was_speaking = speaks;
     if complete
         && !watch.message.is_empty()
         && !watch.message.starts_with("> ")
         && watch.message != watch.spoken
     {
-        voice.say(&watch.message);
+        if speaks {
+            voice.say(&watch.message, tuning.get(Knob::VoiceRate) as i32);
+        }
         watch.spoken = watch.message.clone();
     }
 }
@@ -941,6 +1361,27 @@ fn show_title(games: Res<Games>, mut title: Single<&mut Text, With<WatchTitle>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A saved game named after a going-back verb is loaded; other lines and other names are not.
+    #[test]
+    fn back_to_a_saved_game() {
+        let saved = vec!["Lava Town".to_string(), "spider winter".to_string()];
+        assert_eq!(
+            back_to_saved("bring back my lava town", &saved).as_deref(),
+            Some("Lava Town")
+        );
+        assert_eq!(
+            back_to_saved("go back to spider winter please", &saved).as_deref(),
+            Some("spider winter")
+        );
+        for line in [
+            "bring back my pets",
+            "make it a lava town",
+            "bring back the lava",
+        ] {
+            assert_eq!(back_to_saved(line, &saved), None, "{line}");
+        }
+    }
 
     /// The confirmations of one line read as one answer.
     #[test]
@@ -983,5 +1424,72 @@ mod tests {
             "Done. The health of the spiders is 1.5 times normal. I did not understand: teach chess."
         );
         assert_eq!(said(&[], &[]), "");
+    }
+
+    /// "Who is on my side?" names every group by its side and the friends near, without the AI.
+    #[test]
+    fn sides_in_answers() {
+        let mut t = Tuning::default();
+        let design = sides_answer(&t, &DogIntel::default(), &RivalIntel::default());
+        assert_eq!(
+            design,
+            "On your side: 40 % of the other players. Against you: the dogs, the strangers and 60 % of the \
+             other players."
+        );
+        let mut spider = crate::creatures::Kind::named("spider", crate::creatures::Species::Spider);
+        spider.sides = Sides::new(1.0, 0.0, 1.0).unwrap();
+        let mut dog = crate::creatures::Kind::named("dog", crate::creatures::Species::Dog);
+        dog.sides = Sides::pure(Side::Neutral);
+        t.set_kinds(vec![dog, spider]);
+        t.set_strangers(Sides::pure(Side::Friend));
+        t.set_players(Sides::pure(Side::Friend));
+        t.set(Knob::Pets, 2.0);
+        let mut intel = DogIntel::default();
+        intel.friends = vec![("spider".into(), 3)];
+        let rivals = RivalIntel {
+            friends: 1,
+            ..default()
+        };
+        assert_eq!(
+            sides_answer(&t, &intel, &rivals),
+            "On your side: your pets, half of the spiders, the strangers and the other players. Neutral: \
+             the dogs. Against you: half of the spiders. Friends near you: 3 spiders, 1 player."
+        );
+        // Kinds that come only when called and have nobody living on the kind's side are on no side; bears
+        // called as friends are friends near, whatever their kind is.
+        let mut t = Tuning::default();
+        let mut bear = crate::creatures::Kind::named("bear", crate::creatures::Species::Bear);
+        bear.share = 0.0;
+        let mut wolf = crate::creatures::Kind::named("wolf", crate::creatures::Species::Wolf);
+        wolf.share = 0.0;
+        t.set_kinds(vec![bear, wolf]);
+        t.set_players(Sides::ENEMY);
+        let mut intel = DogIntel::default();
+        intel.friends = vec![("bear".into(), 4)];
+        assert_eq!(
+            sides_answer(&t, &intel, &RivalIntel::default()),
+            "Against you: the strangers and the other players. Friends near you: 4 bears."
+        );
+        intel.living = vec!["wolf".into()];
+        assert!(
+            sides_answer(&t, &intel, &RivalIntel::default())
+                .starts_with("Against you: the wolves, the strangers")
+        );
+        // Enemies near are named, also those called as enemies; a kind whose packs are off and that has
+        // nobody living is on no side.
+        let mut t = Tuning::default();
+        t.set(Knob::Dogs, 0.0);
+        let mut intel = DogIntel::default();
+        intel.friends = vec![("wolf".into(), 3)];
+        intel.near = vec![("rat".into(), 3)];
+        let rivals = RivalIntel {
+            enemies_near: 1,
+            ..default()
+        };
+        assert_eq!(
+            sides_answer(&t, &intel, &rivals),
+            "On your side: 40 % of the other players. Against you: the strangers and 60 % of the other \
+             players. Friends near you: 3 wolves. Enemies near you: 3 rats, 1 player."
+        );
     }
 }

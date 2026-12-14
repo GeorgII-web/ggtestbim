@@ -1,0 +1,96 @@
+# Step 6 (everything else), part 2b: the rules of a game by the agent's answers. A short game won (collect 2
+# artifacts: called in front of the player and walked into; the goal line and the win screen in pictures), a
+# new round after the end screen; a game lost by its time limit; a game lost by its lives (a long fall with fall
+# damage); the start health and artifacts of a round; a round restarted; save / new game / load keeps the rules.
+say arrange
+agent {"settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0, "cars": 0}, "say": "Quiet."}
+expect Quiet.
+expect-count round = 1
+expect-count won = 0
+
+# Collect 2 artifacts: the round starts at once.
+say collect two artifacts
+agent {"rules": {"goal": {"artifacts": 2}}, "say": "Collect two."}
+expect Collect two.
+expect-doc /rules/goal "artifacts"
+expect-doc /rules/count 2
+expect-count round = 2
+expect-count progress = 0
+tp 0 0 15
+look 0 0
+wait 1
+shot r-goal-line
+agent {"do": [{"spawn": {"what": "artifacts", "count": 2}}]}
+expect Two artifacts are in front of you
+wait 1
+expect-count artifacts >= 2
+shot r-two-artifacts
+key KeyW 1
+expect-count progress = 2
+expect-count won = 1
+shot r-won
+expect-count round = 2
+# The end screen stays 5 s, then a new round in a new world.
+wait 6
+expect-count round = 3
+expect-count progress = 0
+expect-count won = 1
+
+# A time limit of 6 s: lost.
+say a short game
+agent {"rules": {"goal": {"artifacts": 50}, "time_limit": 0.1}, "say": "Hurry."}
+expect Hurry.
+expect-count round = 4
+wait 2
+shot r-time-left
+wait 6
+expect-count lost = 1
+shot r-time-up
+wait 6
+expect-count round = 5
+
+# One life: a long fall with fall damage and god mode off ends the game.
+say arrange the lives
+agent {"settings": {"god_mode": false}, "rules": {"time_limit": 0, "lives": 1}, "say": "Careful."}
+expect Careful.
+expect-count round = 6
+expect-count lives = 1
+tp 0 120 15
+wait 6
+expect-count lost = 2
+expect-count lives = 0
+shot r-no-lives
+wait 8
+expect-count round = 7
+expect-count lives = 1
+agent {"settings": {"god_mode": true}, "say": "Safe."}
+expect Safe.
+
+# The start of a round: half health, 5 artifacts carried, at midnight; restarted by the agent.
+say arrange the start
+agent {"rules": {"lives": 0, "start_health": 0.5, "start_artifacts": 5, "start_hour": 0}, "say": "Start."}
+expect Start.
+expect-count health = 50
+expect-count carried = 5
+agent {"do": ["restart_round"], "say": "Again."}
+expect Again.
+wait 2
+expect-count health >= 50
+expect-count health <= 56
+expect-count round = 9
+expect-count carried = 5
+expect-count progress = 0
+
+# Save, new game, load: the rules come back (the progress does not).
+say save game as artifact race
+expect Saved
+say new game
+expect-doc /rules/goal "none"
+say load game artifact race
+expect-doc /rules/goal "artifacts"
+expect-doc /rules/count 50
+expect-doc /rules/start_artifacts 5
+expect-count progress = 0
+say undo
+expect-doc /rules/goal "none"
+quit

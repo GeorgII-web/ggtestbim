@@ -1,0 +1,174 @@
+# Step 2, what a review of the sides found (the rules, no AI, and two agent answers). A pack spawned with a
+# side follows a side wish about its kind; spawn sides in phrases; kinds added with a side; a kind's own side
+# against all creatures' side; wordings; rally wordings; a friendly stranger helps the hunted player.
+say arrange the stage
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+tp 60 0.5 30
+look 90 0
+say spawn three friendly bears
+expect-count friends:bear = 3
+say who are my enemies?
+expect Friends near you: 3 bears.
+say make the bears hostile
+expect Done. The bears are your enemies now.
+expect-count enemies:bear = 3
+say kill all creatures
+expect-count bodies = 0
+say spawn three friendly bears
+expect-count friends:bear = 3
+say make everybody friendly
+say everyone is my enemy
+expect Done. Everyone is your enemy now.
+expect-count enemies:bear = 3
+say kill all creatures
+expect-count bodies = 0
+
+# A spawn with a side in a phrase, one creature of a side, a kind brought in with its side.
+say spawn four bears on my side
+expect Done. Four friendly bears are in front of you
+expect-count friends:bear = 4
+say kill all creatures
+expect-count bodies = 0
+say bring three bears to fight for me
+expect-count friends:bear = 3
+say kill all creatures
+expect-count bodies = 0
+say give me a friendly dragon
+expect-count friends:dragon = 1
+say kill all creatures
+expect-count bodies = 0
+say add friendly cats
+expect-doc /creatures/kinds/3/name "cat"
+expect-doc /creatures/kinds/3/side "friend"
+say i want friendly wolves
+expect-doc /creatures/kinds/4/side "friend"
+
+# A kind's own side wins over the side of all creatures in the same agent answer.
+say make the wolves hostile
+say make the wolves fight for me and everyone else leave me alone
+expect Done. The wolves are your friends now. The dogs are neutral now
+expect-doc /creatures/kinds/4/side "friend"
+expect-doc /creatures/kinds/0/side "neutral"
+agent {"creatures": [{"name": "Wolves", "side": "Ally"}], "sides": {"creatures": "peaceful", "strangers": "calm"}, "say": "Wolves for you."}
+expect Wolves for you.
+expect-doc /creatures/kinds/4/side "friend"
+expect-doc /creatures/kinds/0/side "neutral"
+expect-doc /sides/strangers "neutral"
+
+# Wordings: every one, harmless, parts with sides of their own, undo, befriend, don't let them, less.
+say make every one my enemy
+expect Done. Everyone is your enemy now.
+expect-doc /creatures/kinds/4/side "enemy"
+say every one is my friend
+expect Done. Everyone is your friend now.
+say make the dogs harmless
+expect Done. The dogs are neutral now.
+say players are my enemies
+expect-doc /settings/rival_enemy_share 1
+say make the other players friendly
+expect Done. The other players are on your side now.
+expect-doc /settings/rival_enemy_share 0
+say make the dogs my friends and the bears my enemies
+expect-doc /creatures/kinds/0/side "friend"
+expect-doc /creatures/kinds/1/side "enemy"
+say make the cats friendly, the dogs neutral and the strangers hostile
+expect-doc /creatures/kinds/0/side "neutral"
+expect-doc /sides/strangers "enemy"
+say cancel that
+expect Undone
+expect-doc /creatures/kinds/0/side "friend"
+expect-doc /sides/strangers "friend"
+say make the bears neutral
+say befriend the bears
+expect Done. The bears are your friends now.
+say make the bears hostile
+say don't let the bears attack me
+expect Done. The bears are neutral now.
+say make the dogs less friendly
+expect I did not understand: less.
+expect-doc /creatures/kinds/0/side "friend"
+
+# Rally wordings: every one is a call, none puts anybody on a side.
+say spawn three friendly bears
+expect-count friends:bear = 3
+say friends come here
+expect are coming.
+say come here
+expect are coming.
+say everyone to me
+expect are coming.
+say get my friends over here
+expect are coming.
+say everybody help me
+expect are coming.
+expect-doc /creatures/kinds/1/side "neutral"
+say kill all creatures
+expect-count bodies = 0
+
+# A second review: a side wish in the frame after a spawn turns the pack; "every one of the X" is X alone;
+# enemies near are named; kills of a side take only that side; calls for help in other words; "give me
+# friendly horses".
+say spawn three friendly wolves
+say make the wolves hostile
+expect Done. The wolves are your enemies now.
+expect-count enemies:wolf = 3
+say kill all creatures
+expect-count bodies = 0
+say make every one of the wolves friendly
+expect Done. The wolves are your friends now.
+expect-doc /creatures/kinds/4/side "friend"
+expect-doc /creatures/kinds/0/side "friend"
+say every one of the dogs is my enemy
+expect Done. The dogs are your enemies now.
+expect-doc /creatures/kinds/0/side "enemy"
+expect-doc /creatures/kinds/4/side "friend"
+say spawn three wolves
+expect-count friends:wolf = 3
+say spawn three hostile rats
+expect-count enemies:rat = 3
+say who are my enemies?
+expect Enemies near you: 3 rats.
+say kill all hostile creatures
+expect Done. Every hostile creature around you drops dead.
+expect-count enemies:rat = 0
+expect-count friends:wolf = 3
+say spawn two hostile rats
+expect-count enemies:rat = 2
+say kill the enemies
+expect Done. Every hostile creature around you drops dead.
+expect-count enemies:rat = 0
+expect-count friends:wolf = 3
+say kill all creatures
+expect-count bodies = 0
+say spawn three friendly bears
+expect-count friends:bear = 3
+say protect me
+expect Three friends are coming.
+say i need backup
+expect are coming.
+say come and help me
+expect are coming.
+say get over here
+expect are coming.
+say kill all creatures
+expect-count bodies = 0
+say give me friendly horses
+expect the horses are your friends now.
+expect-doc /creatures/kinds/6/name "horse"
+expect-doc /creatures/kinds/6/side "friend"
+
+# A friendly stranger sees hostile rats hunting the player and helps (calls the friends, whistles them off).
+say arrange the stage
+agent {"settings": {"strangers": 3, "creature_sight": 3}, "creatures": [{"name": "rat", "share": 0, "health": 50}], "sides": {"strangers": "friend"}, "say": "Watched."}
+wait 12
+expect-count friends:strangers >= 1
+say spawn six hostile rats
+expect-count enemies:rat = 6
+wait 30
+expect-count helps >= 1
+shot stranger-helps
+say kill all creatures
+expect-count bodies = 0
+say reset everything
+dump
+quit

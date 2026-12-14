@@ -1,0 +1,74 @@
+# What the final review found, played in the real game: a death keeps the player's friends; the death screen's
+# bar is empty; two colours of a creature; plain imperatives are wishes; size words of the shots are their
+# blast; "zoom out" puts no scope on; a renamed pistol is still the pistol; a new kind tells its size; a
+# palette loaded with a game is named.
+say arrange
+agent {"params": {"dogs_grace": 0}, "settings": {"rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet."}
+expect Quiet.
+tp 60 0.5 30
+look 90 0
+wait 1
+
+# A death takes the enemies only: the neutral horses made by voice stay (enemies fight friends, so friends
+# may fall before it).
+say spawn five neutral horses
+expect-count neutrals:horse = 5
+say spawn thirty spiders
+expect-count health = 0
+wait 0.5
+shot final-dead
+expect-count kind:spider = 0
+expect-count neutrals:horse = 5
+wait 3.5
+expect-count health > 0
+expect-count neutrals:horse = 5
+say kill all creatures
+say turn on god mode
+
+# Two colours of a creature each get their part.
+say make the dogs blue with green eyes
+expect-doc /creatures/kinds/0/color "blue"
+expect-doc /creatures/kinds/0/eye_color "green"
+say make the dogs red with blue eyes
+expect-doc /creatures/kinds/0/color "red"
+expect-doc /creatures/kinds/0/eye_color "blue"
+
+# Plain imperatives are wishes: read by the rules, or the agent's (no AI here), never questions.
+say turn off god mode
+say god mode
+expect God mode is on
+expect-doc /settings/god_mode true
+say widen the field of view
+expect without the AI
+say faster day
+expect without the AI
+
+# Size words of the shots are their blast; the gun keeps its size.
+say give me a rocket launcher
+say make the rockets bigger
+expect-doc /weapons/weapons/2/blast 6
+expect-doc /weapons/weapons/2/length 2.6
+say make the rockets explode bigger
+expect-doc /weapons/weapons/2/blast 9
+say zoom out
+expect-doc /weapons/weapons/0/scope 0
+
+# A renamed pistol is the pistol still.
+say rename the pistol to old faithful
+say a quieter pistol
+expect-doc /weapons/weapons/0/name "old faithful"
+expect-doc /weapons/weapons/0/volume 0.5
+expect-doc /weapons/weapons/1/name "artifact gun"
+
+# A new kind tells its size.
+say godzilla sized spiders
+expect 15 times their normal size
+
+# A palette saved and loaded is named.
+say new game
+say arrange the city
+agent {"city": {"palette": "snow"}, "say": "Snow."}
+say save game as winter
+say new game
+say load game winter
+expect snow world

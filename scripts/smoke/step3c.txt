@@ -1,0 +1,68 @@
+# Step 3, the fourth review in the real game: a remark after a wish is no value of it ("paint the grass red,
+# the grass is too green" paints the grass red), a body word said of the fog changes no creature, and a setting's
+# factor is said as it is set.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+say paint the grass red, the grass is too green
+expect Done. The grass is red.
+expect-doc /city/colors/grass "red"
+say make the buildings blue, they are too red
+expect Done. The buildings are blue.
+expect-doc /city/colors/walls "blue"
+say make the buildings red, the sky is too blue
+expect-doc /city/colors/walls "red"
+expect-doc /city/sky/day "natural"
+say make the sky green, the buildings are too red, make them yellow
+expect-doc /city/sky/day "green"
+expect-doc /city/colors/walls "yellow"
+say make the dogs small, the dogs are too big
+expect Done. Creature size is at 0.67 times normal.
+say new game
+expect-doc /city/colors/grass "natural"
+say make the fog thinner
+expect I do not understand that wish without the AI.
+expect-doc /creatures/kinds/0/body_width 0.3
+say the fog is too thick, make it thinner
+expect I do not understand that wish without the AI.
+expect-doc /creatures/kinds/0/body_width 0.3
+# The flashlight switched off is the lamp (off already), not its range.
+say turn off the flashlight
+expect The flashlight is off already.
+expect-count flashlight = 0
+expect-doc /settings/flashlight_range 1
+# The fifth review: a part that leaves out its verb ("and the stairs too"), points back ("and make them
+# bigger") or is a bare count ("and five pets") is done with what the part before gives it, and the unread
+# words never name a part that was done.
+say paint the walls red and the stairs too
+expect-doc /city/colors/walls "red"
+expect-doc /city/colors/stairs "red"
+say paint the walls blue, the stairs too please
+expect-doc /city/colors/walls "blue"
+expect-doc /city/colors/stairs "blue"
+say make the streets black and the paving too
+expect-doc /city/colors/streets "black"
+expect-doc /city/colors/paving "black"
+say make the buildings green and the dogs too
+expect-doc /city/colors/walls "green"
+expect-doc /creatures/kinds/0/color "green"
+say make the streets glow and the dogs too
+expect-doc /city/glow/streets 2
+expect-doc /creatures/kinds/0/glow 0.8
+say new game
+expect-doc /city/colors/walls "natural"
+say make the dogs purple and make them bigger
+expect-doc /creatures/kinds/0/color "purple"
+expect-doc /settings/creature_size 1.5
+say huge windows and five pets
+expect The city is being rebuilt
+expect-doc /settings/pets 5
+say no windows, three pets
+expect-doc /city/form/windows/share 0
+expect-doc /settings/pets 3
+say heal me and desert city
+expect You are fully healed
+expect desert world
+expect-doc /city/colors/streets "#c4a474"
+say new game
+expect-doc /settings/pets 0

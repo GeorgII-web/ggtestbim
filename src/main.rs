@@ -2,21 +2,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod arsenal;
 mod artifacts;
+mod calls;
 mod cars;
+mod carve;
 mod clouds;
 mod commands;
 mod creatures;
 mod daylight;
+mod destruction;
 mod director;
 mod dogs;
 mod flashlight;
+mod form;
 mod game;
 mod health;
 mod hud;
 mod knowledge;
 mod level;
 mod lightsticks;
+mod look;
 mod mic;
 mod optic;
 mod params;
@@ -25,15 +31,19 @@ mod radar;
 mod render_scale;
 mod rivals;
 mod ropes;
+mod rules;
 mod script;
 mod sound;
 mod targets;
+mod teleport;
 mod textures;
 mod tuning;
 mod voice;
 mod watch;
 mod watchers;
 mod weapon;
+mod weather;
+mod world;
 
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::prelude::*;
@@ -101,7 +111,11 @@ fn main() -> AppExit {
             rivals::RivalsPlugin,
             game::GamePlugin,
             script::ScriptPlugin,
+            targets::TargetsPlugin,
+            destruction::DestructionPlugin,
+            weather::WeatherPlugin,
         ))
+        .add_plugins((rules::RulesPlugin, calls::CallsPlugin))
         // Shadows only near the player (2 cascades to 50 m, 1024 map): cheap enough for an integrated GPU.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })
         .add_systems(Startup, setup)

@@ -1,0 +1,135 @@
+# Step 4 in the real game: what the review of the destruction found. The same stage as step4b.txt (towers x5);
+# the street runs along z at x -4..4.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "towers": 5}, "say": "Stage set."}
+expect Stage set.
+wait 2
+expect-count rebuilds = 1
+expect-count blasts = 0
+
+# Remarks about a blast set none off; a wish next to one is done alone.
+tp -1 0.1 12
+look 270 0
+wait 0.3
+say that is a big explosion
+say the explosion is huge
+say this bomb is small
+say that's a huge explosion
+say the blast was massive
+wait 0.5
+expect-count blasts = 0
+say blow that up, that is a big explosion
+expect Boom.
+wait 0.3
+expect-count blasts = 1
+# A demolition verb at what is looked at blasts it.
+say destroy that wall
+expect Boom.
+wait 0.3
+expect-count blasts = 2
+
+# Switches said off never change another setting; confirmations of plain numbers say no "times normal".
+say explosive bullets
+expect Done. The blast of pistol bullets is 1 m now (normal 0 m).
+say stop exploding bullets
+expect Done. Your bullets are normal again: they do not explode.
+expect-doc /settings/bullet_blast 0
+expect-doc /settings/infinite_ammo false
+say turn off destruction
+expect Destructible buildings is off.
+expect-doc /settings/destructible false
+say enable destruction
+expect-doc /settings/destructible true
+say no chain reactions
+expect-doc /settings/chain_reaction false
+say cars explode
+expect-doc /settings/chain_reaction true
+say make buildings collapse more easily
+expect Done. Buildings collapse easily now: a weak hold breaks too.
+expect-doc /settings/collapse 2
+say make the buildings stronger
+expect Done. Buildings collapse as designed: what loses its hold falls.
+say make the buildings stronger
+expect Done. Nothing collapses now: what loses its hold stays up.
+expect-doc /settings/collapse 0
+expect-doc /settings/building_density 1
+expect-count rebuilds = 1
+say normal collapse
+expect-doc /settings/collapse 1
+say creatures from size ten smash walls
+expect Done. Creatures from size 10 smash buildings now (normal 5).
+expect-doc /settings/smash_size 10
+
+# Clamped values are said; less of nothing stays nothing.
+say set the debris to five
+expect (the highest it goes).
+expect-doc /settings/debris_amount 3
+say no debris
+expect-doc /settings/debris_amount 0
+say less debris
+expect-doc /settings/debris_amount 0
+say normal debris
+expect-doc /settings/debris_amount 1
+
+# A ball whose lowest layer ends just above the street slab's underside (3 m, 2.1 m up) opens no hole to the
+# void: the player dropped over it lands in the crater.
+blast -1 2.1 30 3
+wait 0.5
+tp -1 4 30
+wait 1.5
+expect-pos -1 -0.9 30 1.2
+shot no-void
+tp -1 0.1 12
+look 270 0
+wait 0.3
+
+# Undo after a rebuild says the rebuild stays.
+say rebuild the city
+expect The city is rebuilt.
+wait 1
+say undo
+expect The city was rebuilt in the world, that cannot be undone
+expect-count rebuilds >= 2
+
+# A hundred meteors: the most at once, said.
+say a hundred meteors
+expect Done. 30 meteors are coming (the most at once).
+wait 8
+
+# Every building is the city.
+tp 0 60 0
+look 0 -40
+wait 0.3
+say destroy every building
+expect buildings are being destroyed.
+wait 2
+shot every-building
+expect-count fps >= 30
+
+# A 30 m blast carved over many frames, the city rebuilt right after: no tile of it is cut into the new city,
+# no debris of the old one is left.
+blast -1 0 -30 30
+say rebuild the city
+wait 3
+expect-count debris = 0
+expect-count rubble = 0
+expect-count falling = 0
+expect-count top:-1:-30 >= 0
+expect-count top:-1:-10 >= 0
+expect-count top:-1:-50 >= 0
+expect-count top:2:-20 >= 0
+expect-count standing > 20
+tp -1 40 -50
+look 0 -40
+wait 0.15
+shot rebuilt-after-big-blast
+# The same with N: a new world, no debris, nothing falls, no wreck of the old world left (its fuse would blast
+# the new world: a car wrecked by the blast used to go up after N and throw debris).
+blast -1 0 -30 30
+key KeyN
+wait 3
+expect-count wrecks = 0
+expect-count debris = 0
+expect-count rubble = 0
+expect-count falling = 0
+dump

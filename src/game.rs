@@ -1,8 +1,13 @@
 //! The game as one JSON document: everything the player changed, by section. `settings` holds every
 //! `tuning::Knob` by its id, `params` every fine parameter of `params::DEFS` by its id, `trees` the crown colour
 //! and whether the trees hold still, `creatures` the kinds of creatures (a list by name: each kind's base
-//! preset, size, share, factors, every number of its body, its colours) and `pet_kind` the kind the pets are
-//! (`creatures_look`, the one species and its colours of older documents, still loads).
+//! preset, size, share, factors, every number of its body, its colours, its side) and `pet_kind` the kind the
+//! pets are (`creatures_look`, the one species and its colours of older documents, still loads); `sides` the
+//! strangers' side, and in a patch the side of every kind, of the other players (the two share knobs) and the
+//! switches `friendly_fire` and `provoke` (knobs, written in `settings`); `city` the city's look (`look`:
+//! colours, textures, glow and shine of the surfaces, the sky and its light; a `palette` in a patch first);
+//! `world` the colours of the cars, strangers, flashlight, light sticks and artifacts and the dogs' director
+//! style (`world`); `weather` its kind and strength (`weather`).
 //! `document` writes it (every value, or only what differs from the design), `apply` patches the game with one
 //! and tells in a `Report` what changed and what it skipped, `reset` goes back to the design. A patch changes
 //! only the keys it has; an unknown key or a bad value is skipped and named, never a panic; numbers are kept in
@@ -36,6 +41,7 @@ use crate::creatures::{self, Body, BodyField, Kind, KindField, Species};
 use crate::daylight::DayTime;
 use crate::level::TreeLook;
 use crate::params;
+use crate::targets::{Side, Sides};
 use crate::tuning::{Knob, Tuning, Unit};
 
 pub struct GamePlugin;
@@ -79,6 +85,19 @@ pub(crate) struct GameState<'w> {
     pub(crate) games: ResMut<'w, Games>,
     /// What a command orders of the creatures now (`Command::Act`): no part of the document.
     pub(crate) orders: ResMut<'w, crate::dogs::Orders>,
+    /// The player's call for the friends (`Command::Act(Action::Rally)`): no part of the document.
+    pub(crate) rally: ResMut<'w, crate::targets::Rally>,
+    /// What a command sets going in the city (blasts, demolitions, earthquakes, meteors, a rebuild) and the
+    /// world it aims at: no part of the document, damage is never saved.
+    pub(crate) havoc: ResMut<'w, crate::destruction::Havoc>,
+    pub(crate) level: Res<'w, crate::level::Level>,
+    /// Things called or cleared now (`Command::Act(Action::Call | Action::Clear)`), and where the
+    /// artifacts lie (a teleport): no part of the document.
+    pub(crate) calls: ResMut<'w, crate::calls::Calls>,
+    /// The round of the game's rules (`Action::RestartRound`): progress is never saved.
+    pub(crate) round: ResMut<'w, crate::rules::Round>,
+    /// Whether the flashlight is on (`Action::Flashlight`): no part of the document, as the F key.
+    pub(crate) flashlight: ResMut<'w, crate::flashlight::Flashlight>,
 }
 
 impl GameState<'_> {
@@ -109,21 +128,79 @@ impl GameState<'_> {
     /// Patches the game with a document and marks unsaved changes.
     pub(crate) fn patch(&mut self, doc: &Value) -> Report {
         let (mut parts, games) = self.split();
-        let report = apply(doc, &mut parts);
+        let mut report = apply(doc, &mut parts);
         touch(&parts, games);
+        self.turn_called(doc, &mut report);
         report
+    }
+
+    /// The living creatures called with a side of their own ("spawn three friendly bears") take their kind's
+    /// side when a patch puts that kind (or all creatures) on a side: whatever was set before, "make the
+    /// bears hostile" makes the living bears enemies. Told when the kind itself was so already.
+    fn turn_called(&mut self, doc: &Value, report: &mut Report) {
+        let Some(map) = doc.as_object() else {
+            return;
+        };
+        let all = all_sides(map);
+        let named = kind_sides(map);
+        for kind in self.tuning.kinds() {
+            let one = std::slice::from_ref(kind);
+            let meant = all || named.iter().any(|n| creatures::named(one, &n.0).is_some());
+            let other = self
+                .orders
+                .called_sides(&kind.name)
+                .iter()
+                .any(|s| kind.sides.share(*s) < 0.999);
+            if !meant || !other {
+                continue;
+            }
+            self.orders.turn(&kind.name);
+            let plural = kind.plural();
+            let told = report.changed.iter().any(|c| {
+                c.starts_with(&format!("the {plural} "))
+                    || c.starts_with("everyone")
+                    || c.starts_with("the creatures ")
+                    || c.starts_with("the other creatures ")
+            });
+            if !told {
+                report.changed.push(side_words(&plural, kind.sides));
+            }
+        }
     }
 
     /// Carries out a game operation; the watch's answer.
     pub(crate) fn run(&mut self, op: &GameOp) -> String {
         let (mut parts, games) = self.split();
-        run(op, &mut parts, games)
+        let said = run(op, &mut parts, games);
+        // A loaded game with rules of its own starts its round, also when they equal the rules before.
+        if matches!(op, GameOp::Load(_)) && self.tuning.rules != crate::rules::GameRules::default()
+        {
+            self.round.start_over();
+        }
+        said
     }
 
     /// Everything back to the design (the game keeps its name).
     pub(crate) fn reset(&mut self) {
         let (mut parts, _) = self.split();
         reset(&mut parts);
+    }
+
+    /// The game as it is now, to bring back by undo (flags nothing as changed).
+    pub(crate) fn snapshot(&mut self) -> Snap {
+        let (parts, games) = self.read();
+        games.snapshot(&parts)
+    }
+
+    /// Remembers a line carried out for undo (`Games::record`).
+    pub(crate) fn record(&mut self, before: Snap, acted: bool) {
+        let parts = Parts {
+            tuning: self.tuning.bypass_change_detection(),
+            look: self.look.bypass_change_detection(),
+        };
+        self.games
+            .bypass_change_detection()
+            .record(before, &parts, acted);
     }
 
     /// Marks the game as changed when it differs from what was saved or loaded last.
@@ -145,16 +222,36 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    /// The watch's answer to a patch: what changed, what was skipped, or why nothing happened.
+    /// The watch's answer to a patch: what changed, what was skipped, or why nothing happened; a change that
+    /// rebuilds the city ends with "The city is being rebuilt." as a sentence of its own.
     pub(crate) fn confirm(&self) -> String {
+        let mut changed: Vec<String> = Vec::new();
+        for c in self.changed.iter().filter(|c| *c != REBUILT) {
+            // "the cars are trucks now" and "the cars are red and yellow in turn": "the cars are trucks
+            // now, in red and yellow".
+            const CARS: &str = "the cars are ";
+            if let (Some(last), Some(paint)) = (changed.last_mut(), c.strip_prefix(CARS))
+                && last.starts_with(CARS)
+                && last.ends_with(" now")
+            {
+                last.push_str(&format!(", in {}", paint.trim_end_matches(" in turn")));
+                continue;
+            }
+            changed.push(c.clone());
+        }
+        let rebuilt = if self.changed.iter().any(|c| c == REBUILT) {
+            format!(" {}.", capital(REBUILT))
+        } else {
+            String::new()
+        };
         let skipped = self.skipped.join("; ");
-        if !self.changed.is_empty() {
+        if !changed.is_empty() {
             let tail = if skipped.is_empty() {
                 String::new()
             } else {
                 format!(" I skipped: {skipped}.")
             };
-            format!("Done. {}.{tail}", capital(&listed(&self.changed, 6)))
+            format!("Done. {}.{rebuilt}{tail}", capital(&listed(&changed, 6)))
         } else if !skipped.is_empty() {
             format!("I could not change that: {skipped}.")
         } else if self.same > 0 {
@@ -165,8 +262,17 @@ impl Report {
     }
 }
 
+/// What a patch adds to its report when it changed the city's form or a building setting: the loaded world
+/// is generated anew (`level::rebuild_city`).
+pub(crate) const REBUILT: &str = "the city is being rebuilt";
+/// What an undo of a line that damaged the city adds: the damage is no part of the game, undo leaves it.
+pub(crate) const DAMAGE_STAYS: &str = "The damage in the city stays; say rebuild the city.";
+/// What an undo of a line that rebuilt the city says: the rebuild happened in the world, the damage it
+/// repaired does not come back.
+pub(crate) const REBUILD_STAYS: &str = "The city was rebuilt in the world, that cannot be undone: the damage it repaired does not come back.";
+
 /// The first `n` of a list in words, and how many more there are.
-fn listed(list: &[String], n: usize) -> String {
+pub(crate) fn listed(list: &[String], n: usize) -> String {
     let shown = list[..list.len().min(n)].join(", ");
     if list.len() > n {
         format!("{shown} and {} more", list.len() - n)
@@ -191,13 +297,21 @@ pub(crate) trait Section {
 }
 
 /// The sections, in the document's order. A new part of the game: its `Section` and one line here.
-const SECTIONS: [&dyn Section; 6] = [
+const SECTIONS: [&dyn Section; 14] = [
     &Settings,
     &Params,
     &Trees,
     &CreaturesLook,
     &Creatures,
     &PetKind,
+    &SidesPart,
+    &crate::look::CitySection,
+    &crate::arsenal::Weapons,
+    &crate::arsenal::Equipped,
+    &crate::arsenal::RivalWeapon,
+    &crate::world::WorldSection,
+    &crate::weather::WeatherSection,
+    &crate::rules::RulesSection,
 ];
 
 /// Whether a key is a section of the game document.
@@ -229,17 +343,72 @@ pub(crate) fn apply(doc: &Value, p: &mut Parts) -> Report {
             .push(format!("{} is not a game document", brief(doc)));
         return report;
     };
+    let city = crate::level::City::of(p.tuning);
     for s in SECTIONS {
         if let Some(v) = map.get(s.key()) {
             s.patch(p, v, &mut report);
         }
+    }
+    if crate::level::City::of(p.tuning) != city {
+        report.changed.push(REBUILT.into());
     }
     for key in map.keys() {
         if !META.contains(&key.as_str()) && !is_section(key) {
             report.skipped.push(format!("unknown part {key}"));
         }
     }
+    // A side given to a kind by name wins over the side of all creatures in the same patch ("the wolves
+    // fight for me, everyone else leaves me alone").
+    let own = kind_sides(map);
+    if all_sides(map) && !own.is_empty() {
+        let mut kinds = p.tuning.kinds().to_vec();
+        for (name, sides) in own {
+            if let Some(i) = creatures::named(&kinds, &name) {
+                kinds[i].sides = sides;
+            }
+        }
+        p.tuning.set_kinds(kinds);
+        for line in &mut report.changed {
+            if let Some(rest) = line.strip_prefix("the creatures ") {
+                *line = format!("the other creatures {rest}");
+            } else if let Some(rest) = line.strip_prefix("everyone is ") {
+                *line = format!("everyone else is {rest}");
+            }
+        }
+    }
     report
+}
+
+/// The kinds a patch gives a side by name, with that side: `{"creatures": [{"name": "wolf", "side":
+/// "friend"}]}` (also one kind, or `{"kinds": [...]}`).
+fn kind_sides(doc: &Map<String, Value>) -> Vec<(String, Sides)> {
+    let items: Vec<&Value> = match doc.get("creatures") {
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(Value::Object(map)) => match map.get("kinds").or_else(|| map.get("list")) {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(one) => vec![one],
+            None => vec![&doc["creatures"]],
+        },
+        _ => Vec::new(),
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str().and_then(creatures::clean_name)?;
+            Some((name, Sides::from_json(item.get("side")?)?))
+        })
+        .collect()
+}
+
+/// Whether a patch puts all creatures on a side (`sides.creatures`, or everyone).
+fn all_sides(doc: &Map<String, Value>) -> bool {
+    doc.get("sides")
+        .and_then(Value::as_object)
+        .is_some_and(|s| {
+            ["creatures", "everyone", "everybody", "all"]
+                .iter()
+                .any(|k| s.contains_key(*k))
+        })
 }
 
 /// Everything the document describes back to the design.
@@ -289,7 +458,7 @@ pub(crate) struct Field<T> {
 
 impl<T> Field<T> {
     /// A value of the field as JSON.
-    fn json(&self, v: f32) -> Value {
+    pub(crate) fn json(&self, v: f32) -> Value {
         match self.form {
             Form::Switch => Value::Bool(v > 0.5),
             _ => num(v),
@@ -298,6 +467,9 @@ impl<T> Field<T> {
 
     /// A value of the field in words ("gravity is 0.5 times normal").
     fn words(&self, v: f32) -> String {
+        if let Some(said) = own_words(self.id, v) {
+            return said;
+        }
         let label = &self.label;
         match self.form {
             Form::Switch => format!("{label} is {}", if v > 0.5 { "on" } else { "off" }),
@@ -320,9 +492,81 @@ impl<T> Field<T> {
     }
 }
 
+/// The words of a value that a field's label alone says badly: the player's body, flying, the cars, the
+/// sound, the screen, lives ("you are 3 times your size", "you can fly: Space up, Ctrl down", "the cars are
+/// trucks now", "three lives"). None: the field's own words.
+fn own_words(id: &str, v: f32) -> Option<String> {
+    let on = v > 0.5;
+    let shown = |what: &str| {
+        Some(if on {
+            format!("{what} shows again")
+        } else {
+            format!("{what} is hidden")
+        })
+    };
+    Some(match id {
+        "player_size" if v == 1.0 => "you have your normal size again".into(),
+        "player_size" => format!("you are {} times your size", plain(v)),
+        "max_health" => format!("your health goes up to {}", plain((v * 100.0).round())),
+        "jumps" if v <= 1.0 => "you jump once again, no jumps in the air".into(),
+        "jumps" => format!("you can jump {} times before you land", plain(v)),
+        "fall_damage" if on => "falls hurt you again".into(),
+        "fall_damage" => "falls do not hurt you now".into(),
+        "fly" if on => "you can fly: Space up, Ctrl down".into(),
+        "fly" => "you walk again".into(),
+        "ghost" if on => "you pass through walls now and fly: Space up, Ctrl down".into(),
+        "ghost" => "walls stop you again".into(),
+        "fly_speed" if v == 1.0 => "you fly at your normal speed".into(),
+        "fly_speed" => format!("you fly {} times as fast", plain(v)),
+        "walk_speed" if v == 1.0 => "you walk at your normal speed".into(),
+        "walk_speed" => format!("you walk {} times as fast", plain(v)),
+        "cars" if v == 0.0 => "there are no cars now".into(),
+        "cars" if v == 1.0 => "there are as many cars as designed".into(),
+        "cars" => format!("there are {} times the cars", plain(v)),
+        "car_size" if v >= 2.5 => "the cars are trucks now".into(),
+        "car_size" if v == 1.0 => "the cars have their normal size".into(),
+        "car_size" => format!("the cars are {} times their size", plain(v)),
+        "car_speed" if v == 1.0 => "the cars drive at their normal speed".into(),
+        "car_speed" => format!("the cars drive {} times as fast", plain(v)),
+        "reckless_cars" if on => "the cars do not stop for you now".into(),
+        "reckless_cars" => "the cars brake for you again".into(),
+        "parked_cars" if on => "the cars stand parked now".into(),
+        "parked_cars" => "the cars drive again".into(),
+        "clouds" if v == 0.0 => "there are no clouds now".into(),
+        "clouds" => format!("there are {} clouds", plain(v)),
+        "volume" if v == 0.0 => "the game is silent".into(),
+        "volume" => format!("the volume is {} percent", plain((v * 100.0).round())),
+        "voice" if on => "the watch talks again".into(),
+        "voice" => "the watch shows text only now".into(),
+        "radar" => return shown("the radar"),
+        "compass" => return shown("the compass"),
+        "crosshair" => return shown("the crosshair"),
+        "fps_clock" => return shown("the fps and clock corner"),
+        "health_bar" => return shown("the health bar"),
+        "field_of_view" => format!("the field of view is {} degrees", plain(v)),
+        "radar_range" => format!("the radar reaches {} m", plain(v)),
+        "light_sticks" => format!("up to {} light sticks may lie at once", plain(v)),
+        "artifacts_per_pit" if v == 0.0 => "no artifacts lie in the pits now".into(),
+        "artifacts_per_pit" => format!("the pits hold {} times the artifacts", plain(v)),
+        "lives" if v == 0.0 => "endless lives".into(),
+        "lives" if v == 1.0 => "one life".into(),
+        "lives" => format!("{} lives", crate::commands::count_word(v as u32)),
+        "start_hour" if v < 0.0 => "a round starts at a random hour".into(),
+        "start_hour" if v == 0.0 => "a round starts at midnight".into(),
+        "start_hour" if v == 12.0 => "a round starts at noon".into(),
+        "start_hour" => {
+            let m = (v * 60.0).round() as u32;
+            format!("a round starts at {}:{:02}", m / 60, m % 60)
+        }
+        "time_limit" if v == 0.0 => "no time limit".into(),
+        "time_limit" => format!("a time limit of {} minutes", plain(v)),
+        _ => return None,
+    })
+}
+
 /// A number as JSON: a whole one without a fraction, any other as the shortest decimal that reads back the
 /// same.
-fn num(v: f32) -> Value {
+pub(crate) fn num(v: f32) -> Value {
     if v.fract() == 0.0 && v.abs() < 1e9 {
         return Value::from(v as i64);
     }
@@ -334,7 +578,7 @@ fn num(v: f32) -> Value {
 }
 
 /// A number in words and prompts: two decimals at most, tiny ones in full.
-fn plain(v: f32) -> String {
+pub(crate) fn plain(v: f32) -> String {
     if v != 0.0 && v.abs() < 0.01 {
         v.to_string()
     } else {
@@ -343,7 +587,7 @@ fn plain(v: f32) -> String {
 }
 
 /// A patch value as short text, for a report.
-fn brief(v: &Value) -> String {
+pub(crate) fn brief(v: &Value) -> String {
     let text = v.to_string();
     if text.chars().count() > 30 {
         format!("{}...", text.chars().take(30).collect::<String>())
@@ -353,7 +597,7 @@ fn brief(v: &Value) -> String {
 }
 
 /// A section's JSON from its table: null when nothing differs from the design and not everything is asked for.
-fn object(map: Map<String, Value>, full: bool) -> Value {
+pub(crate) fn object(map: Map<String, Value>, full: bool) -> Value {
     if map.is_empty() && !full {
         Value::Null
     } else {
@@ -471,6 +715,7 @@ fn knob_fields() -> Vec<Field<Tuning>> {
                     Unit::Switch => Form::Switch,
                     Unit::Share => Form::Share,
                     Unit::Count => Form::Whole,
+                    Unit::Number => Form::Number,
                 },
                 lo,
                 hi,
@@ -525,11 +770,21 @@ impl Section for Settings {
         fields_reset(&knob_fields(), p.tuning);
     }
 
-    fn schema(&self, p: &Parts, _line: &str) -> String {
+    fn schema(&self, p: &Parts, line: &str) -> String {
+        // The destruction settings only for a wish about destruction, those of the rest of the world only
+        // for a wish about it: the prompt stays short.
+        let about = crate::tuning::about_destruction(line);
+        let world = crate::tuning::about_world(line);
+        let me = crate::tuning::about_player(line);
+        let rows = knob_fields();
+        let shown = rows.iter().filter(|f| {
+            let k = Knob::ALL[f.tag];
+            (about || !k.destruction()) && (world || !k.world()) && (me || !k.player())
+        });
         format!(
             "Settings (name = current value: meaning; range; a factor is times the normal value, 1 = \
              normal):\n{}",
-            fields_schema(knob_fields().iter(), p.tuning)
+            fields_schema(shown, p.tuning)
         )
     }
 }
@@ -556,7 +811,13 @@ impl Section for Params {
 
     /// Only the parameters the wish may be about (by its words): there are hundreds.
     fn schema(&self, _p: &Parts, line: &str) -> String {
-        let fine = params::relevant(line, 30);
+        // A wish about the rules or about the player and the things on call needs few of them.
+        let many = if crate::rules::about_rules(line) || crate::commands::names_other_thing(line) {
+            8
+        } else {
+            30
+        };
+        let fine = params::relevant(line, many);
         if fine.is_empty() {
             return String::new();
         }
@@ -811,7 +1072,84 @@ fn kind_json(kind: &Kind, full: bool) -> Value {
             map.insert((*id).into(), color_text(color).into());
         }
     }
+    if full || kind.sides != Sides::ENEMY {
+        map.insert("side".into(), kind.sides.to_json());
+    }
     Value::Object(map)
+}
+
+/// What a side value may be, for a report.
+const SIDE_FORMS: &str = "enemy (hunts the player), neutral, friend (fights its enemies) or weights {\"enemy\": 1, \"friend\": 1}";
+
+/// Puts a group on the sides a patch value names (`targets::Sides::from_json`) and tells it: "the spiders are
+/// friends now", "the other players are 50 % enemies, 50 % friends now". `key` names the field in a report;
+/// `is_now` says whether the group is on those sides already.
+fn sides_patch(
+    key: &str,
+    who: &str,
+    value: &Value,
+    is_now: impl FnOnce(Sides) -> bool,
+    set: impl FnOnce(Sides),
+    report: &mut Report,
+) {
+    let Some(sides) = Sides::from_json(value) else {
+        report.skipped.push(format!(
+            "{key}: {} is not a side ({SIDE_FORMS})",
+            brief(value)
+        ));
+        return;
+    };
+    if is_now(sides) {
+        report.same += 1;
+        return;
+    }
+    set(sides);
+    report.changed.push(side_words(who, sides));
+}
+
+/// A group's new sides in the player's words: "the spiders are your friends now", "the strangers are on your
+/// side now", "the dogs are neutral now", "the rats are your enemies now", "half of the spiders are your
+/// friends, half are enemies now".
+pub(crate) fn side_words(who: &str, sides: Sides) -> String {
+    let people = ["strangers", "other players"].contains(&who);
+    let what = |side: Side| match side {
+        Side::Friend if people => "on your side",
+        Side::Friend => "your friends",
+        Side::Neutral => "neutral",
+        Side::Enemy => "enemies",
+    };
+    if let Some(side) = sides.only() {
+        let what = if side == Side::Enemy {
+            "your enemies"
+        } else {
+            what(side)
+        };
+        return format!("the {who} are {what} now");
+    }
+    // The largest share first; of equal shares friends first, then neutrals.
+    let mut parts: Vec<(f32, Side)> = [Side::Friend, Side::Neutral, Side::Enemy]
+        .iter()
+        .map(|s| (sides.share(*s), *s))
+        .filter(|p| p.0 > 0.0)
+        .collect();
+    parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let share = |v: f32| {
+        if (v - 0.5).abs() < 0.005 {
+            "half".to_string()
+        } else {
+            format!("{:.0} %", v * 100.0)
+        }
+    };
+    let rest: Vec<String> = parts[1..]
+        .iter()
+        .map(|(v, s)| format!("{} are {}", share(*v), what(*s)))
+        .collect();
+    format!(
+        "{} of the {who} are {}, {} now",
+        share(parts[0].0),
+        what(parts[0].1),
+        rest.join(", ")
+    )
 }
 
 /// Changes the fields of a kind a patch item names: numbers kept in their ranges, colours, and the same
@@ -825,6 +1163,10 @@ fn kind_patch(kind: &mut Kind, map: &Map<String, Value>, report: &mut Report) {
             .map_or(id.as_str(), |a| a.1);
         match id {
             "name" | "base" | "remove" | "reset" => {}
+            "side" | "sides" => {
+                let now = kind.sides;
+                sides_patch(id, &who, value, |s| s == now, |s| kind.sides = s, report);
+            }
             "body" => match value.as_object() {
                 Some(inner) => kind_patch(kind, inner, report),
                 None => report
@@ -857,11 +1199,12 @@ fn kind_patch(kind: &mut Kind, map: &Map<String, Value>, report: &mut Report) {
 /// body where there are words for it (`kind_words`); false when a kind has no such field.
 fn kind_field(kind: &mut Kind, who: &str, id: &str, value: &Value, report: &mut Report) -> bool {
     let told = report.changed.len();
+    let glow = kind.body.get(BodyField::Glow);
     if !field_patch(&kind_fields(kind), kind, id, value, report) {
         return false;
     }
     if report.changed.len() > told
-        && let Some(words) = kind_words(kind, who, id)
+        && let Some(words) = kind_words(kind, who, id, glow)
     {
         let limit = report.changed[told]
             .find(" (the ")
@@ -883,8 +1226,9 @@ const COUNTED: [(&str, &str, &str); 7] = [
 ];
 
 /// A changed field of a kind in the words one says of a body ("the spiders have ten legs now", "the dogs
-/// are metal now", "the birds fly 2 m up"); None: the plain words of the field's table.
-fn kind_words(kind: &Kind, who: &str, id: &str) -> Option<String> {
+/// are metal now", "the birds fly 2 m up", "the dogs glow less now": `glow` is the glow before); None: the
+/// plain words of the field's table.
+fn kind_words(kind: &Kind, who: &str, id: &str, glow: f32) -> Option<String> {
     let body = &kind.body;
     if let Some((_, one, many)) = COUNTED.iter().find(|c| c.0 == id) {
         let field = BodyField::ALL.iter().find(|f| f.def().id == id)?;
@@ -908,6 +1252,12 @@ fn kind_words(kind: &Kind, who: &str, id: &str) -> Option<String> {
         "share" if kind.share == 0.0 => format!("the {who} come only when called"),
         "metal" if body.metal() => format!("the {who} are metal now"),
         "metal" => format!("the {who} have their skin back"),
+        "glow" if glow > 0.0 && body.get(BodyField::Glow) > glow => {
+            format!("the {who} glow more now")
+        }
+        "glow" if glow > 0.0 && body.get(BodyField::Glow) > 0.0 => {
+            format!("the {who} glow less now")
+        }
         "glow" if body.get(BodyField::Glow) > 0.0 => format!("the {who} glow now"),
         "glow" => format!("the {who} glow no more"),
         "hover" if body.get(BodyField::Hover) > 0.0 => format!(
@@ -999,6 +1349,9 @@ fn kinds_patch(t: &mut Tuning, items: &[Value], replace: bool, report: &mut Repo
     let mut list: Vec<Kind> = if replace { Vec::new() } else { old.clone() };
     // What happened inside the kinds that were there before.
     let mut inner = Report::default();
+    // What a new kind is made of besides its name, share and side ("the spiders are 15 times their normal
+    // size"), told after it joins.
+    let mut told: Vec<(String, Vec<String>)> = Vec::new();
     for item in items {
         let Some(map) = item.as_object() else {
             report
@@ -1060,7 +1413,7 @@ fn kinds_patch(t: &mut Tuning, items: &[Value], replace: bool, report: &mut Repo
                 Kind::named(&name, base.unwrap_or_default())
             }
         };
-        // What a new kind is made of is not told field by field.
+        // A kind there before tells its changes field by field; a new one after its joining (`told`).
         let mut fields = Report::default();
         if map
             .get("reset")
@@ -1088,10 +1441,22 @@ fn kinds_patch(t: &mut Tuning, items: &[Value], replace: bool, report: &mut Repo
                 base.name()
             ));
         }
-        kind_patch(&mut kind, map, &mut fields);
         if known {
+            kind_patch(&mut kind, map, &mut fields);
             inner.changed.append(&mut fields.changed);
             inner.same += fields.same;
+        } else {
+            // Its share and side are told with its joining; the rest field by field.
+            let joining = ["share", "side", "sides"];
+            let (own, rest): (Map<String, Value>, Map<String, Value>) = map
+                .clone()
+                .into_iter()
+                .partition(|(id, _)| joining.contains(&id.as_str()));
+            let mut joined = Report::default();
+            kind_patch(&mut kind, &own, &mut joined);
+            fields.skipped.append(&mut joined.skipped);
+            kind_patch(&mut kind, &rest, &mut fields);
+            told.push((kind.name.clone(), std::mem::take(&mut fields.changed)));
         }
         inner.skipped.append(&mut fields.skipped);
         match at {
@@ -1134,6 +1499,13 @@ fn kinds_patch(t: &mut Tuning, items: &[Value], replace: bool, report: &mut Repo
                 } else {
                     format!("{many} join the {}", stay.kinds_text())
                 });
+                // A new kind on other sides than designed says so ("add friendly cats").
+                if kind.sides != Sides::ENEMY {
+                    report.changed.push(side_words(&many, kind.sides));
+                }
+                if let Some((_, lines)) = told.iter_mut().find(|t| t.0 == kind.name) {
+                    report.changed.append(lines);
+                }
             }
         }
         report.changed.append(&mut inner.changed);
@@ -1174,6 +1546,10 @@ fn pet_patch(t: &mut Tuning, v: &Value, report: &mut Report) {
         .push(format!("your pets are {}", t.pet_kind().plural()));
 }
 
+/// Words of `CREATURE_WORDS` that a wish about the city uses too.
+const CITY_SHARED: [&str; 8] = [
+    "giant", "tiny", "nano", "colossal", "huge", "fly", "flying", "glowing",
+];
 /// Words that make a wish one about the creatures (besides the kinds' and the presets' names).
 const CREATURE_WORDS: [&str; 44] = [
     "creature",
@@ -1311,11 +1687,45 @@ impl Section for Creatures {
             color_text(main.body.eyes),
         );
         let lower = line.to_lowercase();
-        let about = lower
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| CREATURE_WORDS.contains(&w) || Species::from_word(w).is_some())
-            || t.kinds().iter().any(|k| lower.contains(&k.name));
-        if !about {
+        // A size or glow word alone is the city's in a wish about the city ("giant trees", "glowing
+        // pyramids"), and so is it the weapon's in a wish about a weapon ("a glowing laser").
+        // Creatures in general are what a weapon hits ("rockets that follow the creatures").
+        let weapon = crate::arsenal::about(line);
+        let city = crate::look::about(line) || crate::form::about(line) || weapon;
+        // So are they the player's or another thing's in a wish about them ("make me a giant", "let me fly",
+        // "giant strangers", "spawn three enemy players").
+        let other = crate::commands::names_other_thing(line);
+        const OTHER_SHARED: [&str; 16] = [
+            "giant", "tiny", "nano", "colossal", "huge", "spawn", "fly", "flying", "glowing",
+            "eye", "eyes", "body", "bodies", "them", "they", "their",
+        ];
+        let targets = [
+            "creature",
+            "creatures",
+            "them",
+            "they",
+            "their",
+            "monsters",
+            "animals",
+        ];
+        let about = lower.split(|c: char| !c.is_alphanumeric()).any(|w| {
+            (CREATURE_WORDS.contains(&w)
+                && !(city && CITY_SHARED.contains(&w))
+                && !(weapon && targets.contains(&w))
+                && !(other && OTHER_SHARED.contains(&w)))
+                || Species::from_word(w).is_some()
+        }) || t.kinds().iter().any(|k| lower.contains(&k.name));
+        // Creatures named only as a blast's target ("blow up the spiders") need no fields.
+        let target = |w: &str| {
+            CREATURE_WORDS.contains(&w)
+                || Species::from_word(w).is_some()
+                || t.kinds().iter().any(|k| k.name == w || k.plural() == w)
+        };
+        // A wish that is only about weapons names no creature ("shoot slugs").
+        if !about
+            || crate::commands::only_bomb_targets(line, target)
+            || crate::commands::weapons_only(line, t)
+        {
             return text;
         }
         let presets: Vec<&str> = Species::ALL.iter().map(|s| s.name()).collect();
@@ -1338,6 +1748,7 @@ impl Section for Creatures {
             };
             text.push_str(&format!("{}: {}; {range}\n", d.id, d.meaning));
         }
+        text.push_str("side: see Sides\n");
         text.push_str(
             "color, second_color (legs, snout, horns, wings), eye_color: a colour, \"#rrggbb\" or \
              \"natural\"\n\
@@ -1385,6 +1796,151 @@ impl Section for PetKind {
     }
 }
 
+/// `sides`: who is on whose side. The document writes only `strangers` (the kinds' sides are written with the
+/// kinds, the other players' as the knobs `rival_neutral_share` and `rival_enemy_share`, the switches
+/// `friendly_fire` and `provoke` in `settings`); a patch may set `creatures` (every kind there is, also those
+/// the same patch added), `strangers`, `players` and the two switches.
+struct SidesPart;
+
+impl Section for SidesPart {
+    fn key(&self) -> &'static str {
+        "sides"
+    }
+
+    fn to_json(&self, p: &Parts, full: bool) -> Value {
+        let strangers = p.tuning.strangers();
+        if !full && strangers == Sides::ENEMY {
+            return Value::Null;
+        }
+        serde_json::json!({ "strangers": strangers.to_json() })
+    }
+
+    fn patch(&self, p: &mut Parts, v: &Value, report: &mut Report) {
+        let Some(map) = v.as_object() else {
+            report.skipped.push(format!(
+                "sides: {} is not a list of groups and sides",
+                brief(v)
+            ));
+            return;
+        };
+        let t = &mut *p.tuning;
+        // The groups by their names in the document ("everyone" is all three).
+        let mut fields: Vec<(&str, &Value)> = Vec::new();
+        for (key, value) in map {
+            match key.as_str() {
+                "everyone" | "everybody" | "all" => {
+                    for group in ["creatures", "strangers", "players"] {
+                        fields.push((group, value));
+                    }
+                }
+                "rivals" | "other_players" => fields.push(("players", value)),
+                "watchers" => fields.push(("strangers", value)),
+                k => fields.push((k, value)),
+            }
+        }
+        // Everyone put on one side is told in one sentence.
+        let one_side = |group: &str| {
+            fields
+                .iter()
+                .rev()
+                .find(|f| f.0 == group)
+                .and_then(|f| Sides::from_json(f.1))
+                .and_then(Sides::only)
+        };
+        let everyone = one_side("creatures")
+            .filter(|s| one_side("strangers") == Some(*s) && one_side("players") == Some(*s));
+        let start = report.changed.len();
+        for (key, value) in fields {
+            match key {
+                "creatures" => {
+                    // Every kind at once, told once for all of them.
+                    let now: Vec<Sides> = t.kinds().iter().map(|k| k.sides).collect();
+                    sides_patch(
+                        key,
+                        "creatures",
+                        value,
+                        |s| now.iter().all(|k| *k == s),
+                        |s| t.set_creature_sides(s),
+                        report,
+                    );
+                }
+                "strangers" => {
+                    let now = t.strangers();
+                    sides_patch(
+                        key,
+                        "strangers",
+                        value,
+                        |s| s == now,
+                        |s| t.set_strangers(s),
+                        report,
+                    );
+                }
+                "players" => {
+                    let now = t.players();
+                    sides_patch(
+                        key,
+                        "other players",
+                        value,
+                        |s| {
+                            Side::ALL
+                                .iter()
+                                .all(|x| (s.share(*x) - now.share(*x)).abs() < 1e-4)
+                        },
+                        |s| t.set_players(s),
+                        report,
+                    );
+                }
+                "friendly_fire" | "provoke" => {
+                    field_patch(&knob_fields(), t, key, value, report);
+                }
+                _ => report.skipped.push(format!("unknown sides field {key}")),
+            }
+        }
+        if let Some(side) = everyone {
+            let groups = ["the creatures ", "the strangers ", "the other players "];
+            let told = report.changed.len();
+            let mut i = 0;
+            report.changed.retain(|c| {
+                i += 1;
+                i <= start || !groups.iter().any(|g| c.starts_with(g))
+            });
+            if report.changed.len() < told {
+                let words = match side {
+                    Side::Friend => "everyone is your friend now",
+                    Side::Neutral => "everyone is neutral now: nobody attacks you",
+                    Side::Enemy => "everyone is your enemy now",
+                };
+                report.changed.insert(start, words.into());
+            }
+        }
+    }
+
+    fn reset(&self, p: &mut Parts) {
+        p.tuning.set_strangers(Sides::ENEMY);
+    }
+
+    fn schema(&self, p: &Parts, _line: &str) -> String {
+        let t = &p.tuning;
+        let kinds: Vec<String> = t
+            .kinds()
+            .iter()
+            .map(|k| format!("{} {}", k.name, k.sides.words()))
+            .collect();
+        format!(
+            "Sides now: creatures {}; strangers {}; players {}. A side: \"enemy\" (hunts the player), \
+             \"neutral\" (minds its business), \"friend\" (fights the player's enemies) or weights {{\"enemy\": \
+             1, \"friend\": 1}}. A kind's own: \"side\" in its creatures item; groups: {{\"sides\": \
+             {{\"creatures\", \"strangers\", \"players\", \"everyone\": side, \"friendly_fire\", \"provoke\": \
+             true / false}}}}. E.g. \"spiders fight for me, dogs stay away\": {{\"creatures\": [{{\"name\": \
+             \"spider\", \"side\": \"friend\"}}, {{\"name\": \"dog\", \"side\": \"neutral\"}}]}}; \
+             \"everyone is my friend\": {{\"sides\": {{\"everyone\": \"friend\"}}}}.\n",
+            kinds.join(", "),
+            t.strangers().words(),
+            t.players().words(),
+        )
+    }
+}
+
 /// The saved games and which one is being played.
 #[derive(Resource)]
 pub(crate) struct Games {
@@ -1395,6 +1951,40 @@ pub(crate) struct Games {
     pub(crate) dirty: bool,
     /// The document as saved or loaded last (the designed game's for a new game); `touch` compares with it.
     saved: Value,
+    /// What undo and redo bring back.
+    history: History,
+    /// Counts the games started anew (loaded, new, the last one at the start): the weapons are full again.
+    pub(crate) fresh: u32,
+}
+
+/// How many lines undo can take back.
+pub(crate) const UNDO_STEPS: usize = 20;
+
+/// The game as it was at one moment: the full document, the name, the unsaved mark and the document saved
+/// last that went with it.
+#[derive(Clone, Debug)]
+pub(crate) struct Snap {
+    doc: Value,
+    name: Option<String>,
+    dirty: bool,
+    saved: Value,
+}
+
+/// One line the player sent: the game before it, whether the line changed the game at all (else it only
+/// did something in the world, which stays) and whether it damaged the city (that stays too).
+struct Step {
+    before: Snap,
+    changed: bool,
+    damage: bool,
+    /// The line rebuilt the city ("rebuild the city").
+    rebuilt: bool,
+}
+
+/// The last `UNDO_STEPS` lines to undo, and the games undo left, to redo (a new change forgets them).
+#[derive(Default)]
+struct History {
+    undo: Vec<Step>,
+    redo: Vec<Snap>,
 }
 
 /// A saved game: its file name without ".json", its spoken name, when it was written.
@@ -1457,7 +2047,7 @@ fn key(name: &str) -> String {
 }
 
 /// Letters to change, add or drop to turn one text into the other.
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.iter().enumerate() {
@@ -1517,6 +2107,125 @@ impl Games {
             name: None,
             dirty: false,
             saved: serde_json::json!({ "version": VERSION }),
+            history: History::default(),
+            fresh: 0,
+        }
+    }
+
+    /// The game as it is now, to bring back by undo.
+    pub(crate) fn snapshot(&self, p: &Parts) -> Snap {
+        Snap {
+            doc: document(p, true),
+            name: self.name.clone(),
+            dirty: self.dirty,
+            saved: self.saved.clone(),
+        }
+    }
+
+    /// Remembers a line the player sent, after it was carried out: the game `before` it comes back by undo.
+    /// A line that changed nothing is not kept unless it did something in the world (`acted`: undo then
+    /// says that cannot be taken back). The last `UNDO_STEPS` are kept; a new line forgets what undo left.
+    pub(crate) fn record(&mut self, before: Snap, p: &Parts, acted: bool) {
+        let changed = before.doc != document(p, true) || before.name != self.name;
+        if !changed && !acted {
+            return;
+        }
+        let undo = &mut self.history.undo;
+        undo.push(Step {
+            before,
+            changed,
+            damage: false,
+            rebuilt: false,
+        });
+        if undo.len() > UNDO_STEPS {
+            undo.remove(0);
+        }
+        self.history.redo.clear();
+    }
+
+    /// The line remembered last damaged the city (`commands::Action::damages`): its undo says the damage stays.
+    pub(crate) fn damaged(&mut self) {
+        if let Some(step) = self.history.undo.last_mut() {
+            step.damage = true;
+        }
+    }
+
+    /// The line remembered last rebuilt the city: its undo says the rebuild stays.
+    pub(crate) fn rebuilt(&mut self) {
+        if let Some(step) = self.history.undo.last_mut() {
+            step.rebuilt = true;
+        }
+    }
+
+    /// Takes the last line back: the game as it was before it; the watch's answer says what came back.
+    fn undo(&mut self, p: &mut Parts) -> String {
+        let Some(step) = self.history.undo.pop() else {
+            return "Nothing to undo.".into();
+        };
+        if !step.changed && step.rebuilt {
+            return REBUILD_STAYS.into();
+        }
+        if !step.changed && step.damage {
+            return format!("That happened in the world and cannot be undone. {DAMAGE_STAYS}");
+        }
+        if !step.changed {
+            return "That only happened in the world: what came, went or moved stays, that cannot be \
+                    undone."
+                .into();
+        }
+        let now = self.snapshot(p);
+        let words = self.restore(step.before, p);
+        self.history.redo.push(now);
+        let said = match words {
+            Some(words) => format!("Undone: {words}."),
+            None => "Undone. The game is as it was before.".into(),
+        };
+        if step.damage {
+            return format!("{said} {DAMAGE_STAYS}");
+        }
+        if step.rebuilt {
+            return format!("{said} {REBUILD_STAYS}");
+        }
+        said
+    }
+
+    /// Does what undo took back again.
+    fn redo(&mut self, p: &mut Parts) -> String {
+        let Some(snap) = self.history.redo.pop() else {
+            return "Nothing to redo.".into();
+        };
+        let now = self.snapshot(p);
+        let words = self.restore(snap, p);
+        self.history.undo.push(Step {
+            before: now,
+            changed: true,
+            damage: false,
+            rebuilt: false,
+        });
+        match words {
+            Some(words) => format!("Redone: {words}."),
+            None => "Redone.".into(),
+        }
+    }
+
+    /// The game as a snapshot has it (everything else back to the design); what changed by it, in words.
+    fn restore(&mut self, snap: Snap, p: &mut Parts) -> Option<String> {
+        let report = apply(&diff(&document(p, true), &snap.doc), p);
+        reset(p);
+        apply(&snap.doc, p);
+        self.name = snap.name;
+        self.dirty = snap.dirty;
+        self.saved = snap.saved;
+        let rebuilt = report.changed.iter().any(|c| c == REBUILT);
+        let changed: Vec<String> = report
+            .changed
+            .into_iter()
+            .filter(|c| c != REBUILT)
+            .collect();
+        let words = (!changed.is_empty()).then(|| listed(&changed, 6));
+        match (words, rebuilt) {
+            (Some(words), true) => Some(format!("{words}. {}", capital(REBUILT))),
+            (words, _) => words,
         }
     }
 
@@ -1715,6 +2424,60 @@ impl Games {
     }
 }
 
+/// The patch that turns one full document into another: in each section only what differs; the kinds
+/// item by item (a new one whole, a changed one with the fields that differ, a gone one removed).
+fn diff(from: &Value, to: &Value) -> Value {
+    let mut patch = Map::new();
+    let (Some(from), Some(to)) = (from.as_object(), to.as_object()) else {
+        return to.clone();
+    };
+    for (key, want) in to {
+        let have = from.get(key).unwrap_or(&Value::Null);
+        if META.contains(&key.as_str()) || have == want {
+            continue;
+        }
+        let kinds = |v: &Value| v.get("kinds").and_then(Value::as_array).cloned();
+        let part = match (have.as_object(), want.as_object()) {
+            _ if key == "creatures" => match (kinds(have), kinds(want)) {
+                (Some(old), Some(new)) => {
+                    let name = |k: &Value| k.get("name").cloned();
+                    let mut items: Vec<Value> = old
+                        .iter()
+                        .filter(|o| new.iter().all(|n| name(n) != name(o)))
+                        .map(|o| serde_json::json!({"name": name(o), "remove": true}))
+                        .collect();
+                    for n in &new {
+                        match old.iter().find(|o| name(o) == name(n)) {
+                            None => items.push(n.clone()),
+                            Some(o) if o != n => {
+                                let mut item = Map::new();
+                                for (field, v) in n.as_object().into_iter().flatten() {
+                                    if field == "name" || o.get(field) != Some(v) {
+                                        item.insert(field.clone(), v.clone());
+                                    }
+                                }
+                                items.push(Value::Object(item));
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    Value::Array(items)
+                }
+                _ => want.clone(),
+            },
+            (Some(old), Some(new)) => Value::Object(
+                new.iter()
+                    .filter(|(k, v)| old.get(*k) != Some(v))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            ),
+            _ => want.clone(),
+        };
+        patch.insert(key.clone(), part);
+    }
+    Value::Object(patch)
+}
+
 /// Marks the game as changed when its document differs from the one saved or loaded last.
 pub(crate) fn touch(p: &Parts, games: &mut Games) {
     games.dirty = document(p, false) != games.saved;
@@ -1736,8 +2499,10 @@ pub(crate) fn run(op: &GameOp, p: &mut Parts, games: &mut Games) -> String {
         GameOp::Load(name) => match games.load(name) {
             Ok((name, doc)) => {
                 reset(p);
-                let report = apply(&doc, p);
+                let mut report = apply(&doc, p);
+                report.changed.retain(|c| c != REBUILT);
                 games.settle(document(p, false));
+                games.fresh += 1;
                 if report.changed.is_empty() {
                     format!("Loaded {name}. It plays as designed.")
                 } else {
@@ -1754,10 +2519,13 @@ pub(crate) fn run(op: &GameOp, p: &mut Parts, games: &mut Games) -> String {
             Err(e) => e,
         },
         GameOp::List => games.list_text(),
+        GameOp::Undo => games.undo(p),
+        GameOp::Redo => games.redo(p),
         GameOp::New => {
             reset(p);
             games.forget();
             games.settle(document(p, false));
+            games.fresh += 1;
             "New game. Everything is as designed.".into()
         }
     }
@@ -1768,6 +2536,7 @@ fn start(p: &mut Parts, games: &mut Games) {
     if let Some(doc) = games.last() {
         apply(&doc, p);
         games.settle(document(p, false));
+        games.fresh += 1;
     }
 }
 
@@ -1836,7 +2605,7 @@ mod tests {
         for (n, k) in Knob::ALL.iter().enumerate() {
             let (lo, hi) = k.range();
             let v = match k.unit() {
-                Unit::Switch => 1.0,
+                Unit::Switch => 1.0 - k.default_value(),
                 Unit::Count => 3.0,
                 _ => lo + (hi - lo) * (0.11 + 0.017 * n as f32),
             };
@@ -1896,7 +2665,8 @@ mod tests {
                 doc.pointer("/creatures/kinds/2")
                     .map(|k| k.as_object().unwrap().len()),
                 Some(if full {
-                    2 + KindField::COUNT + BodyField::COUNT + KIND_COLORS.len()
+                    // Name, base, the numbers, the colours, the side.
+                    3 + KindField::COUNT + BodyField::COUNT + KIND_COLORS.len()
                 } else {
                     2
                 })
@@ -1940,6 +2710,170 @@ mod tests {
         assert_eq!(num(0.0006), json!(0.0006));
         assert_eq!(num(1.0 / 1.5).as_f64().map(|f| f as f32), Some(1.0 / 1.5));
         assert_eq!(num(2.0), json!(2));
+    }
+
+    /// A side given to a kind by name wins over the side of all creatures in the same patch, and the answer
+    /// says the others ("the wolves fight for me, everyone else leaves me alone").
+    #[test]
+    fn own_side_wins_over_all() {
+        use crate::targets::Side;
+        let mut a = Design::default();
+        let r = apply(
+            &json!({"creatures": [{"name": "Wolves", "side": "Ally"}],
+                "sides": {"creatures": "peaceful", "strangers": "calm"}}),
+            &mut a.parts(),
+        );
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        let side = |t: &Tuning, name: &str| t.kinds()[t.find_kind(name).unwrap()].sides;
+        assert_eq!(side(&a.tuning, "wolves"), Sides::pure(Side::Friend));
+        assert_eq!(side(&a.tuning, "dog"), Sides::pure(Side::Neutral));
+        assert_eq!(a.tuning.strangers(), Sides::pure(Side::Neutral));
+        assert!(
+            r.changed
+                .contains(&"the other creatures are neutral now".to_string()),
+            "{:?}",
+            r.changed
+        );
+        // Without a side of its own a kind the same patch adds takes the side of all creatures.
+        let r = apply(
+            &json!({"creatures": [{"name": "rat"}], "sides": {"creatures": "friend"}}),
+            &mut a.parts(),
+        );
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        assert_eq!(side(&a.tuning, "rat"), Sides::pure(Side::Friend));
+    }
+
+    /// Sides: a kind's own side (a word or weights) and the `sides` section (every kind, also one the same
+    /// patch adds, the strangers, the other players, the two switches) are patched, told, saved where they
+    /// live, loaded back and reset; old documents with the tame share and the enemy share still load.
+    #[test]
+    fn sides_in_the_document() {
+        use crate::targets::Side;
+        // A reset touches the parameters, which other tests read.
+        let _lock = params::test_lock();
+        let close = |a: Sides, b: Sides| {
+            Side::ALL
+                .iter()
+                .all(|s| (a.share(*s) - b.share(*s)).abs() < 1e-5)
+        };
+        let mut a = Design::default();
+        let r = apply(
+            &json!({"creatures": [{"name": "spider", "side": "friendly"},
+                {"name": "dog", "side": {"enemy": 1, "friend": 1}}]}),
+            &mut a.parts(),
+        );
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        assert!(
+            r.changed
+                .contains(&"half of the dogs are your friends, half are enemies now".to_string()),
+            "{:?}",
+            r.changed
+        );
+        let spider = &a.tuning.kinds()[1];
+        assert_eq!(spider.sides, Sides::pure(Side::Friend));
+        let saved = document(&a.parts(), false);
+        assert_eq!(
+            saved.pointer("/creatures/kinds/0/side"),
+            Some(&json!({"enemy": 0.5, "friend": 0.5}))
+        );
+        assert_eq!(
+            saved.pointer("/creatures/kinds/1/side"),
+            Some(&json!("friend"))
+        );
+        // The same again changes nothing; a word that is no side is skipped.
+        let r = apply(
+            &json!({"creatures": [{"name": "spider", "side": "ally"}, {"name": "dog", "side": "purple"}]}),
+            &mut a.parts(),
+        );
+        assert!(r.changed.is_empty(), "{:?}", r.changed);
+        assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+        // The groups at once; a kind added by the same patch gets the side of all creatures.
+        let r = apply(
+            &json!({"creatures": [{"name": "bear"}], "sides": {"creatures": "neutral",
+                "strangers": "friend", "players": {"enemy": 1, "neutral": 2, "friend": 1},
+                "friendly_fire": true, "provoke": false, "bogus": 1}}),
+            &mut a.parts(),
+        );
+        assert_eq!(r.skipped, vec!["unknown sides field bogus".to_string()]);
+        assert!(
+            r.changed
+                .contains(&"the creatures are neutral now".to_string()),
+            "{:?}",
+            r.changed
+        );
+        assert!(
+            r.changed
+                .contains(&"the strangers are on your side now".to_string())
+        );
+        assert!(
+            r.changed.contains(
+                &"half of the other players are neutral, 25 % are on your side, 25 % are enemies now".to_string()
+            ),
+            "{:?}",
+            r.changed
+        );
+        assert!(r.changed.contains(&"friendly fire is on".to_string()));
+        assert!(
+            a.tuning
+                .kinds()
+                .iter()
+                .all(|k| k.sides == Sides::pure(Side::Neutral))
+        );
+        assert_eq!(a.tuning.strangers(), Sides::pure(Side::Friend));
+        assert_eq!(a.tuning.get(Knob::RivalNeutral), 0.5);
+        assert_eq!(a.tuning.get(Knob::RivalEnemy), 0.5);
+        assert!(a.tuning.on(Knob::FriendlyFire) && !a.tuning.on(Knob::Provoke));
+        // Saved where each value lives: the strangers in `sides`, the players and switches in `settings`.
+        let saved: Value = serde_json::from_str(&document(&a.parts(), false).to_string()).unwrap();
+        assert_eq!(saved["sides"], json!({"strangers": "friend"}));
+        assert_eq!(
+            saved.pointer("/settings/rival_neutral_share"),
+            Some(&json!(0.5))
+        );
+        assert_eq!(saved.pointer("/settings/friendly_fire"), Some(&json!(true)));
+        assert_eq!(saved.pointer("/settings/provoke"), Some(&json!(false)));
+        assert_eq!(
+            saved.pointer("/creatures/kinds/2/side"),
+            Some(&json!("neutral"))
+        );
+        let mut b = Design::default();
+        let r = apply(&saved, &mut b.parts());
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        assert_eq!(b.tuning, a.tuning);
+        let full = document(&a.parts(), true);
+        assert_eq!(full.pointer("/sides/strangers"), Some(&json!("friend")));
+        assert_eq!(
+            full.pointer("/creatures/kinds/0/side"),
+            Some(&json!("neutral"))
+        );
+        // The agent sees the sides of every group.
+        let text = SidesPart.schema(&a.parts(), "");
+        assert!(text.contains("strangers friends"), "{text}");
+        assert!(text.contains("players 25 % enemies"), "{text}");
+        // Back to the design: enemies everywhere, players 60 % enemies, no neutrals.
+        reset(&mut a.parts());
+        assert_eq!(a.tuning, Tuning::default());
+        assert_eq!(a.tuning.strangers(), Sides::ENEMY);
+        assert!(close(
+            a.tuning.players(),
+            Sides::new(0.6, 0.0, 0.4).unwrap()
+        ));
+        assert!(a.tuning.on(Knob::Provoke) && !a.tuning.on(Knob::FriendlyFire));
+        // An old document: the tame share and the enemy share as they were.
+        let r = apply(
+            &json!({"settings": {"tame_share": 0.5, "rival_enemy_share": 0.2}}),
+            &mut a.parts(),
+        );
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        assert_eq!(a.tuning.get(Knob::Tame), 0.5);
+        assert!(close(
+            a.tuning.players(),
+            Sides::new(0.2, 0.0, 0.8).unwrap()
+        ));
+        // Players all neutral keep the enemy share for the day they are not.
+        a.tuning.set_players(Sides::pure(Side::Neutral));
+        assert_eq!(a.tuning.get(Knob::RivalEnemy), 0.2);
+        assert_eq!(a.tuning.players().only(), Some(Side::Neutral));
     }
 
     /// A wrong document never panics: unknown keys and bad values are skipped and named, numbers out of
@@ -1991,7 +2925,7 @@ mod tests {
             "unknown trees field height",
             "unicorn",
             "creature_color",
-            "unknown part weather",
+            "unknown weather field rain",
         ] {
             assert!(
                 report.skipped.iter().any(|s| s.contains(bad)),
@@ -2111,9 +3045,18 @@ mod tests {
             &mut d.parts(),
         );
         assert_eq!(names(&d), ["dog", "giant spiders", "shredder"]);
+        // Each tells what it is made of besides its name, share and side.
         assert_eq!(
             report.changed,
-            ["giant spiders join the dogs", "shredders join the dogs"]
+            [
+                "giant spiders join the dogs",
+                "the giant spiders are purple",
+                "the giant spiders have twelve legs now",
+                "the giant spiders are 4 times their normal size",
+                "shredders join the dogs",
+                "the bite strength of the shredders is 2.5 times normal",
+                "the shredders have three heads now"
+            ]
         );
         assert!(report.skipped.is_empty(), "{:?}", report.skipped);
         let spider = &d.tuning.kinds()[1];
@@ -2564,5 +3507,182 @@ mod tests {
         assert_eq!(slug("CON"), "con-game");
         assert_eq!(slug("com1"), "com1-game");
         assert_eq!(slug("command"), "command");
+    }
+
+    /// Undo takes the lines back one by one (the documents come back as they were), redo does them again,
+    /// a new line forgets what undo left, only the last `UNDO_STEPS` are kept, a line that only did
+    /// something in the world says so, and saving and a new game can be undone too.
+    #[test]
+    fn city_look_undo_save_and_load() {
+        // Undo, new game and load reset to the design, which touches the parameters other tests read.
+        let _lock = params::test_lock();
+        let dir = folder("city");
+        let mut games = Games::at(dir.clone());
+        let mut a = Design::default();
+        let before = games.snapshot(&a.parts());
+        let report = apply(
+            &json!({"city": {"palette": "lava", "colors": {"walls": "random"}}}),
+            &mut a.parts(),
+        );
+        assert_eq!(
+            report.changed,
+            ["lava world", "the buildings have random colours"]
+        );
+        games.record(before, &a.parts(), false);
+        let lava = document(&a.parts(), false);
+        assert!(lava["city"]["colors"]["walls"].is_array(), "{lava}");
+        let text = run(&GameOp::Undo, &mut a.parts(), &mut games);
+        assert!(text.starts_with("Undone: "), "{text}");
+        assert!(a.tuning.city.designed());
+        run(&GameOp::Redo, &mut a.parts(), &mut games);
+        assert_eq!(document(&a.parts(), false), lava);
+        // Saved with the colours "random" made, loaded the same; a new game is the designed city.
+        run(
+            &GameOp::Save(Some("lava".into())),
+            &mut a.parts(),
+            &mut games,
+        );
+        run(&GameOp::New, &mut a.parts(), &mut games);
+        assert!(a.tuning.city.designed());
+        let text = run(&GameOp::Load("lava".into()), &mut a.parts(), &mut games);
+        assert!(text.starts_with("Loaded lava: "), "{text}");
+        assert_eq!(document(&a.parts(), false), lava);
+        // An older document without the section loads as designed.
+        reset(&mut a.parts());
+        apply(
+            &json!({"version": 1, "settings": {"gravity": 0.5}}),
+            &mut a.parts(),
+        );
+        assert!(a.tuning.city.designed());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn undo_and_redo() {
+        // Undo resets to the design, which touches the parameters other tests read.
+        let _lock = params::test_lock();
+        let dir = folder("undo");
+        let mut games = Games::at(dir.clone());
+        let mut a = Design::default();
+        let mut docs = vec![document(&a.parts(), true)];
+        let line = |a: &mut Design, games: &mut Games, doc: Value| {
+            let before = games.snapshot(&a.parts());
+            apply(&doc, &mut a.parts());
+            games.record(before, &a.parts(), false);
+            document(&a.parts(), true)
+        };
+        docs.push(line(
+            &mut a,
+            &mut games,
+            json!({"creatures": [{"name": "spider", "side": "friend"}]}),
+        ));
+        docs.push(line(
+            &mut a,
+            &mut games,
+            json!({"sides": {"everyone": "neutral"}}),
+        ));
+        docs.push(line(
+            &mut a,
+            &mut games,
+            json!({"settings": {"gravity": 0.5}}),
+        ));
+        let text = run(&GameOp::Undo, &mut a.parts(), &mut games);
+        assert!(text.starts_with("Undone: gravity"), "{text}");
+        assert_eq!(document(&a.parts(), true), docs[2]);
+        let text = run(&GameOp::Undo, &mut a.parts(), &mut games);
+        assert!(text.starts_with("Undone: "), "{text}");
+        assert_eq!(document(&a.parts(), true), docs[1]);
+        // Redo brings it back; undo again.
+        let text = run(&GameOp::Redo, &mut a.parts(), &mut games);
+        assert!(text.contains("the spiders are neutral now"), "{text}");
+        assert_eq!(document(&a.parts(), true), docs[2]);
+        run(&GameOp::Undo, &mut a.parts(), &mut games);
+        let text = run(&GameOp::Undo, &mut a.parts(), &mut games);
+        assert!(text.contains("spiders"), "{text}");
+        assert_eq!(document(&a.parts(), true), docs[0]);
+        assert_eq!(
+            run(&GameOp::Undo, &mut a.parts(), &mut games),
+            "Nothing to undo."
+        );
+        // A new line forgets what undo left.
+        line(&mut a, &mut games, json!({"settings": {"god_mode": true}}));
+        assert_eq!(
+            run(&GameOp::Redo, &mut a.parts(), &mut games),
+            "Nothing to redo."
+        );
+        run(&GameOp::Undo, &mut a.parts(), &mut games);
+        // A line that changed nothing is not kept; one that only acted in the world is, and says so.
+        let before = games.snapshot(&a.parts());
+        games.record(before, &a.parts(), false);
+        assert_eq!(
+            run(&GameOp::Undo, &mut a.parts(), &mut games),
+            "Nothing to undo."
+        );
+        let before = games.snapshot(&a.parts());
+        games.record(before, &a.parts(), true);
+        assert!(run(&GameOp::Undo, &mut a.parts(), &mut games).contains("cannot be undone"));
+        // Damage in the city stays: a blast alone, and a blast with a change of a setting.
+        let before = games.snapshot(&a.parts());
+        games.record(before, &a.parts(), true);
+        games.damaged();
+        let text = run(&GameOp::Undo, &mut a.parts(), &mut games);
+        assert!(text.ends_with(DAMAGE_STAYS), "{text}");
+        let before = games.snapshot(&a.parts());
+        a.tuning.set(Knob::DebrisAmount, 2.0);
+        games.record(before, &a.parts(), true);
+        games.damaged();
+        let text = run(&GameOp::Undo, &mut a.parts(), &mut games);
+        assert!(
+            text.starts_with("Undone: ") && text.ends_with(DAMAGE_STAYS),
+            "{text}"
+        );
+        assert_eq!(a.tuning.get(Knob::DebrisAmount), 1.0);
+        // A rebuild of the city stays, and its undo says so (not the creatures' words).
+        let before = games.snapshot(&a.parts());
+        games.record(before, &a.parts(), true);
+        games.rebuilt();
+        let text = run(&GameOp::Undo, &mut a.parts(), &mut games);
+        assert_eq!(text, REBUILD_STAYS);
+        // Only the last 20 lines.
+        for n in 0..25 {
+            line(
+                &mut a,
+                &mut games,
+                json!({"settings": {"gravity": 0.2 + 0.1 * n as f32}}),
+            );
+        }
+        let mut undone = 0;
+        while run(&GameOp::Undo, &mut a.parts(), &mut games) != "Nothing to undo." {
+            undone += 1;
+        }
+        assert_eq!(undone, UNDO_STEPS);
+        assert!(
+            (a.tuning.get(Knob::Gravity) - 0.6).abs() < 1e-4,
+            "{}",
+            a.tuning.get(Knob::Gravity)
+        );
+        // Saving and a new game are undone too: the name and the document come back, the file stays.
+        reset(&mut a.parts());
+        line(&mut a, &mut games, json!({"settings": {"pets": 2}}));
+        let before = games.snapshot(&a.parts());
+        run(
+            &GameOp::Save(Some("undo world".into())),
+            &mut a.parts(),
+            &mut games,
+        );
+        games.record(before, &a.parts(), false);
+        let before = games.snapshot(&a.parts());
+        run(&GameOp::New, &mut a.parts(), &mut games);
+        games.record(before, &a.parts(), false);
+        assert_eq!(a.tuning.get(Knob::Pets), 0.0);
+        run(&GameOp::Undo, &mut a.parts(), &mut games);
+        assert_eq!(a.tuning.get(Knob::Pets), 2.0);
+        assert_eq!(games.name.as_deref(), Some("undo world"));
+        assert!(!games.dirty);
+        run(&GameOp::Undo, &mut a.parts(), &mut games);
+        assert_eq!(games.name, None);
+        assert_eq!(games.list(), vec!["undo world".to_string()]);
+        reset(&mut a.parts());
+        let _ = fs::remove_dir_all(dir);
     }
 }

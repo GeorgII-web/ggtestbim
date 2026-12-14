@@ -1,7 +1,8 @@
 //! Flashlight on F: a spot light from the camera, for the night. It makes the player easier to spot:
 //! `Exposure` is how far strangers notice the player in their line of sight (daylight 25 m, night 12 m,
 //! on a rope at least 60 m, flashlight on at least 70 m; crouching halves it); dogs see `DOG_SIGHT` times
-//! farther.
+//! farther. Its colour (`world::WorldLook::flashlight`, warm white as designed) and brightness
+//! (`Knob::FlashBright`) follow the settings at once; its range is `Knob::Flashlight` (`tuning`).
 
 use bevy::prelude::*;
 
@@ -16,7 +17,7 @@ impl Plugin for FlashlightPlugin {
         app.insert_resource(Exposure(DAY_RANGE()))
             .insert_resource(Flashlight(false))
             .add_systems(PostStartup, setup_flashlight)
-            .add_systems(Update, (toggle, expose));
+            .add_systems(Update, (toggle, follow, expose));
     }
 }
 
@@ -56,13 +57,38 @@ pub struct Flashlight(pub bool);
 #[derive(Component)]
 struct Lamp;
 
+/// The flashlight's designed colour.
+const WHITE: Color = Color::srgb(1.0, 0.95, 0.85);
+
+/// The lamp's brightness when on: the designed lumens times the brightness setting.
+fn lumens(t: &crate::tuning::Tuning) -> f32 {
+    LUMENS() * t.get(crate::tuning::Knob::FlashBright)
+}
+
+/// The colour and brightness settings, and the lamp switched by a command, applied on a change.
+fn follow(
+    tuning: Res<crate::tuning::Tuning>,
+    on: Res<Flashlight>,
+    mut lamp: Single<&mut SpotLight, With<Lamp>>,
+) {
+    if !tuning.is_changed() && !on.is_changed() {
+        return;
+    }
+    let color = tuning.world.flashlight.unwrap_or(WHITE);
+    let intensity = if on.0 { lumens(&tuning) } else { 0.0 };
+    if lamp.color != color || lamp.intensity != intensity {
+        lamp.color = color;
+        lamp.intensity = intensity;
+    }
+}
+
 fn setup_flashlight(mut commands: Commands, camera: Single<Entity, With<Player>>) {
     let lamp = commands
         .spawn((
             SpotLight {
                 intensity: 0.0,
                 range: 90.0,
-                color: Color::srgb(1.0, 0.95, 0.85),
+                color: WHITE,
                 inner_angle: 0.25,
                 outer_angle: 0.45,
                 shadow_maps_enabled: false,
@@ -78,13 +104,14 @@ fn setup_flashlight(mut commands: Commands, camera: Single<Entity, With<Player>>
 
 fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
+    tuning: Res<crate::tuning::Tuning>,
     mut on: ResMut<Flashlight>,
     mut lamp: Single<&mut SpotLight, With<Lamp>>,
     mut sound: ResMut<SoundQueue>,
 ) {
     if keys.just_pressed(KeyCode::KeyF) {
         on.0 = !on.0;
-        lamp.intensity = if on.0 { LUMENS() } else { 0.0 };
+        lamp.intensity = if on.0 { lumens(&tuning) } else { 0.0 };
         sound.play(Sfx::Switch, None, 0.5);
     }
 }

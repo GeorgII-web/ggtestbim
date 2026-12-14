@@ -1,0 +1,221 @@
+# Step 4, part 3 in the real game: destruction by voice (typed lines the rules read) and by the agent's `do`.
+# The same stage as step4.txt (towers x5); with this script's fixed world the block (64..86, -56..-34) holds a
+# 45.5 m tower, the block (-56..-34, 4..26) an 8 m building.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "towers": 5}, "say": "Stage set."}
+expect Stage set.
+wait 2
+expect-count rebuilds = 1
+expect-count standing > 20
+expect-count blasts = 0
+dump
+
+# Questions and remarks change nothing and blast nothing.
+tp -1 0.1 12
+look 270 0
+wait 0.3
+say can I destroy buildings?
+say how do I blow things up?
+say that building is ugly
+say the explosions are too loud
+wait 0.5
+expect-count blasts = 0
+expect-count demolitions = 0
+expect-doc /settings/destructible true
+
+# C1: a blast where the player looks (a building's east wall), a big one, the damage outlives undo.
+say blow that up
+expect Boom.
+expect-count blasts >= 1
+expect-count debris > 0
+wait 0.5
+shot said-blow-that-up
+say make a big explosion here
+expect A big explosion in front of you.
+expect-count blasts >= 2
+say undo
+expect The damage in the city stays; say rebuild the city.
+
+# C2: "destroy that building": the 45.5 m tower of the block (64..86, -56..-34) seen from 25 m up, 34 m
+# east of it over the street, before, while and after it comes down (each picture right after the player is
+# put there).
+expect-count top:75:-44 > 4000
+tp 118 25 -40
+look 270 8
+wait 0.15
+shot demolish-before
+say destroy that building
+expect That building is coming down.
+wait 0.8
+tp 118 25 -40
+look 270 8
+wait 0.15
+shot demolish-during
+expect-count falling > 0
+wait 6
+expect-count falling = 0
+expect-count top:75:-44 < 3000
+tp 118 25 -40
+look 270 8
+wait 0.15
+shot demolish-after
+# Nothing in view: looking at the sky from a street.
+tp 60 0.1 30
+look 0 80
+wait 0.3
+say destroy that building
+expect There is no building in view.
+
+# C3: an earthquake shakes the ground and blasts at the foot of five buildings near.
+tp 20 30 0
+look 300 -30
+wait 0.3
+say start an earthquake
+expect The earth shakes.
+wait 2
+tp 20 30 0
+look 300 -30
+wait 0.15
+shot earthquake
+wait 7
+expect-count demolitions = 0
+expect-count blasts >= 7
+expect-count fps >= 30
+dump
+
+# C4: a meteor shower: rocks in the air, each blasts where it hits.
+tp 0 0.1 0
+look 270 35
+wait 0.3
+say meteor shower
+expect Meteors are coming.
+wait 2
+expect-count meteors > 0
+shot meteors-in-the-air
+wait 1.5
+shot meteors-later
+wait 6
+expect-count meteors = 0
+expect-count blasts >= 15
+tp 1 20 31
+look 318 -25
+wait 0.3
+say drop a meteor on that building
+expect A meteor is coming.
+wait 4
+expect-count meteors = 0
+
+# C5: bombs on a kind: none in view, a kind that is not there, five dogs bombed.
+tp 60 0.1 15
+look 0 0
+wait 0.3
+say blow up the dogs
+expect There are no dogs in view.
+say bomb the spiders
+expect There are no spiders.
+say spawn five dogs
+expect-count creatures = 5
+wait 0.5
+say blow up the dogs
+expect A bomb falls on the dogs.
+wait 1
+expect-count bodies > 0
+shot bombed-dogs
+say kill all creatures
+
+# C6: the settings by voice, each in the game document.
+say make buildings indestructible
+expect-doc /settings/destructible false
+tp 1 20 31
+look 318 12
+wait 0.3
+say destroy that building
+expect indestructible now
+say make the buildings destructible again
+expect-doc /settings/destructible true
+say bigger explosions
+expect-doc /settings/blast_size 1.5
+say more debris
+expect-doc /settings/debris_amount 1.5
+say debris stays longer
+expect-doc /settings/debris_life 1.5
+say nothing collapses
+expect-doc /settings/collapse 0
+say weak buildings
+expect-doc /settings/collapse 2
+say normal collapse
+expect-doc /settings/collapse 1
+say explosive bullets
+expect-doc /settings/bullet_blast 1
+say explosions do not hurt me
+expect-doc /settings/self_damage false
+say cars do not explode
+expect-doc /settings/chain_reaction false
+say creatures from size 3 break walls
+expect-doc /settings/smash_size 3
+say moon gravity
+expect-doc /settings/gravity 0.17
+# Saved, a new game, loaded: the settings come back.
+say save game as wrecking
+expect-title WATCH - wrecking
+say new game
+expect-doc /settings/blast_size 1
+say load game wrecking
+expect-doc /settings/blast_size 1.5
+expect-doc /settings/collapse 1
+expect-doc /settings/gravity 0.17
+expect-doc /settings/self_damage false
+agent {"settings": {"gravity": 1, "god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Gravity back."}
+expect Gravity back.
+
+# C7: the agent's `do`: a big blast, a weak earthquake, three meteors, a bomb on a kind that is not in view.
+tp 0 0.1 0
+look 270 0
+wait 0.3
+say go wild over there
+agent {"do": [{"blast": {"size": 6}}], "say": "Kaboom."}
+expect Kaboom.
+say surprise me
+agent {"do": [{"earthquake": "weak"}, {"meteors": 3}], "say": "Here it comes."}
+expect Here it comes.
+expect-count meteors > 0
+say deal with those mutts
+agent {"do": [{"blast": {"kind": "dog"}}], "say": "Bombs away."}
+expect There are no dogs in view.
+wait 7
+
+# C8: the whole city levelled, the frame rate held while it comes down, then rebuilt.
+tp 0 60 0
+look 0 -40
+wait 0.3
+shot before-levelling
+say level the city
+expect buildings are being destroyed.
+wait 3
+expect-count fps >= 30
+tp 0 60 0
+look 0 -40
+wait 0.15
+shot levelling
+dump
+wait 10
+expect-count fps >= 30
+wait 16
+expect-count demolitions = 0
+expect-count standing < 5
+tp 0 60 0
+look 0 -40
+wait 0.15
+shot levelled-city
+dump
+say rebuild the city
+expect The city is rebuilt.
+expect-count rebuilds >= 2
+expect-count standing > 20
+wait 3
+expect-count fps >= 45
+tp 0 60 0
+look 0 -40
+wait 0.15
+shot rebuilt-city
+dump

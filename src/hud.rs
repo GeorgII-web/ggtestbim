@@ -1,17 +1,42 @@
 //! Top line of the screen: "~ help" on the left (~ unfolds the controls under it), the compass in the center
 //! (a strip of 15 degree ticks with N/E/S/W around the view direction, a marker under the middle, the heading
 //! in degrees right of the strip; north is -z, headings grow clockwise) and the frame rate on the right.
+//! The parts of the screen the player may hide (`HudPart`: the compass, the fps / clock / artifact corner,
+//! the radar, the health bar) follow their switches in `tuning` on a change (`show_parts`); the crosshair
+//! follows its switch in `weapon`.
 
 use bevy::prelude::*;
 
 use crate::player::Player;
+use crate::tuning::{Knob, Tuning};
+
+/// A part of the screen shown while its switch is on.
+#[derive(Component)]
+pub(crate) struct HudPart(pub(crate) Knob);
+
+/// Shows or hides the parts of the screen by their switches, on a change of the settings.
+fn show_parts(tuning: Res<Tuning>, mut parts: Query<(&HudPart, &mut Visibility)>) {
+    if !tuning.is_changed() {
+        return;
+    }
+    for (part, mut vis) in &mut parts {
+        let want = if tuning.on(part.0) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != want {
+            *vis = want;
+        }
+    }
+}
 
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (setup_compass, setup_corners))
-            .add_systems(Update, (compass, toggle_help));
+            .add_systems(Update, (compass, toggle_help, show_parts));
     }
 }
 
@@ -22,9 +47,9 @@ const TICK_DEG: i32 = 15;
 const HELP_HINT: &str = "~ help";
 const HELP: &str = "~ help
 WASD move (runs) | Shift walk | Ctrl crouch | Space jump | mouse look
-Ctrl + Space high jump (ledges, windows) | Right click optic, wheel zoom | Click grab mouse | Esc release
-Left click shoot | 1 pistol (weak) | 2 artifact gun (kills at once, uses your artifacts) | R reload | N new world | G shadows | F flashlight (you are seen from farther) | 4 throw a light stick (5 min) | E rope: throw at a roof or wall and hang on it, W / S along it, Space or E let go (the rope is gone then) | F2 render resolution | F9 download the watch's voice input | F4 switch the watch's AI model | F10 watch tip | Enter ask the watch (Enter send, Esc cancel) | hold Tab to ask it by voice; it speaks its answers | Say or type commands: \"more dogs\", \"low gravity\", \"god mode\", \"stop time\", \"make the trees red\", \"make it night\", \"reset everything\"
-The clock under the fps: day and night pass in 20 minutes | Radar bottom left: red dogs, pale strangers (pink: they noticed you) | Dogs and strangers hear your steps (crouch to sneak) and shots | Deep pits hide glowing artifacts: walk into one to take it | Dogs hunt in bigger, harder packs at night";
+Ctrl + Space high jump (ledges, windows) | Flying: WASD along the view, Space up, Ctrl down | Right click optic, wheel zoom | Click grab mouse | Esc release
+Left click shoot | 1 pistol (weak) | 2 artifact gun (kills at once, uses your artifacts) | R reload | N new world | G shadows | F flashlight (you are seen from farther) | 4 throw a light stick (5 min) | B throw a bomb (blasts after 1.5 s) |E rope: throw at a roof or wall and hang on it, W / S along it, Space or E let go (the rope is gone then) | F2 render resolution | F9 download the watch's voice input | F4 switch the watch's AI model | F10 watch tip | Enter ask the watch (Enter send, Esc cancel) | hold Tab to ask it by voice; it speaks its answers | Say or type commands: \"more dogs\", \"low gravity\", \"god mode\", \"stop time\", \"make the trees red\", \"make it night\", \"reset everything\"
+The clock under the fps: day and night pass in 20 minutes | Radar bottom left, colour by side: creatures red (enemies), amber (neutral), green (friends, pets); strangers pale (pink: they noticed you), grey (neutral), green (friends); other players violet (enemies), yellow (neutral), cyan (friends) | Dogs and strangers hear your steps (crouch to sneak) and shots | Deep pits hide glowing artifacts: walk into one to take it | Dogs hunt in bigger, harder packs at night";
 
 #[derive(Component)]
 struct Compass;
@@ -72,6 +97,7 @@ fn setup_corners(mut commands: Commands) {
             ..default()
         },
         Fps,
+        HudPart(Knob::Corner),
     ));
 }
 
@@ -84,13 +110,16 @@ fn toggle_help(keys: Res<ButtonInput<KeyCode>>, mut text: Single<&mut Text, With
 
 fn setup_compass(mut commands: Commands) {
     commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(8.0),
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        })
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(8.0),
+                width: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            HudPart(Knob::Compass),
+        ))
         .with_children(|c| {
             c.spawn((
                 Text::new(""),
