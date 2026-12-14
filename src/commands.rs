@@ -1304,6 +1304,136 @@ fn number(w: &[String]) -> Option<f32> {
     w.iter().find_map(|x| one_number(x))
 }
 
+/// Words of a wish for creatures nobody designed (`wild_wish`) besides "random" and a number.
+const WILD_WORDS: [&str; 30] = [
+    "a",
+    "an",
+    "one",
+    "some",
+    "new",
+    "add",
+    "make",
+    "create",
+    "invent",
+    "generate",
+    "random",
+    "creature",
+    "creatures",
+    "monster",
+    "monsters",
+    "beast",
+    "beasts",
+    "animal",
+    "animals",
+    "kind",
+    "kinds",
+    "species",
+    "please",
+    "me",
+    "of",
+    "totally",
+    "completely",
+    "spawn",
+    "the",
+    "more",
+];
+/// Verbs that put the creatures asked for in front of the player.
+const WILD_SPAWN: [&str; 6] = ["spawn", "give", "call", "bring", "summon", "show"];
+
+/// A seed for a made-up creature: the clock (none in a scripted run) mixed with a counter, so two wishes
+/// differ.
+fn wild_seed() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(1);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let clock = if crate::script::on() || cfg!(test) {
+        0
+    } else {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64)
+    };
+    clock ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// A wish for creatures nobody designed (`creatures::random_kind`): "add a random creature", "surprise me",
+/// "two new random monsters" add made-up kinds that come by themselves; "spawn five random creatures" adds
+/// one made-up kind and calls that many of it in front of the player. Other words in the line are left unread.
+fn wild_wish(line: &str, tuning: &Tuning) -> Option<Reading> {
+    let w = words(line);
+    let surprise = w.len() == 2 && w[0] == "surprise" && w[1] == "me";
+    let random = w.iter().any(|x| x == "random" || x == "randomly");
+    let creature = w.iter().any(|x| {
+        [
+            "creature",
+            "creatures",
+            "monster",
+            "monsters",
+            "beast",
+            "beasts",
+            "animal",
+            "animals",
+            "kind",
+            "kinds",
+            "species",
+        ]
+        .contains(&x.as_str())
+    });
+    if !surprise && !(random && creature) {
+        return None;
+    }
+    let count = number(&w).map(|n| n.round().max(1.0) as u32);
+    let spawn = w.iter().any(|x| WILD_SPAWN.contains(&x.as_str()));
+    let room = creatures::MAX_KINDS.saturating_sub(tuning.kinds().len());
+    let made = if spawn {
+        1
+    } else {
+        count.unwrap_or(1).min(4) as usize
+    }
+    .min(room);
+    if made == 0 {
+        return Some(Reading {
+            commands: vec![Command::Say(format!(
+                "There are {} kinds of creatures already: remove one first.",
+                creatures::MAX_KINDS
+            ))],
+            whole: true,
+            rest: Vec::new(),
+        });
+    }
+    let mut rng = crate::level::Rng(wild_seed());
+    let mut kinds = tuning.kinds().to_vec();
+    let mut new = Vec::new();
+    for _ in 0..made {
+        let kind = creatures::random_kind(&mut rng, &kinds);
+        new.push(crate::game::kind_json(&kind, true));
+        kinds.push(kind);
+    }
+    let mut commands = vec![Command::Patch(json!({ "creatures": new }))];
+    if spawn {
+        commands.push(Command::Act(Action::Spawn {
+            kind: kinds.last().map_or(String::new(), |k| k.name.clone()),
+            count: count.unwrap_or(3).clamp(1, SPAWN_MOST),
+            side: None,
+        }));
+    }
+    let rest: Vec<String> = w
+        .iter()
+        .filter(|x| {
+            !WILD_WORDS.contains(&x.as_str())
+                && !WILD_SPAWN.contains(&x.as_str())
+                && !["randomly", "surprise"].contains(&x.as_str())
+                && one_number(x).is_none()
+        })
+        .cloned()
+        .collect();
+    Some(Reading {
+        commands,
+        whole: rest.is_empty(),
+        rest,
+    })
+}
+
 /// The amount a line asks for: normal, double / triple / half, a number (`times` or `x`: a factor), on / off,
 /// more / less.
 pub(crate) fn change_in(line: &str) -> Option<Change> {
@@ -4078,6 +4208,10 @@ const ALL_KNOBS: [Knob; 4] = [Knob::Tame, Knob::DogLeap, Knob::DogChase, Knob::B
 /// into one species here (every such wording is read with the kinds), and they do not change a setting of
 /// all creatures for a line that names one kind among several or a kind that is not there.
 fn read_one(line: &str, tuning: &Tuning) -> Reading {
+    // Creatures nobody designed ("add a random creature", "surprise me").
+    if let Some(reading) = wild_wish(line, tuning) {
+        return reading;
+    }
     // A kill of one side first ("kill all hostile creatures" is no wish to make them hostile).
     if let Some(reading) = side_kill(line, tuning) {
         return reading;
@@ -12796,11 +12930,18 @@ mod tests {
         // the rest of the world for a wish about it).
         let line = |k: &Knob| format!("\n{} = ", k.id());
         let prompt = agent_prompt(&Design::default().parts(), &no_games(), "make them spiders");
-        assert!(
-            Knob::ALL
-                .iter()
-                .all(|k| (k.destruction() || k.world() || k.player()) != prompt.contains(&line(k)))
+        assert!(Knob::ALL.iter().all(|k| (k.destruction()
+            || k.world()
+            || k.player()
+            || *k == Knob::Wilds)
+            != prompt.contains(&line(k))));
+        // The kinds nobody designed only for a wish about them.
+        let wild = agent_prompt(
+            &Design::default().parts(),
+            &no_games(),
+            "more random creatures",
         );
+        assert!(wild.contains(&line(&Knob::Wilds)));
         let ruin = agent_prompt(
             &Design::default().parts(),
             &no_games(),
@@ -12809,7 +12950,7 @@ mod tests {
         assert!(
             Knob::ALL
                 .iter()
-                .all(|k| (k.world() || k.player()) != ruin.contains(&line(k)))
+                .all(|k| (k.world() || k.player() || *k == Knob::Wilds) != ruin.contains(&line(k)))
         );
         let world = agent_prompt(
             &Design::default().parts(),
@@ -12819,13 +12960,15 @@ mod tests {
         assert!(
             Knob::ALL
                 .iter()
-                .all(|k| (k.destruction() || k.player()) != world.contains(&line(k)))
+                .all(|k| (k.destruction() || k.player() || *k == Knob::Wilds)
+                    != world.contains(&line(k)))
         );
         let me = agent_prompt(&Design::default().parts(), &no_games(), "let me fly");
         assert!(
             Knob::ALL
                 .iter()
-                .all(|k| (k.destruction() || k.world()) != me.contains(&line(k)))
+                .all(|k| (k.destruction() || k.world() || *k == Knob::Wilds)
+                    != me.contains(&line(k)))
         );
         assert!(world.contains("\"weather\"") && world.contains("car_colors"));
         assert!(!prompt.contains("car_colors") && !prompt.contains("Weather now"));
@@ -18658,5 +18801,43 @@ mod tests {
                 "{line}: {r:?} {said}"
             );
         }
+    }
+
+    /// Creatures nobody designed: a made-up kind added ("add a random creature", "surprise me"), several
+    /// ("two random monsters"), one spawned in front of the player ("spawn five random creatures"); a
+    /// question about them does nothing.
+    #[test]
+    fn random_creatures_said() {
+        let t = Tuning::default();
+        let added = |line: &str| -> Vec<Value> {
+            let r = read(line, &t);
+            assert!(r.whole, "{line}: {:?}", r.rest);
+            match &r.commands[0] {
+                Command::Patch(doc) => doc["creatures"].as_array().unwrap().clone(),
+                other => panic!("{line}: {other:?}"),
+            }
+        };
+        for line in [
+            "add a random creature",
+            "surprise me",
+            "a new random monster",
+        ] {
+            let new = added(line);
+            assert_eq!(new.len(), 1, "{line}");
+            assert!(t.find_kind(new[0]["name"].as_str().unwrap()).is_none());
+        }
+        assert_eq!(added("add two random monsters").len(), 2);
+        let r = read("spawn five random creatures", &t);
+        assert_eq!(r.commands.len(), 2);
+        let name = match &r.commands[0] {
+            Command::Patch(doc) => doc["creatures"][0]["name"].as_str().unwrap().to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(
+            &r.commands[1],
+            Command::Act(Action::Spawn { kind, count: 5, side: None }) if *kind == name
+        ));
+        let r = read("how do I get random creatures?", &t);
+        assert!(r.commands.is_empty(), "{:?}", r.commands);
     }
 }

@@ -43,6 +43,7 @@ mod watch;
 mod watchers;
 mod weapon;
 mod weather;
+mod wilds;
 mod world;
 
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
@@ -115,7 +116,7 @@ fn main() -> AppExit {
             destruction::DestructionPlugin,
             weather::WeatherPlugin,
         ))
-        .add_plugins((rules::RulesPlugin, calls::CallsPlugin))
+        .add_plugins((rules::RulesPlugin, calls::CallsPlugin, wilds::WildsPlugin))
         // Shadows only near the player (2 cascades to 50 m, 1024 map): cheap enough for an integrated GPU.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })
         .add_systems(Startup, setup)

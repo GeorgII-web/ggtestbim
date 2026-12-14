@@ -52,6 +52,7 @@ pub(crate) enum Knob {
     Size,
     Tame,
     Pets,
+    Wilds,
     Strangers,
     RunSpeed,
     Jump,
@@ -150,7 +151,7 @@ pub(crate) enum Unit {
 }
 
 impl Knob {
-    pub(crate) const COUNT: usize = 93;
+    pub(crate) const COUNT: usize = 94;
     pub(crate) const ALL: [Knob; Knob::COUNT] = [
         Knob::Dogs,
         Knob::PackSize,
@@ -165,6 +166,7 @@ impl Knob {
         Knob::Size,
         Knob::Tame,
         Knob::Pets,
+        Knob::Wilds,
         Knob::Strangers,
         Knob::RunSpeed,
         Knob::Jump,
@@ -263,6 +265,7 @@ impl Knob {
             Knob::Size => "creature_size",
             Knob::Tame => "tame_share",
             Knob::Pets => "pets",
+            Knob::Wilds => "wild_kinds",
             Knob::Strangers => "strangers",
             Knob::RunSpeed => "run_speed",
             Knob::Jump => "jump_height",
@@ -362,6 +365,7 @@ impl Knob {
             Knob::Size => "creature size",
             Knob::Tame => "the tame share",
             Knob::Pets => "your pets",
+            Knob::Wilds => "wild kinds",
             Knob::Strangers => "the number of strangers",
             Knob::RunSpeed => "your running speed",
             Knob::Jump => "your jump height",
@@ -461,6 +465,7 @@ impl Knob {
             Knob::Size => "body size of creatures",
             Knob::Tame => "share of hostile creatures that are neutral instead (1 = all)",
             Knob::Pets => "pet creatures that follow the player and fight hostile ones",
+            Knob::Wilds => "made-up kinds at once",
             Knob::Strangers => "how many strangers watch",
             Knob::RunSpeed => "player run speed",
             Knob::Jump => "player jump height",
@@ -582,6 +587,7 @@ impl Knob {
             | Knob::RivalHide
             | Knob::RivalNeutral => Unit::Share,
             Knob::Pets
+            | Knob::Wilds
             | Knob::Collapse
             | Knob::Clouds
             | Knob::StickCount
@@ -648,6 +654,7 @@ impl Knob {
             | Knob::Weathers
             | Knob::FallDamage => return 1.0,
             Knob::SmashSize => return 5.0,
+            Knob::Wilds => return 2.0,
             Knob::Clouds => return 45.0,
             Knob::StickCount => return 10.0,
             Knob::RadarRange => return 60.0,
@@ -678,6 +685,7 @@ impl Knob {
             Knob::Size => (0.3, 4.0),
             Knob::Tame => (0.0, 1.0),
             Knob::Pets => (0.0, 8.0),
+            Knob::Wilds => (0.0, 6.0),
             Knob::DogSpeed | Knob::RunSpeed => (0.3, 3.0),
             Knob::Jump => (0.3, 4.0),
             Knob::Gravity => (0.15, 3.0),
@@ -861,6 +869,14 @@ pub(crate) fn about_world(line: &str) -> bool {
             s => w.starts_with(s),
         })
     })
+}
+
+/// Whether a line is about the creature kinds nobody designed (`wilds`): the agent's prompt carries
+/// `Knob::Wilds` only then.
+pub(crate) fn about_wilds(line: &str) -> bool {
+    let line = line.to_lowercase();
+    line.split(|c: char| !c.is_alphanumeric())
+        .any(|w| ["wild", "random", "made", "invented", "surprise", "unknown"].contains(&w))
 }
 
 /// Words of a wish about the player's body and moves: a word of the line that is one of these.

@@ -62,6 +62,7 @@ pub struct WatchPlugin;
 impl Plugin for WatchPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Watch::default())
+            .init_resource::<News>()
             .add_systems(Startup, setup_watch)
             .add_systems(PreUpdate, typing.after(InputSystems))
             .add_systems(
@@ -1138,6 +1139,11 @@ fn fine_list(q: &str) -> String {
     }
 }
 
+/// What happened in the world that the watch tells by itself (new creatures, creatures or players that
+/// changed sides), oldest first: one a time, right away.
+#[derive(Resource, Default)]
+pub(crate) struct News(pub(crate) Vec<String>);
+
 /// The watch speaks up by itself: nightfall, badly hurt with dogs near, dogs searching while the player hides,
 /// noticed by a stranger, a new dog style; once a friendly stranger drawing the hunters off.
 #[allow(clippy::too_many_arguments)]
@@ -1152,7 +1158,7 @@ fn alerts(
     player: Single<(&Player, &Transform)>,
     blips: Query<(&Blip, &GlobalTransform), Without<Killed>>,
     mut squad_was: Local<bool>,
-    (mut help, mut told_help): (ResMut<StrangerHelp>, Local<bool>),
+    (mut help, mut told_help, mut news): (ResMut<StrangerHelp>, Local<bool>, ResMut<News>),
 ) {
     let w = &mut *watch;
     w.cooldown -= time.delta_secs();
@@ -1201,6 +1207,12 @@ fn alerts(
             who.push("the other players".into());
         }
         w.message = format!("You made {} angry.", and_list(&who));
+        w.follow_ai = false;
+        return;
+    }
+    // News of the world, one a time.
+    if !news.0.is_empty() {
+        w.message = news.0.remove(0);
         w.follow_ai = false;
         return;
     }

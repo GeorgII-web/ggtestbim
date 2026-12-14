@@ -776,10 +776,14 @@ impl Section for Settings {
         let about = crate::tuning::about_destruction(line);
         let world = crate::tuning::about_world(line);
         let me = crate::tuning::about_player(line);
+        let wild = crate::tuning::about_wilds(line);
         let rows = knob_fields();
         let shown = rows.iter().filter(|f| {
             let k = Knob::ALL[f.tag];
-            (about || !k.destruction()) && (world || !k.world()) && (me || !k.player())
+            (about || !k.destruction())
+                && (world || !k.world())
+                && (me || !k.player())
+                && (wild || k != Knob::Wilds)
         });
         format!(
             "Settings (name = current value: meaning; range; a factor is times the normal value, 1 = \
@@ -1061,7 +1065,7 @@ const KIND_ALIASES: [(&str, &str); 14] = [
 
 /// A kind as JSON: its name, its base preset, its numbers and colours; all of them (`full`), else those
 /// that differ from the preset's design.
-fn kind_json(kind: &Kind, full: bool) -> Value {
+pub(crate) fn kind_json(kind: &Kind, full: bool) -> Value {
     let mut map = Map::new();
     map.insert("name".into(), kind.name.clone().into());
     map.insert("base".into(), kind.body.base.name().into());

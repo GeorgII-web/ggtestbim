@@ -24,7 +24,8 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use bevy::prelude::*;
 
 use crate::game::Form;
-use crate::targets::Sides;
+use crate::level::Rng;
+use crate::targets::{Side, Sides};
 
 /// A base preset of a body.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1799,6 +1800,149 @@ pub(crate) fn clean_name(name: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Syllables of a made-up creature name: starts, vowels, ends.
+const NAME_START: [&str; 18] = [
+    "kr", "v", "z", "th", "sk", "gr", "m", "b", "dr", "sh", "x", "l", "n", "gl", "sn", "qu", "br",
+    "fl",
+];
+const NAME_VOWEL: [&str; 8] = ["a", "o", "u", "i", "e", "ai", "oo", "y"];
+const NAME_END: [&str; 10] = ["k", "x", "th", "rr", "n", "sh", "g", "l", "m", "z"];
+
+/// Sizes of a kind nobody designed, with their weights: mostly about a dog's, sometimes nano or colossal.
+const WILD_SIZES: [(f32, f32, f32); 9] = [
+    (0.08, 0.12, 0.07),
+    (0.25, 0.32, 0.13),
+    (0.5, 0.7, 0.15),
+    (0.8, 1.3, 0.27),
+    (1.4, 1.7, 0.12),
+    (1.8, 2.4, 0.11),
+    (2.8, 3.5, 0.08),
+    (4.0, 5.5, 0.04),
+    (7.0, 10.0, 0.03),
+];
+
+/// A made-up creature name of two or three syllables ("vorrak", "skith"), never a preset's word or a
+/// name in `taken`.
+pub(crate) fn wild_name(rng: &mut Rng, taken: &[Kind]) -> String {
+    loop {
+        let mut name = String::new();
+        let syllables = 1 + rng.below(2);
+        for _ in 0..syllables {
+            name.push_str(NAME_START[rng.below(NAME_START.len() as u32) as usize]);
+            name.push_str(NAME_VOWEL[rng.below(NAME_VOWEL.len() as u32) as usize]);
+        }
+        name.push_str(NAME_END[rng.below(NAME_END.len() as u32) as usize]);
+        if name.len() >= 4
+            && Species::from_word(&name).is_none()
+            && taken.iter().all(|k| k.name != name && k.plural() != name)
+        {
+            return name;
+        }
+    }
+}
+
+/// A kind nobody designed (`wild`): a random preset with its body numbers varied and now and then more legs,
+/// heads, horns, wings, eyes, spikes, arms, an upright stance, metal, a glow or hovering; its own colours or
+/// the preset's; a size from nano to colossal (mostly near a dog's, `WILD_SIZES`); a made-up name; an enemy
+/// most of the time, else neutral or a friend; its own speed, bite, health, sight, smartness and pack size.
+pub(crate) fn random_kind(rng: &mut Rng, taken: &[Kind]) -> Kind {
+    use BodyField as F;
+    let base = Species::ALL[rng.below(Species::ALL.len() as u32) as usize];
+    let mut kind = Kind::named(&wild_name(rng, taken), base);
+    let body = &mut kind.body;
+    // Every length and proportion varied.
+    for f in [
+        F::LegLength,
+        F::LegThickness,
+        F::BodyLength,
+        F::BodyWidth,
+        F::BodyHeight,
+        F::HeadSize,
+        F::NeckLength,
+        F::Snout,
+        F::Ears,
+        F::TailLength,
+        F::EyeSize,
+    ] {
+        body.set(f, body.get(f) * rng.range(0.6, 1.6));
+    }
+    if rng.chance(0.25) {
+        body.set(F::Legs, (rng.below(9) * 2) as f32);
+    }
+    if rng.chance(0.2) {
+        body.set(F::Segments, (1 + rng.below(5)) as f32);
+    }
+    if rng.chance(0.12) {
+        body.set(F::Heads, (2 + rng.below(2)) as f32);
+    }
+    if rng.chance(0.25) {
+        body.set(F::Horns, (1 + rng.below(4)) as f32);
+        body.set(F::HornLength, rng.range(0.1, 0.5));
+    }
+    if rng.chance(0.15) {
+        body.set(F::Wings, rng.range(1.0, 3.5));
+    }
+    if rng.chance(0.2) {
+        body.set(F::EyePairs, (1 + rng.below(4)) as f32);
+    }
+    if rng.chance(0.2) {
+        body.set(F::Spikes, (2 + rng.below(9)) as f32);
+    }
+    if rng.chance(0.1) {
+        body.set(F::Arms, (1 + rng.below(2)) as f32);
+    }
+    if rng.chance(0.1) {
+        body.set(F::Upright, 1.0);
+    }
+    if rng.chance(0.1) {
+        body.set(F::Metal, 1.0);
+    }
+    if rng.chance(0.15) {
+        body.set(F::Glow, rng.range(0.3, 1.0));
+    }
+    if rng.chance(0.07) {
+        body.set(F::Hover, rng.range(0.5, 3.0));
+    }
+    let hue = rng.range(0.0, 360.0);
+    if rng.chance(0.6) {
+        body.color = Some(Color::hsl(hue, rng.range(0.3, 0.9), rng.range(0.25, 0.6)));
+    }
+    if rng.chance(0.4) {
+        body.second = Some(Color::hsl(
+            (hue + rng.range(90.0, 270.0)) % 360.0,
+            rng.range(0.3, 0.9),
+            rng.range(0.15, 0.5),
+        ));
+    }
+    if rng.chance(0.5) {
+        body.eyes = Some(Color::hsl(rng.range(0.0, 360.0), 1.0, 0.55));
+    }
+    let total: f32 = WILD_SIZES.iter().map(|s| s.2).sum();
+    let mut roll = rng.unit() * total;
+    for &(lo, hi, w) in &WILD_SIZES {
+        kind.size = rng.range(lo, hi);
+        if roll < w {
+            break;
+        }
+        roll -= w;
+    }
+    kind.speed = rng.range(0.7, 1.4);
+    kind.bite = rng.range(0.6, 1.6);
+    kind.health = rng.range(0.6, 1.6);
+    kind.sight = rng.range(0.7, 1.3);
+    kind.smart = rng.range(0.4, 1.2);
+    kind.pack = rng.range(0.6, 1.5);
+    let side = rng.unit();
+    kind.sides = Sides::pure(if side < 0.65 {
+        Side::Enemy
+    } else if side < 0.88 {
+        Side::Neutral
+    } else {
+        Side::Friend
+    });
+    kind
+}
+
 /// A kind's name for several of them: the last word in the plural.
 pub(crate) fn plural(name: &str) -> String {
     let (head, last) = match name.rsplit_once(' ') {
@@ -2455,5 +2599,36 @@ mod tests {
         assert_eq!(singular("shredders"), "shredder");
         assert_eq!(base_of("giant purple spider"), Some(Species::Spider));
         assert_eq!(base_of("shredder"), None);
+    }
+
+    /// Kinds nobody designed: made-up names (no preset's word, none twice), every body standing with its
+    /// hit box round it, sizes from nano to colossal (mostly near a dog's), one side each, mostly enemies.
+    #[test]
+    fn random_kinds() {
+        let mut rng = Rng(42);
+        let mut kinds: Vec<Kind> = Vec::new();
+        let (mut mini, mut huge, mut enemies) = (0, 0, 0);
+        for i in 0..400 {
+            let kind = random_kind(&mut rng, &kinds);
+            assert!(kind.name.len() >= 4 && Species::from_word(&kind.name).is_none());
+            assert!(
+                kinds.iter().all(|k| k.name != kind.name),
+                "{} twice",
+                kind.name
+            );
+            assert!((SIZE.0..=SIZE.1).contains(&kind.size), "{}", kind.size);
+            let e = kind.body.extent();
+            assert!(e.top > 0.0 && e.reach > 0.0 && e.half > 0.0, "{e:?}");
+            let side = kind.sides.pick(0.5);
+            assert_eq!(kind.sides, Sides::pure(side));
+            mini += usize::from(kind.size <= 0.3);
+            huge += usize::from(kind.size >= 3.0);
+            enemies += usize::from(side == Side::Enemy);
+            if i < 30 {
+                kinds.push(kind);
+            }
+        }
+        assert!(mini > 20 && huge > 10, "{mini} mini, {huge} huge");
+        assert!((200..330).contains(&enemies), "{enemies} enemies");
     }
 }
