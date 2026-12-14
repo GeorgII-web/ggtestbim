@@ -9,7 +9,11 @@
 //! god mode holds; the player's own blasts only with the self-damage setting) and knocked back and up;
 //! creatures, strangers and other players lose hit points (`Killed` at 0; the player's blast sets
 //! `Shootable::hurt_by`, so a neutral pack that survives it is provoked by the sides' rules); friends and pets
-//! only with friendly fire. Creatures and other players are thrown back (`Thrown`, a slide along the ground).
+//! only with friendly fire. Creatures, strangers and other players are thrown up and away (`Thrown`: a flight
+//! under gravity, stopped by walls, a hard landing hurts; their own moves wait until they land), less the
+//! bigger they are; the player is thrown up and away too (`Player::push`). Whoever stands where the ground
+//! was cut away or fell (`WorldCut`) falls the same way (`fall_in`; not a creature on a wall or mid-leap,
+//! nor another player on a rope).
 //! Props in the hole break into debris of their colours. Each blast shows a flash of light, a blocky fireball of unlit
 //! boxes that fades in `FIRE_LIFE` s, grey dust (none with the debris amount at 0), shakes the camera by
 //! distance, booms (`Sfx::Boom`, pitch by size) and is heard by creatures and strangers (`Noises`, `HEAR` m).
@@ -51,7 +55,7 @@ use crate::dogs::{Dog, Pet};
 use crate::level::{Aabb, BLOCK, Carved, Crumbled, FH, Level, Palette, Rng, Standing, WorldCut};
 use crate::player::{Player, PlayerSet};
 use crate::sound::{Noises, Sfx, SoundQueue};
-use crate::targets::{Attacker, Killed, Kind, Shootable, Side, Sided, player_hits};
+use crate::targets::{Attacker, Killed, Shootable, Side, Sided, player_hits};
 use crate::tuning::{Knob, Tuning};
 
 pub struct DestructionPlugin;
@@ -75,6 +79,7 @@ impl Plugin for DestructionPlugin {
                     crumble,
                     fly,
                     throw,
+                    fall_in,
                     effects,
                     shake,
                 )
@@ -100,7 +105,7 @@ const REACH: f32 = 2.0;
 /// Hit points a blast of power 1 takes at its core (a stranger has 60, a dog about 40-110).
 const DAMAGE: f32 = 120.0;
 /// Push at the core of a blast of power 1, m/s.
-const PUSH: f32 = 14.0;
+const PUSH: f32 = 18.0;
 /// How far a blast is heard by creatures and strangers, m.
 const HEAR: f32 = 150.0;
 /// Debris pieces per cubic metre cut away, and at most per blast (both times the debris setting): few and
@@ -711,9 +716,29 @@ struct Shake(f32);
 #[derive(Component)]
 struct Bit;
 
-/// A creature or another player thrown by a blast: its speed along the ground, m/s.
+/// A creature, stranger or other player in the air: thrown by a blast or a hit, or falling where the ground
+/// went; its speed, m/s. Its own moves wait until it lies still again.
 #[derive(Component)]
 pub(crate) struct Thrown(pub(crate) Vec3);
+
+/// Throws: a blast's push goes this much up (against 1 away); a body bigger than `THROW_SIZE` m (half
+/// width) flies less, by its size; landing faster than `LAND_SAFE` m/s hurts `LAND_HURT` hit points per
+/// m/s over it; on the ground it slides to a stop at `SLIDE` per s.
+const THROW_UP: f32 = 1.2;
+const THROW_SIZE: f32 = 0.4;
+const LAND_SAFE: f32 = 12.0;
+const LAND_HURT: f32 = 6.0;
+const SLIDE: f32 = 6.0;
+/// A fast piece of debris pushes what it hits by its speed times this share per m of its size (at most
+/// `KNOCK_MOST`).
+const KNOCK: f32 = 0.3;
+const KNOCK_MOST: f32 = 0.6;
+
+/// How far a blast throws a body of this half width (m/s): `push` for a body up to `THROW_SIZE`, less by
+/// the size over it.
+fn throw_speed(push: f32, half: f32) -> f32 {
+    push * THROW_SIZE / half.max(THROW_SIZE)
+}
 
 /// A short effect of a blast: a fireball box (its full size and drift) or the flash of light (its peak).
 #[derive(Component)]
@@ -1214,7 +1239,8 @@ fn blast(
             // No damage is no hurt (`Player::hurt`): regeneration goes on.
             player.hurt(hurt);
             if !covered {
-                let dir = ((eye - b.center).normalize_or(Vec3::Y) + Vec3::Y * 0.6).normalize();
+                let away = (eye - b.center).with_y(0.0).normalize_or_zero();
+                let dir = (away + Vec3::Y * THROW_UP).normalize();
                 let push = PUSH * b.power * factor.min(2.0) * falloff(dist, b.radius);
                 player.push(dir * push);
             }
@@ -1248,13 +1274,13 @@ fn blast(
                 if b.by_player {
                     profile.kills += 1.0;
                 }
-            } else if matches!(s.kind, Kind::Dog | Kind::Pet | Kind::Rival) {
-                let mut away = at - b.center;
-                away.y = 0.0;
+            } else if !covered {
+                let away = (at - b.center).with_y(0.0).normalize_or(Vec3::X);
                 let push = PUSH * b.power * factor.min(2.0) * falloff(dist, b.radius);
+                let dir = (away + Vec3::Y * THROW_UP).normalize();
                 commands
                     .entity(e)
-                    .insert(Thrown(away.normalize_or(Vec3::X) * push));
+                    .insert(Thrown(dir * throw_speed(push, s.half)));
             }
         }
     }
@@ -1812,8 +1838,10 @@ fn fly(
         }
         let hurt = (speed - HURT_SPEED) * p.size() * HURT;
         let a = p.aabb();
+        let knock = p.vel * (p.size() * KNOCK).min(KNOCK_MOST);
         if carve::overlap(&a, &body) && hurts(Target::Player, p.by_player, rules) {
             player.hurt(hurt);
+            player.push(knock);
             p.vel *= 0.2;
             continue;
         }
@@ -1836,6 +1864,11 @@ fn fly(
                         by_player: p.by_player,
                         ..default()
                     });
+                } else {
+                    let v = knock.length();
+                    commands
+                        .entity(e)
+                        .insert(Thrown(knock.normalize_or_zero() * throw_speed(v, s.half)));
                 }
                 p.vel *= 0.2;
                 break;
@@ -1867,31 +1900,110 @@ fn fly(
     });
 }
 
-/// Creatures and other players thrown by a blast slide along the ground (as a creature steps: blocked by
-/// walls and drops), slowing down.
+/// Bodies in the air fly under gravity (the gravity setting); a wall stops them sideways; on the ground
+/// under them they land (hurt over `LAND_SAFE` m/s) and slide to a stop, then their own moves go on.
+/// Below the bedrock they are gone (killed).
 #[allow(clippy::type_complexity)]
 fn throw(
     mut commands: Commands,
     time: Res<Time>,
-    level: Res<Level>,
+    (level, tuning): (Res<Level>, Res<Tuning>),
     mut thrown: Query<
-        (Entity, &mut Transform, &mut Thrown),
-        (Without<Killed>, Without<Player>, Without<Bit>),
+        (
+            Entity,
+            &mut Transform,
+            &mut Thrown,
+            Option<&mut Shootable>,
+            Has<Killed>,
+        ),
+        (Without<Player>, Without<Bit>),
     >,
 ) {
     let dt = time.delta_secs().min(1.0 / 20.0);
-    for (e, mut tf, mut t) in &mut thrown {
-        let len = t.0.length() * dt;
-        if len > 1e-3 {
-            let dir = t.0 / t.0.length();
-            match crate::dogs::step_toward(&level, tf.translation, dir, len.min(0.5), 0.0) {
-                Some((p, _)) => tf.translation = p,
-                None => t.0 = Vec3::ZERO,
+    let g = 9.81 * tuning.get(Knob::Gravity);
+    for (e, mut tf, mut t, shootable, dead) in &mut thrown {
+        let pos = tf.translation;
+        t.0.y -= g * dt;
+        let mut next = pos + t.0 * dt;
+        let up = Vec3::Y * 0.5;
+        if (next - pos).with_y(0.0).length() > 1e-4
+            && level.blocked(pos + up, Vec3::new(next.x, pos.y, next.z) + up)
+        {
+            (next.x, next.z) = (pos.x, pos.z);
+            (t.0.x, t.0.z) = (0.0, 0.0);
+        }
+        let from = Vec3::new(next.x, pos.y.max(next.y) + 0.5, next.z);
+        let reach = from.y - crate::level::BEDROCK + 10.0;
+        let ground = level
+            .raycast(from, Vec3::NEG_Y, reach)
+            .map(|(d, _)| from.y - d);
+        if let Some(gy) = ground
+            && next.y <= gy
+        {
+            let hit = -t.0.y;
+            next.y = gy;
+            t.0.y = 0.0;
+            if let Some(mut s) = shootable
+                && !dead
+                && hit > LAND_SAFE
+            {
+                s.hp -= (hit - LAND_SAFE) * LAND_HURT;
+                if s.hp <= 0.0 {
+                    commands.entity(e).insert(Killed::default());
+                }
+            }
+            let slide = (-SLIDE * dt).exp();
+            (t.0.x, t.0.z) = (t.0.x * slide, t.0.z * slide);
+            if t.0.with_y(0.0).length() < 0.5 {
+                commands.entity(e).remove::<Thrown>();
+            }
+        } else if next.y < crate::level::BEDROCK - 20.0 {
+            commands.entity(e).remove::<Thrown>();
+            if !dead {
+                commands.entity(e).insert(Killed::default());
             }
         }
-        t.0 *= (-3.0 * dt).exp();
-        if t.0.length() < 0.5 {
-            commands.entity(e).remove::<Thrown>();
+        tf.translation = next;
+    }
+}
+
+/// Where the world was cut or fell away (`WorldCut`), a creature, stranger or other player with no ground
+/// under its feet any more falls (`Thrown`), but one holding on by itself (on a wall, mid-leap, on a rope).
+#[allow(clippy::type_complexity)]
+fn fall_in(
+    mut commands: Commands,
+    level: Res<Level>,
+    mut cuts: MessageReader<WorldCut>,
+    bodies: Query<
+        (
+            Entity,
+            &Transform,
+            Option<&Dog>,
+            Option<&crate::rivals::Rival>,
+        ),
+        (
+            With<Shootable>,
+            Without<Thrown>,
+            Without<Killed>,
+            Without<Player>,
+            Without<Bit>,
+        ),
+    >,
+) {
+    let cuts: Vec<WorldCut> = cuts.read().copied().collect();
+    if cuts.is_empty() {
+        return;
+    }
+    for (e, tf, dog, rival) in &bodies {
+        let p = tf.translation;
+        if dog.is_some_and(Dog::clings)
+            || rival.is_some_and(crate::rivals::Rival::on_move)
+            || !cuts.iter().any(|c| c.near(p, 2.0))
+        {
+            continue;
+        }
+        if level.raycast(p + Vec3::Y * 0.3, Vec3::NEG_Y, 0.6).is_none() {
+            commands.entity(e).insert(Thrown(Vec3::ZERO));
         }
     }
 }
@@ -2248,6 +2360,14 @@ mod tests {
         assert!(!from_above(&bx([-2.0, -0.3, -2.0], [2.0, 0.0, 2.0]), &body));
         assert!(!from_above(&bx([-2.0, 2.0, -2.0], [2.0, 2.3, 2.0]), &body));
         assert!(!from_above(&bx([1.0, 1.0, -2.0], [2.0, 1.3, 2.0]), &body));
+    }
+
+    /// A blast throws a small body at its full push, a big one less by its size.
+    #[test]
+    fn big_bodies_fly_less() {
+        assert_eq!(throw_speed(10.0, 0.3), 10.0);
+        assert_eq!(throw_speed(10.0, 0.4), 10.0);
+        assert!((throw_speed(10.0, 2.0) - 2.0).abs() < 1e-5);
     }
 
     /// A standing building on a block at the origin, 20 × 18 m and 22 m high.

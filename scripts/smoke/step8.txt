@@ -1,0 +1,34 @@
+# Step 8, gravity: a blast throws the player up into the air; the 13-floor tower (block 64..86, -56..-34)
+# with a crater blown under its north side tips into it and falls on its side; it no longer stands.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "towers": 5}, "say": "Stage set."}
+wait 2
+tp 104 0.1 -43.6
+look 270 12
+wait 1
+blast 98.5 0.8 -43.6 5
+wait 0.35
+expect-count height >= 2
+shot thrown
+wait 3
+expect-count standing >= 1
+tp 120 0.1 -44
+look 270 25
+wait 1
+carve 67 -3 -48 6
+carve 72 -3 -48 6
+carve 77 -3 -48 6
+carve 82 -3 -48 6
+expect-count falling >= 1
+wait 0.5
+shot tip-1
+wait 1
+shot tip-2
+wait 1
+shot tip-3
+wait 1
+shot tip-4
+wait 3
+shot tip-after
+expect-count top:75:-44 < 3000
+expect-count rubble >= 50

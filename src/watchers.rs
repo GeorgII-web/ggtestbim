@@ -717,7 +717,7 @@ fn watch(
             &mut Sided,
             &Children,
         ),
-        Without<Killed>,
+        (Without<Killed>, Without<crate::destruction::Thrown>),
     >,
     others: Query<(Entity, &Transform, &Sided), (Without<Watcher>, Without<Killed>)>,
     mut eyes: Query<&mut MeshMaterial3d<StandardMaterial>, With<Eye>>,

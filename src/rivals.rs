@@ -533,6 +533,11 @@ impl Rival {
     pub(crate) fn provoked(&self) -> bool {
         self.provoked
     }
+
+    /// On a move of its own (a rope, a jump): the ground under it does not count.
+    pub(crate) fn on_move(&self) -> bool {
+        self.moving.is_some()
+    }
 }
 
 impl RivalIntel {
@@ -1285,7 +1290,11 @@ fn think(
             &mut Blip,
             &mut Sided,
         ),
-        (Without<Killed>, Without<Player>),
+        (
+            Without<Killed>,
+            Without<Player>,
+            Without<crate::destruction::Thrown>,
+        ),
     >,
     mut others: Query<
         (Entity, &Transform, &mut Shootable, &Blip, &Sided),

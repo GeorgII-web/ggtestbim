@@ -1496,6 +1496,11 @@ impl Dog {
         self.provoked
     }
 
+    /// Holding on by itself: climbing a wall or leaping (the ground under it does not count).
+    pub(crate) fn clings(&self) -> bool {
+        !self.climb.is_empty() || self.leap.is_some()
+    }
+
     /// Its own size (1 = its kind's, changed by a shrink or growth ray).
     pub(crate) fn size(&self) -> f32 {
         self.size
@@ -2894,7 +2899,11 @@ fn run_dogs(
     mut player: Single<(&mut Player, &Transform)>,
     mut dogs: Query<
         (Entity, &mut Dog, &mut Transform, &Children, &mut Shootable),
-        (Without<Killed>, Without<Player>),
+        (
+            Without<Killed>,
+            Without<Player>,
+            Without<crate::destruction::Thrown>,
+        ),
     >,
     mut legs: Query<(&Leg, &mut Transform), (Without<Dog>, Without<Player>, Without<Sided>)>,
     mut rng: ResMut<DogRng>,

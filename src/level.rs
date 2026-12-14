@@ -20,7 +20,10 @@
 //! The world is destructible: a chunk keeps its parts (box, material, terrain or not) and rooms, and collider
 //! and meshes always come from them. `Level::carve` / `carve_ball` cut a region out (`carve`), the touched
 //! materials' meshes are rebuilt (`REMESH_PER_FRAME` chunks a frame), and the support check (`settle`) lets
-//! what lost its hold fall as bodies that land as rubble; `WorldCut` and `Crumbled` tell the other modules.
+//! what lost its hold fall as bodies that land as rubble (a hard landing lays walls flat, so a tower
+//! pancakes), and a building left on too little of its walls, or leaning past them, tips over the edge it
+//! stands on (`Tip`) and lies on its side or breaks up where it meets the ground; `WorldCut` and `Crumbled`
+//! tell the other modules.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -138,8 +141,9 @@ pub(crate) fn chunk_seed(world: u64, c: IVec2, epoch: u32, visits: u32) -> u64 {
 }
 
 /// A building of the loaded chunks as it stands now: its block's low corner (x, terrace height, z) and the
-/// bound of its standing parts in the block (no terrain, no rubble), and the share of the wall section it
-/// was built on that still holds it (`base_section` now against at first: 1 whole, 0.5 half its walls gone).
+/// bound of its standing parts in the block (no terrain, no rubble), and the share of its walls that still
+/// holds it: of its sections (`sections`) the one that lost most, now against as built (1 whole, 0.5 half
+/// its walls gone there).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Standing {
     pub(crate) block: Vec3,
@@ -147,27 +151,60 @@ pub(crate) struct Standing {
     pub(crate) support: f32,
 }
 
-/// How high over its block a building's wall section is measured: below the window sills, so the walls,
-/// pillars and stilts of the ground floor, not its openings.
+/// How high over each storey's floor a building's lower wall section is measured: below the window sills
+/// (the walls, pillars and stilts); the upper one is half a storey up, through the windows.
 const BASE_AT: f32 = 0.6;
 
-/// The section of a building's walls `BASE_AT` m over its block: the summed ground plan of its standing
-/// parts in the block (no terrain, no rubble) that cross that height.
-fn base_section(parts: &[Part], block: Vec3) -> f32 {
-    let y = block.y + BASE_AT;
-    parts
-        .iter()
-        .filter(|p| {
-            let m = (p.b.min + p.b.max) / 2.0;
-            !p.ground
-                && !p.rubble
-                && p.b.min.y <= y
-                && p.b.max.y > y
-                && (block.x..=block.x + BLOCK).contains(&m.x)
-                && (block.z..=block.z + BLOCK).contains(&m.z)
-        })
-        .map(|p| (p.b.max.x - p.b.min.x) * (p.b.max.z - p.b.min.z))
+/// The height of a building's section `j` (`BASE_AT` and half a storey over each storey's floor in turn).
+fn neck_height(block: Vec3, j: usize) -> f32 {
+    block.y
+        + (j / 2) as f32 * FH
+        + if j.is_multiple_of(2) {
+            BASE_AT
+        } else {
+            FH / 2.0
+        }
+}
+
+/// A standing part of the building on this block (no terrain, no rubble; its middle in the block).
+fn in_block(p: &Part, block: Vec3) -> bool {
+    let m = (p.b.min + p.b.max) / 2.0;
+    !p.ground
+        && !p.rubble
+        && (block.x..=block.x + BLOCK).contains(&m.x)
+        && (block.z..=block.z + BLOCK).contains(&m.z)
+}
+
+/// The summed ground plan of the boxes that cross height `y`.
+fn section<'a>(boxes: impl Iterator<Item = &'a Aabb>, y: f32) -> f32 {
+    boxes
+        .filter(|b| b.min.y <= y && b.max.y > y)
+        .map(|b| (b.max.x - b.min.x) * (b.max.z - b.min.z))
         .sum()
+}
+
+/// A building's sections at the heights `neck_height` 0 to `count - 1`.
+fn sections(parts: &[Part], block: Vec3, count: usize) -> Vec<f32> {
+    let inside: Vec<&Aabb> = parts
+        .iter()
+        .filter(|p| in_block(p, block))
+        .map(|p| &p.b)
+        .collect();
+    (0..count)
+        .map(|j| section(inside.iter().copied(), neck_height(block, j)))
+        .collect()
+}
+
+/// Of a building's sections now against as built (`base`), the one that lost most and the share it
+/// keeps (sections under `LEAST_SECTION` as built are not counted; none: 1).
+fn neck(now: &[f32], base: &[f32]) -> (usize, f32) {
+    now.iter()
+        .zip(base)
+        .enumerate()
+        .filter(|(_, (_, b))| **b >= LEAST_SECTION)
+        .map(|(j, (n, b))| (j, (n / b).min(1.0)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((0, 1.0))
 }
 
 /// The player's building settings, factors on each chunk's theme (1 = as designed): floors, share of
@@ -309,8 +346,8 @@ struct Chunk {
     /// The style and roof of each building of the chunk, its block's low corner (x, terrace height, z) and
     /// the building's far corner on the ground plan (its largest x and z).
     buildings: Vec<(Style, Roof, Vec3, Vec2)>,
-    /// The wall section each building stood on when it was built (`base_section`, by `buildings` index).
-    bases: Vec<f32>,
+    /// Each building's sections as built (`sections`, by `buildings` index).
+    bases: Vec<Vec<f32>>,
 }
 
 impl Chunk {
@@ -334,11 +371,114 @@ impl Chunk {
         c
     }
 
-    /// The chunk's buildings, each with the wall section it stands on as built.
+    /// The buildings near a cut (`rims`) that tip over (see `LEG_SHARE`), leaving out the parts that fall
+    /// anyway (`gone`): the parts above each one's neck (by index; the legs through it stay) and how it tips
+    /// (over the edge of the legs' top toward where its mass leans out).
+    fn tips(&self, gone: &[bool], rims: &[Aabb]) -> Vec<(Vec<usize>, Tip)> {
+        let mut out = Vec::new();
+        for (bi, &(_, _, block, _)) in self.buildings.iter().enumerate() {
+            let Some(base) = self.bases.get(bi) else {
+                continue;
+            };
+            let near = rims.iter().any(|r| {
+                r.max.x >= block.x - 1.0
+                    && r.min.x <= block.x + BLOCK + 1.0
+                    && r.max.z >= block.z - 1.0
+                    && r.min.z <= block.z + BLOCK + 1.0
+            });
+            if !near {
+                continue;
+            }
+            let inside: Vec<usize> = (0..self.parts.len())
+                .filter(|&i| !gone[i] && in_block(&self.parts[i], block))
+                .collect();
+            let boxes = || inside.iter().map(|&i| &self.parts[i].b);
+            let now: Vec<f32> = (0..base.len())
+                .map(|j| section(boxes(), neck_height(block, j)))
+                .collect();
+            let (j, share) = neck(&now, base);
+            if share >= 1.0 {
+                continue;
+            }
+            let h = neck_height(block, j);
+            let Some(legs) = bound(boxes().filter(|b| b.min.y <= h && b.max.y > h).copied()) else {
+                continue;
+            };
+            let above: Vec<usize> = inside
+                .iter()
+                .copied()
+                .filter(|&i| self.parts[i].b.min.y > h)
+                .collect();
+            let (mut mass, mut center, mut top) = (0.0, Vec3::ZERO, h);
+            for &i in &above {
+                let b = &self.parts[i].b;
+                let v = carve::volume(b);
+                mass += v;
+                center += (b.min + b.max) / 2.0 * v;
+                top = top.max(b.max.y);
+            }
+            if mass <= 0.0 || top - h < TIP_TALL {
+                continue;
+            }
+            center /= mass;
+            // How far the mass center lies past the legs' outline (each side `EDGE` m in, at most to its
+            // middle).
+            let flat = |v: Vec3| Vec2::new(v.x, v.z);
+            let (lo, hi) = (flat(legs.min), flat(legs.max));
+            let edge = Vec2::splat(EDGE).min((hi - lo) / 2.0);
+            let c = flat(center);
+            let past = c - c.clamp(lo + edge, hi - edge);
+            if past == Vec2::ZERO && share >= LEG_SHARE {
+                continue;
+            }
+            let d = if past != Vec2::ZERO {
+                past
+            } else {
+                (c - (lo + hi) / 2.0).try_normalize().unwrap_or(Vec2::X)
+            };
+            let (axis, sign) = if d.x.abs() >= d.y.abs() {
+                (0, d.x.signum())
+            } else {
+                (2, d.y.signum())
+            };
+            let mut pivot = center;
+            pivot[axis] = if sign > 0.0 {
+                legs.max[axis]
+            } else {
+                legs.min[axis]
+            };
+            pivot.y = legs.max.y;
+            let (u, v) = ((center[axis] - pivot[axis]) * sign, center.y - pivot.y);
+            out.push((
+                above,
+                Tip {
+                    pivot,
+                    axis,
+                    sign,
+                    angle: 0.0,
+                    spin: 0.0,
+                    lean: u.atan2(v).max(LEAN),
+                    arm: u.hypot(v).max(1.0),
+                },
+            ));
+        }
+        out
+    }
+
+    /// The chunk's buildings, each with its sections as built, a storey's two up to its top.
     fn set_buildings(&mut self, buildings: Vec<(Style, Roof, Vec3, Vec2)>) {
         self.bases = buildings
             .iter()
-            .map(|b| base_section(&self.parts, b.2))
+            .map(|&(_, _, block, _)| {
+                let top = self
+                    .parts
+                    .iter()
+                    .filter(|p| in_block(p, block))
+                    .map(|p| p.b.max.y)
+                    .fold(block.y, f32::max);
+                let storeys = ((top - block.y) / FH).ceil().max(1.0) as usize;
+                sections(&self.parts, block, storeys * 2)
+            })
             .collect();
         self.buildings = buildings;
     }
@@ -417,7 +557,9 @@ impl Chunk {
 }
 
 /// A group of parts falling as one body: the parts where they were, how far it fell, its speed, the height of
-/// what is under each part (worked out again when the world changed), its mesh entity.
+/// what is under each part (worked out again when the world changed), its mesh entity. A body that tips
+/// over (`tip`) first turns about the edge it stood on until it lies on its side, then falls as any; `turn`
+/// is how its mesh lies then.
 struct Body {
     parts: Vec<(Aabb, Mat)>,
     drop: f32,
@@ -425,16 +567,115 @@ struct Body {
     rests: Vec<f32>,
     seen: u64,
     entity: Option<Entity>,
+    tip: Option<Tip>,
+    turn: Transform,
+    /// It tipped over and lies on its side.
+    laid: bool,
+}
+
+/// A body tipping over: it turns about a level edge through `pivot` toward `+sign` along `axis` (0 x, 2 z),
+/// `angle` turned so far (rad) at `spin` rad/s; its mass center leaned `lean` rad past the edge at first,
+/// `arm` m from it.
+#[derive(Clone, Copy, Debug)]
+struct Tip {
+    pivot: Vec3,
+    axis: usize,
+    sign: f32,
+    angle: f32,
+    spin: f32,
+    lean: f32,
+    arm: f32,
+}
+
+impl Tip {
+    /// The turn of its boxes now as a transform (about the pivot).
+    fn transform(&self, angle: f32) -> Transform {
+        let axis = if self.axis == 0 {
+            Vec3::NEG_Z * self.sign
+        } else {
+            Vec3::X * self.sign
+        };
+        let rotation = Quat::from_axis_angle(axis, angle);
+        Transform {
+            translation: self.pivot - rotation * self.pivot,
+            rotation,
+            scale: Vec3::ONE,
+        }
+    }
+}
+
+/// A box turned toward `+sign` along `axis` about a level edge through `pivot` (cosine and sine of the
+/// angle): the bound of the turned box (exact at a right angle).
+fn turned(b: &Aabb, pivot: Vec3, axis: usize, sign: f32, (cos, sin): (f32, f32)) -> Aabb {
+    let c = (b.min + b.max) / 2.0 - pivot;
+    let h = (b.max - b.min) / 2.0;
+    let (u, v) = (c[axis], c.y);
+    let mut center = c;
+    center[axis] = u * cos + sign * v * sin;
+    center.y = -sign * u * sin + v * cos;
+    let mut half = h;
+    half[axis] = cos.abs() * h[axis] + sin.abs() * h.y;
+    half.y = sin.abs() * h[axis] + cos.abs() * h.y;
+    Aabb {
+        min: pivot + center - half,
+        max: pivot + center + half,
+    }
 }
 
 impl Body {
-    /// Its boxes where they are now.
-    fn now(&self) -> impl Iterator<Item = Aabb> + '_ {
+    /// Its boxes where they are now (tipping: the bounds of its turned boxes).
+    fn now(&self) -> Vec<Aabb> {
+        if let Some(t) = &self.tip {
+            let cs = (t.angle.cos(), t.angle.sin());
+            return self
+                .parts
+                .iter()
+                .map(|(b, _)| turned(b, t.pivot, t.axis, t.sign, cs))
+                .collect();
+        }
         let d = Vec3::Y * self.drop;
-        self.parts.iter().map(move |(b, _)| Aabb {
-            min: b.min - d,
-            max: b.max - d,
-        })
+        self.parts
+            .iter()
+            .map(|(b, _)| Aabb {
+                min: b.min - d,
+                max: b.max - d,
+            })
+            .collect()
+    }
+
+    /// How its mesh (built from its parts as they were when it began to move) lies now.
+    fn place(&self) -> Transform {
+        let turn = self.tip.map_or(self.turn, |t| t.transform(t.angle));
+        Transform::from_xyz(0.0, -self.drop, 0.0) * turn
+    }
+
+    /// A tipping body lies on its side: its boxes turned a right angle about the edge, lifted (`lift`)
+    /// out of what they ran into; it lands no faster than `TIP_LAND`, so most of it lies as rubble.
+    fn lay_down(&mut self, lift: impl FnOnce(&[(Aabb, Mat)]) -> f32) {
+        let Some(t) = self.tip.take() else {
+            return;
+        };
+        let mut parts: Vec<(Aabb, Mat)> = self
+            .parts
+            .iter()
+            .map(|(b, m)| (turned(b, t.pivot, t.axis, t.sign, (0.0, 1.0)), *m))
+            .collect();
+        let lift = Vec3::Y * lift(&parts);
+        for (b, _) in &mut parts {
+            b.min += lift;
+            b.max += lift;
+        }
+        self.parts = parts;
+        // A mesh built from the parts before: turned and lifted as they were; none yet: built from them now.
+        self.turn = if self.entity.is_some() {
+            Transform::from_translation(lift) * t.transform(std::f32::consts::FRAC_PI_2)
+        } else {
+            Transform::IDENTITY
+        };
+        self.drop = 0.0;
+        self.laid = true;
+        self.speed = self.speed.min(TIP_LAND);
+        self.seen = u64::MAX;
     }
 }
 
@@ -485,6 +726,24 @@ const EARTH: f32 = -201.0;
 const STREET_BOTTOM: f32 = -1.0;
 /// Most bodies falling at once; beyond it a group drops to its landing place at once.
 const BODY_CAP: usize = 12;
+/// Tipping over: a building whose narrowest section (`necks`) keeps less than `LEG_SHARE` of what it was
+/// built with, or whose mass center above it lies past that section's outline (`EDGE` m in from its
+/// edge), turns over the edge; it leans at least `LEAN` rad at first and lands no faster than `TIP_LAND`
+/// m/s; the part above the neck must be `TIP_TALL` m or more.
+const LEG_SHARE: f32 = 0.15;
+const EDGE: f32 = 0.3;
+const LEAN: f32 = 0.1;
+const TIP_LAND: f32 = 6.0;
+const TIP_TALL: f32 = 2.0;
+/// A tipping building that meets the ground before it lies on its side breaks up as if it landed this fast
+/// (m/s).
+const TIP_BREAK: f32 = 9.0;
+/// While it tips, points this far apart (m) along a body's boxes are checked for what they run into.
+const TIP_SAMPLE: f32 = 2.0;
+/// A wall or pillar higher than this (m) of a body that lands hard falls flat (`flat`).
+const FLAT_TALL: f32 = 1.2;
+/// A section of a building smaller than this as built (m²) is not checked.
+const LEAST_SECTION: f32 = 0.5;
 /// Chunk mesh rebuilds per frame.
 const REMESH_PER_FRAME: usize = 2;
 /// A body landing faster than this (m/s) punches into what it lands on (not the terrain).
@@ -647,6 +906,22 @@ fn holds(o: &Aabb, b: &Aabb) -> bool {
         && o.max.z.min(b.max.z) - o.min.z.max(b.min.z) >= carve::CONTACT
 }
 
+/// A wall or pillar of a body that lands hard falls flat: a box over `FLAT_TALL` m high and over twice as
+/// high as its narrow side lies across that side, its height laid out about its middle (None: it stays).
+fn flat(b: &Aabb) -> Option<Aabb> {
+    let size = b.max - b.min;
+    let narrow = if size.x <= size.z { 0 } else { 2 };
+    if size.y <= FLAT_TALL || size.y <= 2.0 * size[narrow] {
+        return None;
+    }
+    let mid = (b.min + b.max) / 2.0;
+    let mut out = *b;
+    out.max.y = b.min.y + size[narrow];
+    out.min[narrow] = mid[narrow] - size.y / 2.0;
+    out.max[narrow] = mid[narrow] + size.y / 2.0;
+    Some(out)
+}
+
 /// The rubble of a landed body as a heap: each box (given lowest first, with the top of what stands under
 /// it) drops onto the highest of what stands under it and of the boxes laid before it, so no piece floats
 /// where the box under it broke away and the rest of a tower piles up where it fell. None for a box with
@@ -765,6 +1040,13 @@ impl Level {
     /// The standing boxes (of the chunks the region reaches, one ring more for rubble over a chunk's edge)
     /// and the falling ones that overlap `region`, into `out` (cleared first): what debris in it may hit.
     pub(crate) fn boxes_touching(&self, region: &Aabb, out: &mut Vec<Aabb>) {
+        self.standing_touching(region, out);
+        let hit = |b: &&Aabb| b.max.cmpgt(region.min).all() && b.min.cmplt(region.max).all();
+        out.extend(self.moving.iter().filter(hit));
+    }
+
+    /// The standing boxes that overlap `region` (see `boxes_touching`), into `out` (cleared first).
+    fn standing_touching(&self, region: &Aabb, out: &mut Vec<Aabb>) {
         out.clear();
         let hit = |b: &&Aabb| b.max.cmpgt(region.min).all() && b.min.cmplt(region.max).all();
         let (a, z) = (chunk_of(region.min), chunk_of(region.max));
@@ -780,7 +1062,6 @@ impl Level {
                 }
             }
         }
-        out.extend(self.moving.iter().filter(hit));
     }
 
     /// Cuts a box region out of the world (every loaded chunk it touches) and returns what it cut away; see
@@ -949,16 +1230,31 @@ impl Level {
             }
         }
         let groups = carve::falling(&boxes, &anchor, self.collapse, rims);
-        if groups.is_empty() {
+        // Buildings standing on too little tip over (not with collapse 0).
+        let mut gone = vec![false; n];
+        for &i in groups.iter().flatten() {
+            if i < n {
+                gone[i] = true;
+            }
+        }
+        let tips = if self.collapse > 0 {
+            ch.tips(&gone, rims)
+        } else {
+            Vec::new()
+        };
+        if groups.is_empty() && tips.is_empty() {
             return;
         }
         let Some(ch) = self.chunks.get_mut(&c) else {
             return;
         };
-        let mut gone = vec![false; n];
         let mut mask = 0u32;
         let mut falling = Vec::new();
-        for g in &groups {
+        let all = groups
+            .iter()
+            .map(|g| (g, None))
+            .chain(tips.iter().map(|(g, t)| (g, Some(*t))));
+        for (g, tip) in all {
             let parts: Vec<(Aabb, Mat)> = g
                 .iter()
                 .filter(|&&i| i < n)
@@ -977,7 +1273,7 @@ impl Level {
                     ch.room_cut[k] += carve::volume(&x);
                 }
             }
-            falling.push((parts, bb));
+            falling.push((parts, bb, tip));
         }
         let mut k = 0;
         ch.parts.retain(|_| {
@@ -985,7 +1281,7 @@ impl Level {
             !gone[k - 1]
         });
         mask |= ch.untangle_once();
-        for (parts, bb) in &mut falling {
+        for (parts, bb, _) in &mut falling {
             let mut own: Vec<Part> = parts
                 .iter()
                 .map(|&(b, mat)| Part {
@@ -1003,7 +1299,7 @@ impl Level {
         }
         ch.sync();
         queue_remesh(&mut self.remesh, c, mask);
-        for (parts, bb) in falling {
+        for (parts, bb, tip) in falling {
             self.cuts.push(bb);
             // What leaned on the group in a neighbouring chunk is checked too.
             for dx in -1..=1 {
@@ -1019,13 +1315,14 @@ impl Level {
                     }
                 }
             }
-            self.start_fall(parts);
+            self.start_fall(parts, tip);
         }
         self.version += 1;
     }
 
-    /// A group starts to fall; at the cap of bodies it drops to its landing place at once.
-    fn start_fall(&mut self, parts: Vec<(Aabb, Mat)>) {
+    /// A group starts to fall (or to tip over); at the cap of bodies it drops to its landing place at once
+    /// (one that tips lying on its side).
+    fn start_fall(&mut self, parts: Vec<(Aabb, Mat)>, tip: Option<Tip>) {
         let mut body = Body {
             parts,
             drop: 0.0,
@@ -1033,11 +1330,15 @@ impl Level {
             rests: Vec::new(),
             seen: u64::MAX,
             entity: None,
+            tip,
+            turn: Transform::IDENTITY,
+            laid: false,
         };
         if self.bodies.len() < BODY_CAP {
             self.bodies.push(body);
             return;
         }
+        body.lay_down(|parts| self.lift(parts));
         body.rests = self.rests(&body);
         let gap = gap(&body);
         if gap > FALL_MOST {
@@ -1050,7 +1351,7 @@ impl Level {
 
     /// The height of the highest standing top under each box of a body (none: far below).
     fn rests(&self, body: &Body) -> Vec<f32> {
-        let now: Vec<Aabb> = body.now().collect();
+        let now = body.now();
         let Some(bb) = bound(now.iter().copied()) else {
             return Vec::new();
         };
@@ -1097,10 +1398,137 @@ impl Level {
             .collect()
     }
 
+    /// How far boxes must rise to clear what of the standing world they run into (each 5 cm in; at most
+    /// `TIP_TALL` m over the highest).
+    fn lift(&self, parts: &[(Aabb, Mat)]) -> f32 {
+        let Some(bb) = bound(parts.iter().map(|p| p.0)) else {
+            return 0.0;
+        };
+        let mut world = Vec::new();
+        self.standing_touching(&bb, &mut world);
+        if world.is_empty() {
+            return 0.0;
+        }
+        let mut grid = carve::Grid::new(&world);
+        let mut near = Vec::new();
+        let inset = Vec3::splat(0.05);
+        let mut lift = 0.0f32;
+        for (b, _) in parts {
+            let b = Aabb {
+                min: b.min + inset,
+                max: b.max - inset,
+            };
+            grid.near(&b, &mut near);
+            for &j in &near {
+                let w = &world[j as usize];
+                if carve::overlap(&b, w) {
+                    lift = lift.max(w.max.y - b.min.y);
+                }
+            }
+        }
+        lift.min(bb.max.y - bb.min.y + TIP_TALL)
+    }
+
+    /// A tipping body runs into the ground (what it meets of buildings it crushes on its way): a point of its
+    /// boxes past the edge (their corners and every `TIP_SAMPLE` m along their sides, turned exactly) inside
+    /// a terrain box (5 cm in). Points behind the edge only rise.
+    fn tip_hits(&self, i: usize) -> bool {
+        let body = &self.bodies[i];
+        let Some(t) = body.tip else {
+            return false;
+        };
+        let Some(bb) = bound(body.now().into_iter()) else {
+            return false;
+        };
+        let (a, z) = (chunk_of(bb.min), chunk_of(bb.max));
+        let mut world = Vec::new();
+        for x in a.x..=z.x {
+            for y in a.y..=z.y {
+                if let Some(ch) = self.chunks.get(&IVec2::new(x, y)) {
+                    world.extend(
+                        ch.parts
+                            .iter()
+                            .filter(|p| p.ground && carve::overlap(&p.b, &bb))
+                            .map(|p| p.b),
+                    );
+                }
+            }
+        }
+        if world.is_empty() {
+            return false;
+        }
+        let mut grid = carve::Grid::new(&world);
+        let mut near = Vec::new();
+        let tf = t.transform(t.angle);
+        let other = 2 - t.axis;
+        let steps = |lo: f32, hi: f32| {
+            let n = ((hi - lo) / TIP_SAMPLE).ceil().max(1.0) as usize;
+            (0..=n).map(move |k| lo + (hi - lo) * k as f32 / n as f32)
+        };
+        let inset = Vec3::splat(0.05);
+        for (b, _) in &body.parts {
+            if (b.max[t.axis] - t.pivot[t.axis]) * t.sign <= 0.0 {
+                continue;
+            }
+            for a in steps(b.min[t.axis], b.max[t.axis]) {
+                if (a - t.pivot[t.axis]) * t.sign <= 0.0 {
+                    continue;
+                }
+                for o in steps(b.min[other], b.max[other]) {
+                    for y in [b.min.y, b.max.y] {
+                        let mut p = Vec3::ZERO;
+                        p[t.axis] = a;
+                        p[other] = o;
+                        p.y = y;
+                        let q = tf.transform_point(p);
+                        grid.near(&Aabb { min: q, max: q }, &mut near);
+                        if near.iter().any(|&j| {
+                            let w = &world[j as usize];
+                            q.cmpgt(w.min + inset).all() && q.cmplt(w.max - inset).all()
+                        }) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// The falling bodies move `dt` under gravity; one that reaches what is under it lands.
     fn fall(&mut self, dt: f32) {
         let mut i = 0;
         while i < self.bodies.len() {
+            // Tipping: gravity on the mass center turns it faster as it leans further; on its side it falls
+            // as any.
+            let g = self.gravity;
+            let b = &mut self.bodies[i];
+            if let Some(t) = &mut b.tip {
+                let lean = (t.lean + t.angle).sin().max(0.05);
+                t.spin += 0.75 * g * lean / t.arm * dt;
+                t.angle += t.spin * dt;
+                b.speed = t.spin * t.arm;
+                let angle = t.angle;
+                if angle < std::f32::consts::FRAC_PI_4 && self.tip_hits(i) {
+                    // It leans onto the ground early: it breaks up where it is (a hard landing, at least
+                    // `TIP_BREAK` m/s), leaning as it is.
+                    let b = &mut self.bodies[i];
+                    if let Some(t) = b.tip.take() {
+                        b.turn = t.transform(angle);
+                        b.speed = (t.spin * t.arm).max(TIP_BREAK);
+                        b.seen = u64::MAX;
+                    }
+                } else if angle < std::f32::consts::FRAC_PI_2 {
+                    i += 1;
+                    continue;
+                } else {
+                    let mut body = self.bodies.swap_remove(i);
+                    body.lay_down(|parts| self.lift(parts));
+                    self.bodies.push(body);
+                    let last = self.bodies.len() - 1;
+                    self.bodies.swap(i, last);
+                }
+            }
             if self.bodies[i].seen != self.version {
                 let rests = self.rests(&self.bodies[i]);
                 let b = &mut self.bodies[i];
@@ -1151,7 +1579,7 @@ impl Level {
         };
         let depth = (0.1 * speed).clamp(0.3, 1.5);
         let mut debris = Vec::new();
-        let now: Vec<Aabb> = body.now().collect();
+        let now = body.now();
         let mut impact: Option<Aabb> = None;
         if speed > PUNCH {
             for (b, rest) in now.iter().zip(&body.rests) {
@@ -1181,6 +1609,30 @@ impl Level {
             } else {
                 kept.push((*b, *mat, *rest));
             }
+        }
+        // Landing hard, its walls and pillars fall flat (not a body that lies on its side after tipping).
+        if speed >= SETTLE && !body.laid && kept.iter().any(|k| flat(&k.0).is_some()) {
+            let lying = Body {
+                parts: kept
+                    .iter()
+                    .map(|k| (flat(&k.0).unwrap_or(k.0), k.1))
+                    .collect(),
+                drop: 0.0,
+                speed,
+                rests: Vec::new(),
+                seen: 0,
+                entity: None,
+                tip: None,
+                turn: Transform::IDENTITY,
+                laid: false,
+            };
+            let rests = self.rests(&lying);
+            kept = lying
+                .parts
+                .into_iter()
+                .zip(rests)
+                .map(|((b, m), r)| (b, m, r))
+                .collect();
         }
         kept.sort_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y));
         let placed = heap(&kept.iter().map(|k| (k.0, k.2)).collect::<Vec<_>>());
@@ -1549,22 +2001,13 @@ impl Level {
         let mut out = Vec::new();
         for ch in self.chunks.values() {
             for (i, &(_, _, block, _)) in ch.buildings.iter().enumerate() {
-                let inside = |p: &&Part| {
-                    let m = (p.b.min + p.b.max) / 2.0;
-                    !p.ground
-                        && !p.rubble
-                        && (block.x..=block.x + BLOCK).contains(&m.x)
-                        && (block.z..=block.z + BLOCK).contains(&m.z)
-                };
-                if let Some(bound) = bound(ch.parts.iter().filter(inside).map(|p| p.b))
+                if let Some(bound) =
+                    bound(ch.parts.iter().filter(|p| in_block(p, block)).map(|p| p.b))
                     && bound.max.y > block.y + 2.0
                 {
-                    let base = ch.bases.get(i).copied().unwrap_or(0.0);
-                    let support = if base > 0.0 {
-                        (base_section(&ch.parts, block) / base).min(1.0)
-                    } else {
-                        1.0
-                    };
+                    let base = ch.bases.get(i).map_or(&[][..], |b| &b[..]);
+                    let now = sections(&ch.parts, block, base.len());
+                    let support = neck(&now, base).1;
                     out.push(Standing {
                         block,
                         bound,
@@ -2243,7 +2686,7 @@ fn settle(
         news.1.write(c);
     }
     for body in &mut level.bodies {
-        let place = Transform::from_xyz(0.0, -body.drop, 0.0);
+        let place = body.place();
         if let Some(e) = body.entity {
             if let Ok(mut tf) = roots.get_mut(e) {
                 *tf = place;
@@ -5674,6 +6117,133 @@ mod tests {
             let street = &level.chunks[&IVec2::ZERO].parts;
             assert!(street.iter().any(|p| p.ground && p.b.max.y == 0.0));
         }
+    }
+
+    /// A box turned about an edge lies where the mesh's turn puts it, toward each of the four sides, and at a
+    /// right angle exactly (axis-aligned again).
+    #[test]
+    fn turns_match_the_mesh() {
+        let b = Aabb {
+            min: Vec3::new(1.0, 2.0, 3.0),
+            max: Vec3::new(2.0, 6.0, 3.5),
+        };
+        let pivot = Vec3::new(4.0, 1.0, -2.0);
+        for (axis, sign) in [(0, 1.0), (0, -1.0), (2, 1.0), (2, -1.0)] {
+            let tip = Tip {
+                pivot,
+                axis,
+                sign,
+                angle: 0.0,
+                spin: 0.0,
+                lean: 0.0,
+                arm: 1.0,
+            };
+            let tf = tip.transform(std::f32::consts::FRAC_PI_2);
+            let corners = (0..8).map(|k| {
+                let pick = |bit: usize, a: f32, z: f32| if k & bit == 0 { a } else { z };
+                tf.transform_point(Vec3::new(
+                    pick(1, b.min.x, b.max.x),
+                    pick(2, b.min.y, b.max.y),
+                    pick(4, b.min.z, b.max.z),
+                ))
+            });
+            let moved = bound(corners.map(|p| Aabb { min: p, max: p })).unwrap();
+            let t = turned(&b, pivot, axis, sign, (0.0, 1.0));
+            assert!(
+                (moved.min - t.min).abs().max_element() < 1e-4
+                    && (moved.max - t.max).abs().max_element() < 1e-4,
+                "{axis} {sign}: {moved:?} {t:?}"
+            );
+            // Upright it leans toward the side it tips to.
+            let top = tip
+                .transform(0.3)
+                .transform_point(Vec3::new(4.0, 10.0, -2.0));
+            assert!((top[axis] - pivot[axis]) * sign > 0.0 && top.y < 10.0);
+        }
+    }
+
+    /// A building left on one leg at a corner (its ground floor's walls cut away but there) tips toward its
+    /// mass, leans onto the ground and breaks up: nothing above the ground floor stands.
+    #[test]
+    fn one_leg_tips_over() {
+        let mut level = building_level(Style::Blocks, 4);
+        level
+            .chunks
+            .get_mut(&IVec2::ZERO)
+            .unwrap()
+            .set_buildings(vec![(
+                Style::Blocks,
+                Roof::Flat,
+                Vec3::new(8.0, 0.0, 8.0),
+                Vec2::new(28.0, 26.0),
+            )]);
+        settle_all(&mut level, 1.0);
+        let cut = |level: &mut Level, min: [f32; 3], max: [f32; 3]| {
+            level.carve(Aabb {
+                min: Vec3::from_array(min),
+                max: Vec3::from_array(max),
+            });
+        };
+        cut(&mut level, [9.0, 0.1, 9.0], [29.0, 3.0, 24.5]);
+        cut(&mut level, [9.0, 0.1, 24.5], [26.5, 3.0, 27.0]);
+        let s = level.standing();
+        assert_eq!(s.len(), 1);
+        println!("support on one leg: {:.2}", s[0].support);
+        assert!(s[0].support < LEG_SHARE);
+        // The support check: it tips.
+        level.settle_chunks();
+        assert!(
+            level.bodies.iter().any(|b| b.tip.is_some()),
+            "no tipping body"
+        );
+        settle_all(&mut level, 30.0);
+        // Nothing above the ground floor stands; it broke up as it came down.
+        let left = level.standing();
+        assert!(left.iter().all(|s| s.bound.max.y <= FH + 0.01), "{left:?}");
+        assert!(level.chunks[&IVec2::ZERO].parts.iter().any(|p| p.rubble));
+    }
+
+    /// A tower whose ground on one side is blasted out to a deep crater (its ground floor's walls there
+    /// too) tips into it and lies on its side across it: rubble lies on the street beyond the crater, far
+    /// from where the tower stood.
+    #[test]
+    fn tower_falls_on_its_side() {
+        let mut level = building_level(Style::Blocks, 9);
+        level
+            .chunks
+            .get_mut(&IVec2::ZERO)
+            .unwrap()
+            .set_buildings(vec![(
+                Style::Blocks,
+                Roof::Flat,
+                Vec3::new(8.0, 0.0, 8.0),
+                Vec2::new(28.0, 26.0),
+            )]);
+        settle_all(&mut level, 1.0);
+        level.carve(Aabb {
+            min: Vec3::new(19.0, -30.0, 9.0),
+            max: Vec3::new(29.5, 3.0, 27.0),
+        });
+        level.settle_chunks();
+        assert!(
+            level
+                .bodies
+                .iter()
+                .any(|b| b.tip.is_some_and(|t| t.axis == 0 && t.sign > 0.0)),
+            "no body tipping toward +x"
+        );
+        settle_all(&mut level, 30.0);
+        let ch = &level.chunks[&IVec2::ZERO];
+        let far = ch
+            .parts
+            .iter()
+            .filter(|p| p.rubble)
+            .map(|p| p.b.max.x)
+            .fold(0.0, f32::max);
+        println!("rubble reaches x {far}");
+        assert!(far > 40.0, "rubble reaches x {far}");
+        let left = level.standing();
+        assert!(left.iter().all(|s| s.bound.max.y <= FH + 0.01), "{left:?}");
     }
 
     /// A building as built stands on all its walls (support 1); the ground floor of its south wall cut away

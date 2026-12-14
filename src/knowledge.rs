@@ -226,7 +226,9 @@ blast a crater goes down to 200 m.",
             "ruins",
         ],
         text: "Walls, floors, stairs and roofs can all be destroyed, and what loses its support falls and \
-breaks into rubble. Say \"blow that up\" or \"a huge explosion over there\" for a blast where you look \
+breaks into rubble; a building left standing on a small piece of its walls, or with a crater under one \
+side, tips over and falls on its side. Blasts throw you, creatures and other players through the air, \
+flying debris knocks them, and whoever stands where the ground is blown away falls into the hole. Say \"blow that up\" or \"a huge explosion over there\" for a blast where you look \
 (small 1.5 m, normal 3, big 6, huge 12, nuclear 30, or \"a ten meter explosion\"); \"destroy that \
 building\" brings the building you look at down, \"start an earthquake\" shakes the ground and breaks \
 buildings within 100 m (weak, normal or strong); a building that stands on less than 60 % of its walls \
