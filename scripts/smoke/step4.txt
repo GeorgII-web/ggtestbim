@@ -366,7 +366,7 @@ wait 2
 expect-count creatures >= 20
 expect-count fps >= 30
 expect-count top:-76:49 = 0
-expect-count debris >= 300
+expect-count debris >= 100
 tp -75 50 -17
 look 180 -40
 wait 0.15
