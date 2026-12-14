@@ -3,7 +3,7 @@
 3D game in Rust (Bevy). Build and run on Windows from WSL: `scripts/run-win.sh` (see `AGENTS.md`).
 
 Endless procedural city: new chunks appear ahead, old ones vanish behind, and coming back builds something new.
-Cars drive the streets, clouds drift overhead, things change behind your back, and someone watches from the windows.
+Clouds drift overhead, things change behind your back, and someone watches from the windows.
 
 Controls: WASD move (runs fast), Shift walk, Ctrl crouch (crouch + jump to climb through windows), Space jump, mouse look, click to grab the mouse, Esc to release it, R to reload, N for a new world, F2 for the render resolution. While flying (ask the watch to let you fly; ghost mode flies through walls): WASD along the view, Space up, Ctrl down.
 
@@ -37,15 +37,15 @@ pyramids", "a ruined city in the snow", "neon skyscrapers"). A change of the for
 
 The city can be destroyed: B throws a bomb where you look (it blasts after 1.5 s), the artifact gun (2) blasts a
 hole where it hits, and creatures from size 5 smash through the buildings they walk into. A blast cuts a blocky hole
-into walls, floors and streets, throws debris, hurts and pushes everything near (not behind cover), and makes cars
-wrecks that may explode themselves; what loses its hold falls and lands as rubble. Damage is not saved: a rebuilt
+into walls, floors and streets, throws debris and hurts and pushes everything near (not behind cover); what loses
+its hold falls and lands as rubble. Damage is not saved: a rebuilt
 or newly loaded part of the city is whole again.
 
 Destruction by words, aimed where you look: "blow that up", "a huge explosion over there", "ten meter explosion",
 "destroy that building", "start an earthquake", "meteor shower", "drop a meteor on that building", "blow up the
 spiders", "level the city", "rebuild the city". Its settings: "make buildings indestructible", "bigger explosions",
 "more debris", "debris stays longer", "nothing collapses", "weak buildings", "explosive bullets", "explosions do
-not hurt me", "cars do not explode", "big creatures smash buildings", "moon gravity". Undo never brings damage back;
+not hurt me", "big creatures smash buildings", "moon gravity". Undo never brings damage back;
 "rebuild the city" does.
 
 Weapons: keys 1 to 9 draw the weapon on that key (pressed again, the next one on it); as designed the pistol is on 1
@@ -69,8 +69,7 @@ the pistol" and "normal weapons" bring the design back; "give the other players 
 pistols again" takes it back. A weapon you do not carry is answered ("You carry no shotgun.").
 
 The world by words: "make it rain", "heavy rain", "let it snow", "a thunderstorm", "clear weather", "sunny", "more
-clouds", "no clouds", "low clouds", "more wind"; "more cars", "no cars", "faster cars", "make the cars trucks", "red
-and yellow cars", "stop the traffic", "cars do not stop for me", "normal cars"; "giant strangers", "red strangers",
+clouds", "no clouds", "low clouds", "more wind"; "giant strangers", "red strangers",
 "strangers with blue eyes", "faster strangers", "small players"; "a red flashlight", "a brighter flashlight", "blue
 light sticks", "more light sticks at once", "green artifacts", "more artifacts in the pits"; "louder", "half
 volume", "mute the game", "stop talking", "speak slower", "hide the radar", "bigger radar range", "no crosshair",
@@ -81,7 +80,7 @@ You by words: "make me a giant", "make me tiny", "normal size", "give me 500 hea
 damage", "let me fly" (Space up, Ctrl down), "fly faster", "land", "ghost mode", "put me on top of that building",
 "take me to the highest tower", "put me on the street", "take me to a pit", "take me to the nearest artifact",
 "move me 100 meters north", "take me home"; "spawn three enemy players", "bring two friendly soldiers", "spawn a
-stranger", "spawn ten cars", "drop five artifacts here", "remove all cars", "remove the strangers", "kill all
+stranger", "drop five artifacts here", "remove the strangers", "kill all
 players". A teleport or what came or went cannot be undone.
 
 A game of your own: "the goal is to collect ten artifacts", "win by killing twenty spiders", "survive for five

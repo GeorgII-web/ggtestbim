@@ -1,8 +1,7 @@
 //! Sound, all synthesized at startup (no audio files): running footsteps (walking and crouching are silent), pistol shot, dry fire, reload, bullet
-//! hits, a figure's death cry, a stranger's whistle, blasts (a boom) and collapses (a rumble) and car engines. Other modules queue one-shot sounds in `SoundQueue` (with a
+//! hits, a figure's death cry, a stranger's whistle, blasts (a boom) and collapses (a rumble). Other modules queue one-shot sounds in `SoundQueue` (with a
 //! world position for spatial ones, and a pitch for the voices of small and huge creatures: the playback
-//! speed); this module plays them, steps the player's feet by distance walked,
-//! and gives the cars near the player a looping engine whose pitch follows the car's speed.
+//! speed); this module plays them and steps the player's feet by distance walked.
 //! Spatial sounds use `SPATIAL_SCALE`: rodio's gain falls as 1 / (scaled distance)^2, so at 0.12 a sound is
 //! full up to about 8 m and a ninth as loud at 25 m.
 //! `Noises` carries the player's steps and shots to dogs and strangers (how far each one carries).
@@ -18,12 +17,10 @@ use std::time::Duration;
 
 use bevy::audio::{
     AddAudioSource, AudioSink, AudioSinkPlayback, ChannelCount, Decodable, GlobalVolume,
-    PlaybackMode, Sample, SampleRate, Source, SpatialAudioSink, SpatialListener, SpatialScale,
-    Volume,
+    PlaybackMode, Sample, SampleRate, Source, SpatialListener, SpatialScale, Volume,
 };
 use bevy::prelude::*;
 
-use crate::cars::Car;
 use crate::level::Rng;
 use crate::player::{Motion, Player};
 
@@ -36,7 +33,7 @@ impl Plugin for SoundPlugin {
             .insert_resource(Noises(Vec::new()))
             .add_systems(Startup, setup_sounds)
             .add_systems(PostStartup, add_listener)
-            .add_systems(Update, (footsteps, engines, master_volume, weather_loops))
+            .add_systems(Update, (footsteps, master_volume, weather_loops))
             .add_systems(PostUpdate, play_queue);
     }
 }
@@ -58,9 +55,6 @@ fn STRIDE_WALK() -> f32 {
 fn STRIDE_RUN() -> f32 {
     crate::params::get(crate::params::SOUND_STRIDE_RUN)
 }
-/// Cars within `ENGINE_ON` get an engine sound, beyond `ENGINE_OFF` it stops.
-const ENGINE_ON: f32 = 40.0;
-const ENGINE_OFF: f32 = 50.0;
 
 /// Mono samples at `RATE`, played by rodio through `SynthDecoder`.
 #[derive(Asset, TypePath, Clone)]
@@ -204,13 +198,8 @@ struct Sounds {
     boom: Handle<Synth>,
     rumble: Handle<Synth>,
     thunder: Handle<Synth>,
-    engine: Handle<Synth>,
     rng: Rng,
 }
-
-/// The engine sound child of a car.
-#[derive(Component)]
-struct Engine;
 
 /// A weather loop: the rain hiss (true) or the wind (false).
 #[derive(Component)]
@@ -271,7 +260,6 @@ fn setup_sounds(mut commands: Commands, mut synths: ResMut<Assets<Synth>>) {
         boom: add(boom()),
         rumble: add(rumble()),
         thunder: add(thunder()),
-        engine: add(engine()),
         rng: Rng(rng.next()),
     };
     commands.insert_resource(sounds);
@@ -399,56 +387,6 @@ fn footsteps(
             queue.play(Sfx::Step, None, volume);
         }
         noises.make(player.feet(), heard);
-    }
-}
-
-/// How loud a car's engine loop plays before the global volume.
-const ENGINE_VOLUME: f32 = 0.35;
-
-/// Engines on for cars near the player, off for those far away; pitch by speed; a running engine follows
-/// the volume setting at once (the global volume reaches only sounds that start).
-fn engines(
-    mut commands: Commands,
-    sounds: Res<Sounds>,
-    global: Res<GlobalVolume>,
-    camera: Single<&Transform, With<Player>>,
-    cars: Query<(Entity, &Car, &Transform, Option<&Children>)>,
-    mut engines: Query<Option<&mut SpatialAudioSink>, With<Engine>>,
-) {
-    let eye = camera.translation;
-    for (e, car, tf, children) in &cars {
-        let dist = tf.translation.distance(eye);
-        let engine = children.and_then(|c| c.iter().find(|c| engines.contains(*c)));
-        match engine {
-            None if dist < ENGINE_ON && !car.wrecked() => {
-                let child = commands
-                    .spawn((
-                        AudioPlayer(sounds.engine.clone()),
-                        PlaybackSettings {
-                            mode: PlaybackMode::Loop,
-                            volume: Volume::Linear(ENGINE_VOLUME),
-                            spatial: true,
-                            spatial_scale: Some(SpatialScale::new(SPATIAL_SCALE())),
-                            ..default()
-                        },
-                        Transform::default(),
-                        Engine,
-                    ))
-                    .id();
-                commands.entity(e).add_child(child);
-            }
-            Some(c) if dist > ENGINE_OFF || car.wrecked() => commands.entity(c).despawn(),
-            Some(c) => {
-                if let Ok(Some(mut sink)) = engines.get_mut(c) {
-                    sink.set_speed(0.7 + car.speed / 14.0);
-                    let v = Volume::Linear(ENGINE_VOLUME * global.volume.to_linear());
-                    if sink.volume() != v {
-                        sink.set_volume(v);
-                    }
-                }
-            }
-            None => {}
-        }
     }
 }
 
@@ -823,34 +761,6 @@ fn wind_loop() -> Vec<f32> {
     })
 }
 
-/// Engine loop (1 s, seamless): a 50 Hz hum with harmonics (whole cycles per loop) and a low rumble,
-/// cross-faded at the seam.
-fn engine() -> Vec<f32> {
-    let mut rng = Rng(0xE061);
-    let n = len(1.0);
-    let a = lp(180.0);
-    let mut y = 0.0;
-    let mut s: Vec<f32> = (0..n)
-        .map(|i| {
-            let t = i as f32 / RATE as f32;
-            y += a * (noise(&mut rng) - y);
-            let tau = std::f32::consts::TAU;
-            (tau * 50.0 * t).sin() * 0.6
-                + (tau * 100.0 * t).sin() * 0.3
-                + (tau * 150.0 * t).sin() * 0.15
-                + y * 2.0
-        })
-        .collect();
-    let fade = len(0.05);
-    for i in 0..fade {
-        let k = i as f32 / fade as f32;
-        let tail = s[n - fade + i];
-        s[i] = s[i] * k + tail * (1.0 - k);
-    }
-    s.truncate(n - fade);
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,7 +807,6 @@ mod tests {
             thunder(),
             rain_loop(),
             wind_loop(),
-            engine(),
         ];
         for s in all {
             assert!(!s.is_empty());

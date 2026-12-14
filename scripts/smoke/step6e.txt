@@ -1,6 +1,6 @@
-# Step 6 (everything else), part 3a: the world by typed lines the rules read (no AI): cars, weather and
-# clouds, strangers and other players, lights, sound and screen, the dogs' style; questions and remarks left
-# alone; undo of a setting; the frame rate with full weather, five times the cars and a flying player.
+# Step 6 (everything else), part 3a: the world by typed lines the rules read (no AI): weather and clouds,
+# strangers and other players, lights, sound and screen, the dogs' style; questions and remarks left alone;
+# undo of a setting; the frame rate with full weather and a flying player.
 say arrange
 agent {"settings": {"god_mode": true, "creature_packs": 0, "rivals": 0}, "say": "Quiet."}
 expect Quiet.
@@ -8,53 +8,6 @@ tp 0 0 15
 look 0 0
 wait 2
 dump
-
-# Cars.
-say more cars
-expect Done.
-expect-doc /settings/cars 1.5
-say no cars
-expect-doc /settings/cars 0
-wait 1
-expect-count cars = 0
-say normal cars
-expect as many cars as designed
-expect-doc /settings/cars 1
-say twice as many cars
-expect-doc /settings/cars 2
-say faster cars
-expect-doc /settings/car_speed 1.5
-say slow traffic
-expect-doc /settings/car_speed 1
-say make the cars trucks
-expect The cars are trucks now
-expect-doc /settings/car_size 3
-say red and yellow cars
-expect red and yellow
-expect-doc /world/car_colors ["red","yellow"]
-say spawn ten cars
-expect Ten cars
-expect-count cars >= 10
-wait 1
-shot w-trucks
-say cars do not stop for me
-expect-doc /settings/reckless_cars true
-say stop the traffic
-expect-doc /settings/parked_cars true
-wait 2
-expect-count car-speed = 0
-say cars drive again
-expect-doc /settings/parked_cars false
-say tiny cars
-expect-doc /settings/car_size 0.5
-say the cars are too fast
-expect-doc /settings/car_speed 1
-say normal cars
-expect-doc /settings/car_size 1
-expect-doc /settings/reckless_cars false
-expect-doc /world/car_colors []
-say remove all cars
-expect-count cars = 0
 
 # Weather and clouds.
 say make it rain
@@ -181,24 +134,19 @@ expect-doc /world/director lull
 say let the dogs decide again
 expect-doc /world/director auto
 
-# The frame rate: the design here, then a storm at full strength, five times the cars (the world
-# around is made anew after a trip away, so every chunk gets its cars) and the player flying.
+# The frame rate: the design here, then a storm at full strength and the player flying.
 say reset everything
-expect-doc /settings/cars 1
 tp 0 0 15
 look 0 0
 wait 4
 dump
 expect-count fps >= 55
 say a storm
-agent {"settings": {"cars": 5, "fly": true}, "weather": {"kind": "storm", "strength": 3}, "say": "Busy."}
+agent {"settings": {"fly": true}, "weather": {"kind": "storm", "strength": 3}, "say": "Busy."}
 expect Busy.
-tp 600 30 15
-wait 3
 tp 0 10 15
 look 0 0
 wait 5
-expect-count cars > 15
 expect-count particles > 400
 expect-count flying = 1
 dump

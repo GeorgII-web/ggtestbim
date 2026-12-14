@@ -373,7 +373,7 @@ fn free_above_in(level: &Level, feet: Vec3, r: f32, h: f32) -> Vec3 {
 }
 
 /// The nearest street's middle (streets run along x and z at multiples of `PITCH`), along it until the body
-/// fits (a car may stand there).
+/// fits.
 fn street(level: &Level, at: Vec3, r: f32, h: f32) -> Option<Vec3> {
     let (sx, sz) = (
         (at.x / PITCH).round() * PITCH,

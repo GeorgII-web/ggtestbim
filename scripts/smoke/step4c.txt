@@ -40,10 +40,6 @@ expect Destructible buildings is off.
 expect-doc /settings/destructible false
 say enable destruction
 expect-doc /settings/destructible true
-say no chain reactions
-expect-doc /settings/chain_reaction false
-say cars explode
-expect-doc /settings/chain_reaction true
 say make buildings collapse more easily
 expect Done. Buildings collapse easily now: a weak hold breaks too.
 expect-doc /settings/collapse 2
@@ -123,12 +119,10 @@ tp -1 40 -50
 look 0 -40
 wait 0.15
 shot rebuilt-after-big-blast
-# The same with N: a new world, no debris, nothing falls, no wreck of the old world left (its fuse would blast
-# the new world: a car wrecked by the blast used to go up after N and throw debris).
+# The same with N: a new world, no debris, nothing falls.
 blast -1 0 -30 30
 key KeyN
 wait 3
-expect-count wrecks = 0
 expect-count debris = 0
 expect-count rubble = 0
 expect-count falling = 0

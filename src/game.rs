@@ -6,7 +6,7 @@
 //! strangers' side, and in a patch the side of every kind, of the other players (the two share knobs) and the
 //! switches `friendly_fire` and `provoke` (knobs, written in `settings`); `city` the city's look (`look`:
 //! colours, textures, glow and shine of the surfaces, the sky and its light; a `palette` in a patch first);
-//! `world` the colours of the cars, strangers, flashlight, light sticks and artifacts and the dogs' director
+//! `world` the colours of the strangers, flashlight, light sticks and artifacts and the dogs' director
 //! style (`world`); `weather` its kind and strength (`weather`).
 //! `document` writes it (every value, or only what differs from the design), `apply` patches the game with one
 //! and tells in a `Report` what changed and what it skipped, `reset` goes back to the design. A patch changes
@@ -225,20 +225,12 @@ impl Report {
     /// The watch's answer to a patch: what changed, what was skipped, or why nothing happened; a change that
     /// rebuilds the city ends with "The city is being rebuilt." as a sentence of its own.
     pub(crate) fn confirm(&self) -> String {
-        let mut changed: Vec<String> = Vec::new();
-        for c in self.changed.iter().filter(|c| *c != REBUILT) {
-            // "the cars are trucks now" and "the cars are red and yellow in turn": "the cars are trucks
-            // now, in red and yellow".
-            const CARS: &str = "the cars are ";
-            if let (Some(last), Some(paint)) = (changed.last_mut(), c.strip_prefix(CARS))
-                && last.starts_with(CARS)
-                && last.ends_with(" now")
-            {
-                last.push_str(&format!(", in {}", paint.trim_end_matches(" in turn")));
-                continue;
-            }
-            changed.push(c.clone());
-        }
+        let changed: Vec<String> = self
+            .changed
+            .iter()
+            .filter(|c| *c != REBUILT)
+            .cloned()
+            .collect();
         let rebuilt = if self.changed.iter().any(|c| c == REBUILT) {
             format!(" {}.", capital(REBUILT))
         } else {
@@ -492,9 +484,8 @@ impl<T> Field<T> {
     }
 }
 
-/// The words of a value that a field's label alone says badly: the player's body, flying, the cars, the
-/// sound, the screen, lives ("you are 3 times your size", "you can fly: Space up, Ctrl down", "the cars are
-/// trucks now", "three lives"). None: the field's own words.
+/// The words of a value that a field's label alone says badly: the player's body, flying, the sound, the
+/// screen, lives ("you are 3 times your size", "you can fly: Space up, Ctrl down", "three lives"). None: the field's own words.
 fn own_words(id: &str, v: f32) -> Option<String> {
     let on = v > 0.5;
     let shown = |what: &str| {
@@ -520,18 +511,6 @@ fn own_words(id: &str, v: f32) -> Option<String> {
         "fly_speed" => format!("you fly {} times as fast", plain(v)),
         "walk_speed" if v == 1.0 => "you walk at your normal speed".into(),
         "walk_speed" => format!("you walk {} times as fast", plain(v)),
-        "cars" if v == 0.0 => "there are no cars now".into(),
-        "cars" if v == 1.0 => "there are as many cars as designed".into(),
-        "cars" => format!("there are {} times the cars", plain(v)),
-        "car_size" if v >= 2.5 => "the cars are trucks now".into(),
-        "car_size" if v == 1.0 => "the cars have their normal size".into(),
-        "car_size" => format!("the cars are {} times their size", plain(v)),
-        "car_speed" if v == 1.0 => "the cars drive at their normal speed".into(),
-        "car_speed" => format!("the cars drive {} times as fast", plain(v)),
-        "reckless_cars" if on => "the cars do not stop for you now".into(),
-        "reckless_cars" => "the cars brake for you again".into(),
-        "parked_cars" if on => "the cars stand parked now".into(),
-        "parked_cars" => "the cars drive again".into(),
         "clouds" if v == 0.0 => "there are no clouds now".into(),
         "clouds" => format!("there are {} clouds", plain(v)),
         "volume" if v == 0.0 => "the game is silent".into(),

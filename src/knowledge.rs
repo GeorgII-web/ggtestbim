@@ -1,5 +1,5 @@
 //! The watch's game knowledge ("skills"): short cards on how the game really works (dogs, strangers, night,
-//! artifacts, weapons, tools, the director, saving games, the city and its form, the city's look, weather, cars and the rest of the world), with the numbers the code uses. A question gets the cards whose
+//! artifacts, weapons, tools, the director, saving games, the city and its form, the city's look, weather and the rest of the world), with the numbers the code uses. A question gets the cards whose
 //! keywords it mentions (at most `MAX_CARDS`, the prompt stays short: the model reads ~40 tokens a second);
 //! a tip gets a card picked at random from the ones that fit the moment, a random tone, and an instruction to
 //! say something new.
@@ -199,10 +199,9 @@ every magazine full.",
 artifact gun's shot (key 2, one artifact each) blasts a 2.5 m hole where it hits, so you can open a wall or \
 a floor anywhere. A blast hurts and throws back everything near it, less with the distance and not behind \
 solid cover; your own blasts hurt you too unless self damage is off, and spare friends and pets unless \
-friendly fire is on. Creatures caught in it die or are thrown back, cars become burning wrecks and one hit hard explodes a \
-moment later (a chain). Debris flies, lies 20 s and hurts when it hits you fast. Creatures of size 5 and \
+friendly fire is on. Creatures caught in it die or are thrown back. Debris flies, lies 20 s and hurts when it hits you fast. Creatures of size 5 and \
 more smash through buildings as they walk. Settings: destructible, blast size and damage, debris amount and \
-life, self damage, chain reactions, the smallest size that smashes, bullets that blast (0-3 m) and the \
+life, self damage, the smallest size that smashes, bullets that blast (0-3 m) and the \
 artifact gun's blast. Falling floors crush what is under them. Blasts dig into the ground too: blast after \
 blast a crater goes down to 200 m.",
     },
@@ -284,7 +283,7 @@ bears\", \"friends, to me\", \"come here\". Destruction: \"blow that up\", \"des
 building\", \"start an earthquake\", \"meteor shower\", \"level the city\", \"rebuild the city\", \"make \
 buildings indestructible\". Weapons: \"give me a shotgun\", \"make the pistol automatic\", \"give me \
 every weapon\", \"normal weapons\". The world, your body and the rules: \"make it rain\", \"more \
-cars\", \"hide the radar\", \"let me fly\", \"make me a giant\", \"take me to the roof\", \"spawn three enemy \
+clouds\", \"hide the radar\", \"let me fly\", \"make me a giant\", \"take me to the roof\", \"spawn three enemy \
 players\", \"the goal is to collect ten artifacts\", \"three lives\", \"restart the round\". A wrong change is taken back by \"undo\" or \"cancel that\" (up to \
 20 steps), \"redo\" does it again. \
 Several wishes fit in one line: \"make the dogs purple and \
@@ -450,7 +449,7 @@ Hiding brings Stalkers: silent dogs that sneak in and besiege. Struggling brings
 Mixing your style keeps them guessing. You can also fix one style for good, or let the game choose again.",
     },
     Card {
-        topic: "weather, cars and the world",
+        topic: "weather and the world",
         keywords: &[
             "weather",
             "rain",
@@ -463,11 +462,6 @@ Mixing your style keeps them guessing. You can also fix one style for good, or l
             "cloud",
             "clouds",
             "wind",
-            "car",
-            "cars",
-            "traffic",
-            "truck",
-            "trucks",
             "radar",
             "compass",
             "crosshair",
@@ -483,15 +477,13 @@ thin it a little), each up to three times as strong, changing by \
 itself every few minutes (\"keep the weather\" stops that): rain and \
 snow fall only where the sky is open, a storm darkens the day, flashes lightning with thunder seconds later \
 (three seconds is about a kilometre) and blows the clouds fast. Clouds can be more, fewer, bigger, lower or \
-gone. Cars can be up to five times as many, faster, trucks three times their size, painted in colours that \
-take turns, parked, or reckless: then they never brake for you and a hit hurts by their speed. Strangers and \
+gone. Strangers and \
 other players can be giants or small, strangers painted and faster or tougher. The flashlight, light sticks \
 and artifacts take any colour and brightness; up to 40 light sticks may lie. The volume, the watch's voice \
 and its speed, the radar and its range, the compass, the crosshair, the corner with fps and clock, the health \
 bar and the field of view are yours to set. All of it is saved with a game. Say it plainly: \"make it \
 rain\", \"heavy rain\", \"let it snow\", \"a thunderstorm\", \"clear weather\", \"no clouds\", \"more \
-wind\", \"more cars\", \"faster cars\", \"make the cars trucks\", \"red and yellow cars\", \"stop the \
-traffic\", \"cars do not stop for me\", \"normal cars\", \"giant strangers\", \"strangers with blue eyes\", \
+wind\", \"giant strangers\", \"strangers with blue eyes\", \
 \"small players\", \"a red flashlight\", \"blue light sticks\", \"green artifacts\", \"mute the game\", \"stop \
 talking\", \"hide the radar\", \"hide the hud\", \"show everything\", \"field of view 100\", \"make the \
 packs hunters\", \"give me a break\", \"let the dogs decide again\".",
@@ -534,13 +526,13 @@ through walls and floors, and when it ends inside a wall you stand on top. Dogs,
 wait on the ground under you. The watch takes you to where you look, onto a roof, to the highest place within \
 300 m, to the street, to a pit's rim or floor, next to an artifact, some metres in a direction or up, or back \
 to the start, and says where you are; only within about 150 m, where the world is. It brings enemy, neutral \
-or friendly players, strangers, cars, artifacts and light sticks in front of you (up to 30 at once), and takes \
-the cars, strangers or players away. A teleport or what was brought cannot be undone. Say it plainly: \"make \
+or friendly players, strangers, artifacts and light sticks in front of you (up to 30 at once), and takes \
+the strangers or players away. A teleport or what was brought cannot be undone. Say it plainly: \"make \
 me a giant\", \"make me tiny\", \"normal size\", \"give me 500 health\", \"double jump\", \"no fall \
 damage\", \"let me fly\", \"fly faster\", \"land\", \"ghost mode\", \"put me on top of that building\", \
 \"take me to the highest tower\", \"take me to a pit\", \"take me to the nearest artifact\", \"move me 100 \
-meters north\", \"take me home\", \"spawn three enemy players\", \"bring two friendly soldiers\", \"spawn \
-ten cars\", \"drop five artifacts here\", \"remove all cars\", \"remove the strangers\".",
+meters north\", \"take me home\", \"spawn three enemy players\", \"bring two friendly soldiers\", \"drop \
+five artifacts here\", \"remove the strangers\".",
     },
     Card {
         topic: "goals and rules of a game",
@@ -821,7 +813,7 @@ mod tests {
     fn world_cards_quote_commands() {
         let tuning = crate::tuning::Tuning::default();
         for topic in [
-            "weather, cars and the world",
+            "weather and the world",
             "your body, flying and teleports",
             "goals and rules of a game",
         ] {

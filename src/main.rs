@@ -6,7 +6,6 @@ mod arsenal;
 mod artifacts;
 mod bands;
 mod calls;
-mod cars;
 mod carve;
 mod clouds;
 mod commands;
@@ -88,7 +87,6 @@ fn main() -> AppExit {
         .add_plugins((
             level::LevelPlugin,
             player::PlayerPlugin,
-            cars::CarsPlugin,
             watchers::WatchersPlugin,
             clouds::CloudsPlugin,
             hud::HudPlugin,

@@ -10,8 +10,7 @@
 //! creatures, strangers and other players lose hit points (`Killed` at 0; the player's blast sets
 //! `Shootable::hurt_by`, so a neutral pack that survives it is provoked by the sides' rules); friends and pets
 //! only with friendly fire. Creatures and other players are thrown back (`Thrown`, a slide along the ground).
-//! Cars inside become wrecks (`cars::Car::wreck`); one hit hard explodes itself (chain reactions). Props in the
-//! hole break into debris of their colours. Each blast shows a flash of light, a blocky fireball of unlit
+//! Props in the hole break into debris of their colours. Each blast shows a flash of light, a blocky fireball of unlit
 //! boxes that fades in `FIRE_LIFE` s, grey dust (none with the debris amount at 0), shakes the camera by
 //! distance, booms (`Sfx::Boom`, pitch by size) and is heard by creatures and strangers (`Noises`, `HEAR` m).
 //! Debris: few chunky boxes (`DEBRIS_SIZE`, at most `DEBRIS_PER_BLAST` a blast, coloured with the material they came from: the palette's shared
@@ -23,7 +22,7 @@
 //! away at the end, and at most `debris_cap` live, dust too (the oldest go first). A sleeping piece costs nothing until the world near it
 //! changes (`WorldCut` wakes it).
 //! Falling groups (`Level::falling`) crush what is under them: the player dies (god mode: pushed out on
-//! top), creatures and people die, cars become wrecks. Standing on one, the player rides it down.
+//! top), creatures and people die. Standing on one, the player rides it down.
 //! Creatures at least `smash_size` big carve what their body runs into while they move (at most one carve a
 //! creature every `SMASH_EVERY` s, `SMASHES_PER_FRAME` in all), so a colossal dragon walks through buildings.
 //! B throws a bomb (`BOMB_FUSE` s fuse, a blast of `BOMB_RADIUS` m) where the player looks.
@@ -46,7 +45,6 @@ use std::collections::{HashMap, VecDeque};
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
-use crate::cars::Car;
 use crate::carve;
 use crate::director::Profile;
 use crate::dogs::{Dog, Pet};
@@ -133,9 +131,6 @@ const DUST_SIZE: (f32, f32) = (0.4, 0.9);
 /// The fireball fades in this many seconds; the flash of light in `FLASH_LIFE`.
 const FIRE_LIFE: f32 = 0.4;
 const FLASH_LIFE: f32 = 0.3;
-/// A car hit by this much becomes a wreck; by `CAR_HARD` it explodes itself (chain reaction).
-const CAR_WRECK: f32 = 10.0;
-const CAR_HARD: f32 = 50.0;
 /// Big creatures: one carve a creature every this many seconds, and this many in all a frame.
 const SMASH_EVERY: f32 = 0.3;
 const SMASHES_PER_FRAME: usize = 4;
@@ -727,13 +722,12 @@ enum Fx {
     Flash { age: f32, peak: f32 },
 }
 
-/// The shared look of the blasts: the fireball's unlit materials, the dust and a wreck's burnt pieces, the
-/// bomb, and a random generator.
+/// The shared look of the blasts: the fireball's unlit materials, the dust, the bomb, and a random
+/// generator.
 #[derive(Resource)]
 struct Look {
     fire: Vec<Handle<StandardMaterial>>,
     dust: Handle<StandardMaterial>,
-    burnt: Handle<StandardMaterial>,
     bomb: Handle<StandardMaterial>,
     rng: Rng,
 }
@@ -758,7 +752,6 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
         })
     };
     let dust = plain(Color::srgb(0.55, 0.53, 0.5), &mut materials);
-    let burnt = plain(Color::srgb(0.08, 0.07, 0.07), &mut materials);
     let bomb = materials.add(StandardMaterial {
         base_color: Color::srgb(0.1, 0.1, 0.1),
         emissive: LinearRgba::rgb(3.0, 0.2, 0.1),
@@ -767,7 +760,6 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
     commands.insert_resource(Look {
         fire,
         dust,
-        burnt,
         bomb,
         rng: Rng(0xB1A5_7000),
     });
@@ -1143,7 +1135,6 @@ fn blast(
         (Entity, &Transform, &mut Shootable, Option<&Sided>, Has<Pet>),
         (Without<Killed>, Without<Player>),
     >,
-    mut cars: Query<(&Transform, &mut Car), Without<Player>>,
     mut profile: ResMut<Profile>,
 ) {
     let cube = palette.cube();
@@ -1180,7 +1171,6 @@ fn blast(
         god: player.god,
     };
     let factor = tuning.get(Knob::BlastDamage);
-    let chain = tuning.on(Knob::ChainReaction);
     for _ in 0..BLASTS_PER_FRAME {
         let Some(b) = blasts.queue.pop_front() else {
             break;
@@ -1265,28 +1255,6 @@ fn blast(
                 commands
                     .entity(e)
                     .insert(Thrown(away.normalize_or(Vec3::X) * push));
-            }
-        }
-        // Cars: wrecks; one hit hard explodes itself.
-        for (tf, mut car) in &mut cars {
-            let at = tf.translation + Vec3::Y * 0.8;
-            let hit = DAMAGE * b.power * factor * falloff(at.distance(b.center), b.radius);
-            if hit < CAR_WRECK {
-                continue;
-            }
-            if car.wreck(hit >= CAR_HARD, chain, b.by_player) {
-                let body = Aabb {
-                    min: tf.translation + Vec3::new(-1.6, 0.3, -1.6),
-                    max: tf.translation + Vec3::new(1.6, 1.5, 1.6),
-                };
-                let t = Throw {
-                    from: &[(body, look.burnt.clone())],
-                    count: (12.0 * amount).round() as usize,
-                    center: b.center,
-                    speed: 8.0,
-                    by_player: b.by_player,
-                };
-                scatter(&mut commands, &mut debris, &mut look, &cube, t, &tuning);
             }
         }
     }
@@ -1655,14 +1623,13 @@ fn from_above(b: &Aabb, body: &Aabb) -> bool {
 }
 
 /// What falling groups come down on: the player is crushed (dead; in god mode pushed out on top), creatures
-/// and people die, cars become wrecks.
+/// and people die.
 #[allow(clippy::type_complexity)]
 fn crush(
     mut commands: Commands,
     level: Res<Level>,
     mut player: Single<&mut Player>,
     mut things: Query<(Entity, &Transform, &mut Shootable), (Without<Killed>, Without<Player>)>,
-    mut cars: Query<(&Transform, &mut Car), Without<Player>>,
 ) {
     for (boxes, speed) in level.falling() {
         if speed < CRUSH_SPEED || boxes.is_empty() {
@@ -1694,15 +1661,6 @@ fn crush(
             if s.hp > 0.0 && near(&a) && boxes.iter().any(|b| from_above(b, &a)) {
                 s.hp = 0.0;
                 commands.entity(e).insert(Killed::default());
-            }
-        }
-        for (tf, mut car) in &mut cars {
-            let a = Aabb {
-                min: tf.translation + Vec3::new(-2.0, 0.0, -2.0),
-                max: tf.translation + Vec3::new(2.0, 1.6, 2.0),
-            };
-            if near(&a) && boxes.iter().any(|b| from_above(b, &a)) {
-                car.wreck(false, false, false);
             }
         }
     }

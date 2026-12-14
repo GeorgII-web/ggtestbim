@@ -1,8 +1,7 @@
 # Step 6 (everything else), part 2a: the player's body, flying and ghost mode, teleports and things on call, by
 # the agent's answers. Through a wall in ghost mode first (the world round the start is the same in every run),
 # out of a box when ghost mode ends; flying up 50 m; a tiny and a giant player; more health, fall damage off and
-# on; every teleport; enemy and friendly players and strangers on call; cars called and cleared; artifacts and
-# light sticks on call.
+# on; every teleport; enemy and friendly players and strangers on call; artifacts and light sticks on call.
 say arrange
 agent {"settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0, "fly": true}, "say": "Quiet and flying."}
 expect Quiet and flying.
@@ -185,17 +184,4 @@ agent {"do": [{"clear": "strangers"}], "say": "Gone."}
 expect Gone.
 wait 2
 expect-count strangers = 0
-
-# Cars on call and cleared.
-say cars
-agent {"settings": {"cars": 0}, "do": [{"spawn": {"what": "cars", "count": 5}}]}
-expect Five cars are in front of you
-wait 2
-expect-count cars >= 5
-shot c-cars
-say no cars
-agent {"do": [{"clear": "cars"}], "say": "Gone."}
-expect Gone.
-wait 1
-expect-count cars = 0
 quit

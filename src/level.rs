@@ -68,7 +68,7 @@ pub struct Aabb {
 #[derive(Resource)]
 pub struct Level {
     chunks: HashMap<IVec2, Chunk>,
-    /// Rolls of what happens on a clock (cars, strangers, haunted props); never a chunk's seed.
+    /// Rolls of what happens on a clock (strangers, clouds, haunted props); never a chunk's seed.
     pub(crate) rng: Rng,
     /// Rolls what a landing destroys (apart from `rng`, so damage does not change the chunks' seeds).
     bits: Rng,
@@ -98,8 +98,6 @@ pub struct Level {
     /// Gravity of falling parts (m/s²) and the collapse setting, taken from the settings every frame.
     gravity: f32,
     collapse: u8,
-    /// Chunks generated since the cars module last took them, to put cars on their streets.
-    pub(crate) new_chunks: Vec<IVec2>,
     /// Watcher spots of the chunks generated since the watchers module last took them.
     pub(crate) new_spots: Vec<Vec<Spot>>,
     /// The same spots for the rivals (cover, hiding places, roofs).
@@ -456,7 +454,7 @@ impl Carved {
 }
 
 /// A region of the world changed (carved, or parts fell away or landed there): bullet marks on it go, watcher
-/// spots there are checked again, ropes tied there let go, light sticks resting there fall, cars there go.
+/// spots there are checked again, ropes tied there let go, light sticks resting there fall.
 #[derive(Message, Clone, Copy, Debug)]
 pub(crate) struct WorldCut(pub(crate) Aabb);
 
@@ -735,7 +733,6 @@ impl Level {
             version: 0,
             gravity: FALL_G,
             collapse: 1,
-            new_chunks: Vec::new(),
             new_spots: Vec::new(),
             rival_spots: Vec::new(),
             new_artifacts: Vec::new(),
@@ -1508,7 +1505,7 @@ impl Level {
         out
     }
 
-    /// Whether the ground under `p` exists yet (the player waits for it, cars outside it are removed).
+    /// Whether the ground under `p` exists yet (the player waits for it).
     pub fn loaded(&self, p: Vec3) -> bool {
         self.chunks.contains_key(&chunk_of(p))
     }
@@ -2086,7 +2083,6 @@ fn stream(
             });
         }
         level.chunks.insert(c, chunk);
-        level.new_chunks.push(c);
         level.rival_spots.push(spots.clone());
         level.new_spots.push(spots);
         level.new_artifacts.extend(artifacts);

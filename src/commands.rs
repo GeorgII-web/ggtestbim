@@ -147,14 +147,14 @@ pub(crate) enum Action {
     /// The player is put somewhere (`teleport::Place`): the point in view, a roof, the highest place, the
     /// street, a pit, an artifact, a distance in a direction, home.
     Teleport(crate::teleport::Place),
-    /// This many (1 to `calls::CALL_MOST`) other players, strangers, cars, artifacts or light sticks come in
+    /// This many (1 to `calls::CALL_MOST`) other players, strangers, artifacts or light sticks come in
     /// front of the player (players and strangers of this side; None: as the settings roll).
     Call {
         thing: crate::calls::Thing,
         count: u32,
         side: Option<Side>,
     },
-    /// Every living car, stranger or other player goes (until the game brings new ones).
+    /// Every living stranger or other player goes (until the game brings new ones).
     Clear(crate::calls::Thing),
     /// The round of the game starts again, in a new world (`rules::Round::restart`).
     RestartRound,
@@ -8657,8 +8657,6 @@ enum Realm {
     Trees,
     /// The destruction settings and what is destroyed now.
     Havoc,
-    /// The cars: how many, their speed, size, colours, how they drive.
-    Cars,
     /// The clouds, the wind and the weather.
     Weather,
     /// The flashlight, the light sticks and the artifacts: their light, colour and number.
@@ -8817,9 +8815,6 @@ fn thing_at(w: &[String], i: usize) -> Option<Subject> {
             (&[], &["/settings/infinite_ammo", "/settings/bullet_blast"])
         }
         "artifact" | "artifacts" => (&[Lights], &["/me/artifacts", "/settings/artifact_blast"]),
-        "car" | "cars" | "traffic" | "truck" | "trucks" | "vehicle" | "vehicles" => {
-            (&[Realm::Cars], &["/settings/chain_reaction"])
-        }
         "rain" | "snow" | "storm" | "thunderstorm" | "weather" | "wind" | "lightning"
         | "blizzard" => (&[Weather], &[]),
         "sound" | "volume" | "audio" | "voice" => (&[Sound], &[]),
@@ -9002,7 +8997,6 @@ fn touches(cmds: &[Command]) -> Vec<String> {
                     match thing {
                         Thing::Players => "/act/players",
                         Thing::Strangers => "/act/strangers",
-                        Thing::Cars => "/act/cars",
                         Thing::Artifacts => "/act/artifacts",
                         Thing::Sticks => "/act/sticks",
                     }
@@ -9028,9 +9022,6 @@ fn realm_of(place: &str) -> Realm {
         return match Knob::ALL.iter().find(|k| k.id() == id) {
             Some(k) if k.destruction() => Havoc,
             Some(k) if k.player() => Me,
-            Some(Knob::Cars | Knob::CarSpeed | Knob::CarSize | Knob::Reckless | Knob::Parked) => {
-                Realm::Cars
-            }
             Some(Knob::Clouds | Knob::CloudSize | Knob::CloudHeight | Knob::Wind) => Weather,
             Some(
                 Knob::Flashlight
@@ -9083,9 +9074,6 @@ fn realm_of(place: &str) -> Realm {
         };
     }
     let under = |at: &str| place == at || place.starts_with(&format!("{at}/"));
-    if under("/world/car_colors") || under("/act/cars") {
-        return Realm::Cars;
-    }
     if under("/world/stranger_color") || under("/world/stranger_eyes") || under("/act/strangers") {
         return Strangers;
     }
@@ -9652,10 +9640,10 @@ const BOOM: [&str; 20] = [
     "kamikaze",
 ];
 /// Things of the city a blast may be aimed at ("bomb that wall").
-const TARGETS: [&str; 26] = [
+const TARGETS: [&str; 25] = [
     "wall", "walls", "floor", "ground", "roof", "street", "road", "door", "window", "stairs",
-    "stair", "car", "bridge", "corner", "ceiling", "terrace", "plaza", "spot", "place", "thing",
-    "stuff", "things", "pit", "crater", "pavement", "sidewalk",
+    "stair", "bridge", "corner", "ceiling", "terrace", "plaza", "spot", "place", "thing", "stuff",
+    "things", "pit", "crater", "pavement", "sidewalk",
 ];
 /// A single building ("destroy that building").
 const ONE_BUILDING: [&str; 9] = [
@@ -10034,7 +10022,7 @@ fn tuned(changes: Vec<(Knob, Change)>) -> Reading {
 /// debris ("more debris", "no debris", "debris stays longer"), collapse ("nothing collapses", "buildings
 /// never fall": 0; "weak buildings", "everything collapses easily": 2; "normal collapse": 1), bullets
 /// ("explosive bullets", "my bullets explode", "normal bullets"), the player's own blasts ("explosions do
-/// not hurt me", "hurt me again"), cars ("cars explode", "cars do not explode"), big creatures ("big
+/// not hurt me", "hurt me again"), big creatures ("big
 /// creatures smash buildings", "creatures cannot break buildings", "creatures from size 3 break walls"), and
 /// the gravity of the moon or Mars. A statement that is no wish of the player's own ("the buildings are
 /// weak") is none.
@@ -10075,7 +10063,6 @@ fn havoc_setting(w: &[String], tuning: &Tuning) -> Option<Reading> {
     const HURT: [&str; 7] = [
         "hurt", "hurts", "harm", "harms", "damage", "injure", "injures",
     ];
-    const CARS: [&str; 4] = ["car", "cars", "vehicles", "vehicle"];
     const SMASH: [&str; 13] = [
         "smash", "smashes", "break", "breaks", "crush", "crushes", "wreck", "wrecks", "destroy",
         "destroys", "demolish", "tear", "through",
@@ -10259,48 +10246,6 @@ fn havoc_setting(w: &[String], tuning: &Tuning) -> Option<Reading> {
             &["own", "explosion", "blast", "bombs", "again", "myself"],
         ])
         .then(|| tuned(vec![(Knob::SelfDamage, c)]))
-        .or_else(unread);
-    }
-    // Cars that explode, said with the cars first ("cars explode", "make cars explode", "no exploding
-    // cars"); "blow up that car" is a blast.
-    let first = w
-        .iter()
-        .position(|x| !(FILL.contains(&x.as_str()) || OPENERS.contains(&x.as_str())))
-        .map(|i| w[i].as_str());
-    if has(&CARS)
-        && has(&EXPLODE)
-        && first.is_some_and(|x| {
-            CARS.contains(&x) || NEG.contains(&x) || ["exploding", "explosive"].contains(&x)
-        })
-    {
-        let c = if neg { Change::Off } else { Change::On };
-        return whole(&[
-            &CARS,
-            &EXPLODE,
-            &NEG,
-            &SWITCH,
-            &["chain", "reaction", "reactions", "again", "up"],
-        ])
-        .then(|| tuned(vec![(Knob::ChainReaction, c)]))
-        .or_else(unread);
-    }
-    // Chain reactions said by their name ("no chain reactions", "turn on chain reactions").
-    if has(&["chain"]) && has(&["reaction", "reactions"]) {
-        let c = if neg { Change::Off } else { Change::On };
-        return whole(&[
-            &CARS,
-            &NEG,
-            &SWITCH,
-            &[
-                "chain",
-                "reaction",
-                "reactions",
-                "again",
-                "of",
-                "explosions",
-            ],
-        ])
-        .then(|| tuned(vec![(Knob::ChainReaction, c)]))
         .or_else(unread);
     }
     // Big creatures smash buildings.
@@ -11213,8 +11158,8 @@ pub(crate) fn agent_prompt(parts: &Parts, games: &Games, line: &str) -> String {
     // The player's actions (teleports, things on call, a new round) only for a wish about them.
     let player = if about_actions(line) {
         " Player's \"do\": {\"teleport\": \"there|roof|highest|street|pit|pit floor|artifact|home\"} or \
-         {\"teleport\": {\"north\": 100, \"up\": 5}} (m); {\"spawn\": {\"what\": \"players|strangers|cars|\
-         artifacts|light sticks\", \"count\": 3, \"side\": \"enemy\"}}; {\"clear\": \"cars|strangers|\
+         {\"teleport\": {\"north\": 100, \"up\": 5}} (m); {\"spawn\": {\"what\": \"players|strangers|\
+         artifacts|light sticks\", \"count\": 3, \"side\": \"enemy\"}}; {\"clear\": \"strangers|\
          players\"}; \"restart_round\" (not new_game)."
     } else {
         ""
@@ -11250,7 +11195,7 @@ pub(crate) fn weapons_only(line: &str, t: &Tuning) -> bool {
     weapon_rules::weapons_only(line, t)
 }
 
-/// Whether a line names the player, other players, strangers, cars, artifacts or light sticks: the words it
+/// Whether a line names the player, other players, strangers, artifacts or light sticks: the words it
 /// shares with the creatures' wishes ("giant", "fly", "spawn", "eyes") are theirs then.
 pub(crate) fn names_other_thing(line: &str) -> bool {
     let w = words(line);
@@ -11258,25 +11203,13 @@ pub(crate) fn names_other_thing(line: &str) -> bool {
         let x = x.as_str();
         RIVAL.contains(&x)
             || STRANGER.contains(&x)
-            || [
-                "me",
-                "i",
-                "my",
-                "myself",
-                "car",
-                "cars",
-                "truck",
-                "trucks",
-                "artifact",
-                "artifacts",
-            ]
-            .contains(&x)
+            || ["me", "i", "my", "myself", "artifact", "artifacts"].contains(&x)
             || ["stick", "sticks", "lightsticks", "glowsticks"].contains(&x)
     })
 }
 
-/// Whether a line is about the player's actions: a teleport, other players, strangers, cars, artifacts or
-/// light sticks on call or cleared, a new round, or anything about the player, the world or the rules.
+/// Whether a line is about the player's actions: a teleport, other players, strangers, artifacts or light
+/// sticks on call or cleared, a new round, or anything about the player, the world or the rules.
 fn about_actions(line: &str) -> bool {
     let w = words(line);
     let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
@@ -11294,7 +11227,7 @@ fn about_actions(line: &str) -> bool {
         ])
         || has(&RIVAL)
         || (has(&["me"]) && has(&["take", "put", "move", "lift", "bring", "send", "drop"]))
-        || has(&["sticks", "stick", "cars", "car", "artifacts"])
+        || has(&["sticks", "stick", "artifacts"])
 }
 
 /// Words before a colour that make it darker or lighter ("dark red", "pale blue").
@@ -11389,8 +11322,8 @@ pub(crate) fn agent_number(v: &serde_json::Value) -> Option<f32> {
 /// {"action": "spawn", "kind": "spider"}). Unknown ones are skipped.
 /// An agent's action about the player and the things on call: "restart_round"; `{"teleport": "roof"}`,
 /// `{"teleport": {"north": 100}}` (north, south, east, west, up, down in metres), `{"flashlight": true}`, `{"action": "teleport",
-/// "to": "pit"}`; `{"spawn": {"what": "players", "count": 3, "side": "enemy"}}` (players, strangers, cars,
-/// artifacts, light sticks; `kind` may name them too); `{"clear": "cars"}` (cars, strangers, players). None
+/// "to": "pit"}`; `{"spawn": {"what": "players", "count": 3, "side": "enemy"}}` (players, strangers,
+/// artifacts, light sticks; `kind` may name them too); `{"clear": "strangers"}` (strangers, players). None
 /// for any other action (a creature's spawn or clear).
 fn player_action(v: &Value) -> Option<Action> {
     use crate::calls::Thing;
@@ -11469,7 +11402,7 @@ fn player_action(v: &Value) -> Option<Action> {
             .and_then(Sides::only);
         return Some(Action::Call { thing, count, side });
     }
-    // All cars, strangers or other players taken away.
+    // All strangers or other players taken away.
     let clear = map
         .get("clear")
         .or_else(|| map.get("remove"))
@@ -11478,7 +11411,7 @@ fn player_action(v: &Value) -> Option<Action> {
         .as_str()
         .or_else(|| clear.get("what").and_then(Value::as_str))
         .and_then(Thing::from_word)?;
-    matches!(thing, Thing::Cars | Thing::Strangers | Thing::Players).then_some(Action::Clear(thing))
+    matches!(thing, Thing::Strangers | Thing::Players).then_some(Action::Clear(thing))
 }
 
 fn agent_actions(v: &Value) -> Vec<Action> {
@@ -11849,8 +11782,8 @@ pub(crate) fn count_word(n: u32) -> String {
         .map_or_else(|| n.to_string(), |(word, _)| (*word).to_string())
 }
 
-/// The answer to a call: "Done. Three enemy players are in front of you.", "Done. A car is in front of
-/// you.", "No room for more strangers." (none came).
+/// The answer to a call: "Done. Three enemy players are in front of you.", "Done. A stranger is in front
+/// of you.", "No room for more strangers." (none came).
 fn call_words(thing: crate::calls::Thing, n: u32, side: Option<Side>) -> String {
     use crate::calls::Thing;
     let (one, many) = thing.names();
@@ -12991,7 +12924,7 @@ mod tests {
         let world = agent_prompt(
             &Design::default().parts(),
             &no_games(),
-            "red trucks and heavy rain",
+            "red strangers and heavy rain",
         );
         assert!(
             Knob::ALL
@@ -13006,14 +12939,14 @@ mod tests {
                 .all(|k| (k.destruction() || k.world() || *k == Knob::Wilds)
                     != me.contains(&line(k)))
         );
-        assert!(world.contains("\"weather\"") && world.contains("car_colors"));
-        assert!(!prompt.contains("car_colors") && !prompt.contains("Weather now"));
+        assert!(world.contains("\"weather\"") && world.contains("stranger_color"));
+        assert!(!prompt.contains("stranger_color") && !prompt.contains("Weather now"));
         assert!(prompt.contains("species = dog") && prompt.contains("make them spiders"));
     }
 
     /// The agent's actions about the player and things on call: teleports by a place's word or by metres
-    /// in directions, calls of other players, strangers, cars, artifacts and light sticks with a side and a
-    /// count (clamped), clears of cars, strangers and players, a restart; creature spawns and clears keep
+    /// in directions, calls of other players, strangers, artifacts and light sticks with a side and a count
+    /// (clamped), clears of strangers and players, a restart; creature spawns and clears keep
     /// their meaning; the rules and the player's settings come as sections and knobs.
     #[test]
     fn agent_player_actions() {
@@ -13038,7 +12971,7 @@ mod tests {
             acts(json!([
                 {"spawn": {"what": "players", "count": 3, "side": "enemy"}},
                 {"spawn": {"kind": "soldiers", "count": 2, "side": "friendly"}},
-                {"spawn": {"what": "cars", "count": 500}},
+                {"spawn": {"what": "strangers", "count": 500}},
                 {"action": "spawn", "what": "light sticks"},
                 {"spawn": {"kind": "spider", "count": 5}}
             ])),
@@ -13054,7 +12987,7 @@ mod tests {
                     side: Some(Side::Friend)
                 },
                 Action::Call {
-                    thing: Thing::Cars,
+                    thing: Thing::Strangers,
                     count: CALL_MOST,
                     side: None
                 },
@@ -13071,12 +13004,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            acts(
-                json!([{"clear": "cars"}, {"clear": "strangers"}, {"remove": "players"},
-                {"clear": "artifacts"}, {"clear_creatures": true}])
-            ),
+            acts(json!([{"clear": "strangers"}, {"remove": "players"},
+                {"clear": "artifacts"}, {"clear_creatures": true}])),
             vec![
-                Action::Clear(Thing::Cars),
                 Action::Clear(Thing::Strangers),
                 Action::Clear(Thing::Players),
                 // Artifacts are not cleared: the old reading, a kind of that name (there is none).
@@ -13102,7 +13032,10 @@ mod tests {
             call_words(Thing::Strangers, 1, None),
             "Done. A stranger is in front of you."
         );
-        assert_eq!(call_words(Thing::Cars, 0, None), "No room for more cars.");
+        assert_eq!(
+            call_words(Thing::Strangers, 0, None),
+            "No room for more strangers."
+        );
         assert_eq!(
             call_words(Thing::Artifacts, 1, None),
             "Done. An artifact is in front of you."
@@ -16344,10 +16277,8 @@ mod tests {
 
     /// The one-part wishes of `compound_lines_lose_nothing`: each read whole alone, each with a subject of
     /// its own.
-    const ONE_PART: [&str; 62] = [
+    const ONE_PART: [&str; 60] = [
         "make it rain",
-        "more cars",
-        "red cars",
         "hide the radar",
         "let me fly",
         "giant strangers",
@@ -16843,17 +16774,7 @@ mod tests {
     #[test]
     fn subjects_keep_their_rules() {
         // A wish about each thing, and where its part of the document is.
-        const SUBJECTS: [(&str, &str, &[&str]); 16] = [
-            (
-                "cars",
-                "make the cars red",
-                &[
-                    "/world/car_colors",
-                    "/settings/car",
-                    "/settings/reckless_cars",
-                    "/settings/parked_cars",
-                ],
-            ),
+        const SUBJECTS: [(&str, &str, &[&str]); 15] = [
             (
                 "weather",
                 "make it rain",
@@ -16963,7 +16884,6 @@ mod tests {
                     "/settings/blast_",
                     "/settings/debris_",
                     "/settings/self_damage",
-                    "/settings/chain_reaction",
                     "/settings/smash_size",
                     "/settings/bullet_blast",
                     "/settings/artifact_blast",
@@ -17691,19 +17611,9 @@ mod tests {
                 "make the packs smaller",
             ),
             (
-                "the cars are too fast",
-                "make them slower",
-                "make the cars slower",
-            ),
-            (
                 "the strangers are too big",
                 "make them smaller",
                 "make the strangers smaller",
-            ),
-            (
-                "the cars are too red",
-                "make them blue",
-                "make the cars blue",
             ),
             (
                 "the buildings are too tall",
@@ -18203,8 +18113,6 @@ mod tests {
         tune("explosions do not hurt me", Knob::SelfDamage, Change::Off);
         tune("explosions don't hurt me", Knob::SelfDamage, Change::Off);
         tune("hurt me again", Knob::SelfDamage, Change::On);
-        tune("cars explode", Knob::ChainReaction, Change::On);
-        tune("cars do not explode", Knob::ChainReaction, Change::Off);
         tune(
             "big creatures smash buildings",
             Knob::SmashSize,
@@ -18414,17 +18322,6 @@ mod tests {
             one("a weak earthquake"),
             Command::Act(Action::Earthquake(0))
         );
-        for line in [
-            "no chain reactions",
-            "turn off chain reactions",
-            "cars dont explode",
-        ] {
-            assert_eq!(
-                one(line),
-                Command::Tune(Knob::ChainReaction, Change::Off),
-                "{line}"
-            );
-        }
         assert_eq!(
             one("explosions dont hurt me"),
             Command::Tune(Knob::SelfDamage, Change::Off)

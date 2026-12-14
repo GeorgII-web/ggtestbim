@@ -695,8 +695,6 @@ fn carry_out(
                 crate::calls::Thing::Sticks => {
                     (*count).min(crate::lightsticks::most(&game.tuning) as u32)
                 }
-                // As many cars as fit in one row in the loaded world.
-                crate::calls::Thing::Cars => (*count).min(crate::cars::row_most(&game.tuning)),
                 _ => *count,
             };
             let came = game.calls.order(*thing, fit, side);

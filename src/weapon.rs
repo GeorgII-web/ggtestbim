@@ -21,7 +21,7 @@
 //! friendly fire is on (a healing weapon hits only friends and pets). A weapon's effect (`arsenal::Effect`)
 //! goes to the owning module as `targets::Struck` (befriend, enrage, resize, heal); push and knockback throw
 //! what is hit (`destruction::Thrown`). Level boxes get a bullet mark (a thin dark square, `MARK_LIFE` s, at
-//! most `MAX_MARKS`) and sparks (fewer per pellet, at most `SPARK_CAP` alive); cars and props only spark.
+//! most `MAX_MARKS`) and sparks (fewer per pellet, at most `SPARK_CAP` alive); props only spark.
 //! Blasts (`destruction::Blasts`) where a shot ends: the weapon's own, or for bullets the bullet blast setting
 //! and for artifacts the artifact blast setting (the larger counts; `arsenal::blast_of`), times the blast
 //! size. A tracer (a weapon's switch) shows each bullet; the shot is the synthesized one, pitched and as
@@ -46,7 +46,6 @@ use crate::arsenal::{
     fly, hit_damage, steer, struck as struck_bodies,
 };
 use crate::artifacts::Found;
-use crate::cars::CarBoxes;
 use crate::destruction::{Blast, Blasts, Thrown};
 use crate::director::Profile;
 use crate::game::Games;
@@ -844,21 +843,19 @@ fn body_on_ray(
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
-/// The world, cars and props along a ray: distance, face normal, and whether it is a level box (marks stay
-/// only there).
+/// The world and props along a ray: distance, face normal, and whether it is a level box (marks stay only
+/// there).
 fn world_on_ray(
     level: &Level,
-    cars: &CarBoxes,
     props: &PropBoxes,
     o: Vec3,
     dir: Vec3,
     max: f32,
 ) -> Option<(f32, Vec3, bool)> {
     let world = level.raycast(o, dir, max);
-    let moving = cars
+    let moving = props
         .0
         .iter()
-        .chain(props.0.iter())
         .filter_map(|bx| ray_box(o, dir, max, bx))
         .min_by(|a, b| a.0.total_cmp(&b.0));
     match (world, moving) {
@@ -975,7 +972,7 @@ fn fire(
     keys: Res<ButtonInput<KeyCode>>,
     cursor: Single<&CursorOptions, With<PrimaryWindow>>,
     mut camera: Single<(&Transform, &mut Player)>,
-    (level, cars, props): (Res<Level>, Res<CarBoxes>, Res<PropBoxes>),
+    (level, props): (Res<Level>, Res<PropBoxes>),
     mut figures: Figures,
     assets: Res<WeaponAssets>,
     mut gun: ResMut<Gun>,
@@ -1110,7 +1107,7 @@ fn fire(
                             + cam.up().as_vec3() * around.sin())
                             * off.tan())
                     .normalize();
-                    let wall = world_on_ray(&level, &cars, &props, o, dir, range);
+                    let wall = world_on_ray(&level, &props, o, dir, range);
                     let t = wall.map_or(range, |w| w.0);
                     let hits: Vec<(f32, (Entity, Vec3))> = figures
                         .iter()
@@ -1200,14 +1197,12 @@ fn fire(
                             * off.tan())
                     .normalize();
                     // Aimed from the muzzle at what the crosshair points to.
-                    let reach =
-                        world_on_ray(&level, &cars, &props, o, dir, range).map_or(range, |w| w.0);
+                    let reach = world_on_ray(&level, &props, o, dir, range).map_or(range, |w| w.0);
                     let aim = o + dir * reach;
                     // From the eye when a wall stands between the eye and the muzzle, or the aim is nearer.
                     let to_muzzle = muzzle - o;
                     let walled = to_muzzle.try_normalize().is_some_and(|m| {
-                        world_on_ray(&level, &cars, &props, o, m, to_muzzle.length() + 0.1)
-                            .is_some()
+                        world_on_ray(&level, &props, o, m, to_muzzle.length() + 0.1).is_some()
                     });
                     let from = launch_from(o, muzzle, reach, walled);
                     let dir = (aim - from).try_normalize().unwrap_or(dir);
@@ -1253,9 +1248,8 @@ fn fire(
                     })
                     // Never through a wall or a floor: the way to the body is clear.
                     .filter(|(dist, _, to)| {
-                        to.try_normalize().is_none_or(|d| {
-                            world_on_ray(&level, &cars, &props, o, d, *dist).is_none()
-                        })
+                        to.try_normalize()
+                            .is_none_or(|d| world_on_ray(&level, &props, o, d, *dist).is_none())
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0));
                 if let Some((dist, e, to)) = best
@@ -1276,8 +1270,7 @@ fn fire(
                         10,
                     );
                     boom(&mut blasts, o + dir * dist);
-                } else if let Some((t, normal, _)) =
-                    world_on_ray(&level, &cars, &props, o, forward, range)
+                } else if let Some((t, normal, _)) = world_on_ray(&level, &props, o, forward, range)
                 {
                     let at = o + forward * t;
                     ctx.sound.play(Sfx::Hit, Some(at), 0.5);
@@ -1303,7 +1296,7 @@ fn fire(
     // The beam: one ray every frame while held and fed; effects, ammo and blasts once per pulse.
     if def.shot == Shot::Beam && held && rounds.ready(&def, found.0) {
         let dir = cam.forward().as_vec3();
-        let wall = world_on_ray(&level, &cars, &props, o, dir, range);
+        let wall = world_on_ray(&level, &props, o, dir, range);
         let t = wall.map_or(range, |w| w.0);
         let body = body_on_ray(&figures, &def, ff, o, dir, t);
         let end = o + dir * body.map_or(t, |b| b.0);
@@ -1434,7 +1427,7 @@ fn tracer(
 fn projectiles(
     mut commands: Commands,
     time: Res<Time>,
-    (level, cars, props, tuning): (Res<Level>, Res<CarBoxes>, Res<PropBoxes>, Res<Tuning>),
+    (level, props, tuning): (Res<Level>, Res<PropBoxes>, Res<Tuning>),
     mut flying: Query<(Entity, &mut Projectile, &mut Transform)>,
     mut figures: Figures,
     assets: Res<WeaponAssets>,
@@ -1506,7 +1499,7 @@ fn projectiles(
             let bouncy = w.shot == Shot::Grenade;
             let fall = gravity * w.get(WField::Gravity);
             let cast = |from: Vec3, dir: Vec3, len: f32| {
-                world_on_ray(&level, &cars, &props, from, dir, len).map(|h| (h.0, h.1))
+                world_on_ray(&level, &props, from, dir, len).map(|h| (h.0, h.1))
             };
             if let Some((at, n)) = fly(&mut p.flight, dt, fall, bouncy, cast) {
                 end = Some(at + n * 0.05);

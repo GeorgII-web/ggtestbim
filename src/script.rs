@@ -17,14 +17,14 @@
 //! | `wait <seconds>` | lets the game run |
 //! | `expect <text>` | the watch's message, or its answer to the last `say` / `agent`, contains the text (any case) |
 //! | `expect-doc <json pointer> <json value>` | the full game document (with its `name`) has this value there; numbers may differ by a thousandth; a bare word is a string |
-//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`; `buildings` in the loaded chunks, `style:ruin` and `roof:spire` those of a style or roof, `trees`, `rebuilds` how often a change of the city's settings or form rebuilt the loaded world; `kind:spider` the living creatures of that kind (dashes for spaces: `kind:robot-ant`), `kind` the kinds that live, `kinds` the kinds the game has, `bodies` the dead creatures still lying; `enemies`, `neutrals`, `friends` every living creature, stranger and other player of that side, pets as friends, and `friends:bear`, `enemies:creatures`, `neutrals:players`, `friends:strangers` those of a kind or group; `near:friends` those of a side and `near:bear` those of a kind within 15 m of the player, pets left out; `helps` how often friendly strangers helped the hunted player; `parts` the parts of the loaded chunks (`boxes` their collision boxes), `falling` the bodies falling now, `rubble` the parts that landed, `carves` how many carves there were, `top:<x>:<z>` the height of the highest standing part over that place in cm; `debris` the debris pieces alive (dust too), `blasts` how many blasts went off, `wrecks` the cars that are wrecks; `meteors` the meteors in the air, `demolitions` the blasts and demolitions the player's wishes still have to start, `standing` the buildings of the loaded chunks that still stand; `health` the player's health; `fps` the frames of the last second; `height` the player's feet above 0 in whole metres; `covered` 1 when a floor or roof is above the player's head; `weapons` the weapons carried, `equipped:<name>` 1 when that weapon is in hand (dashes for spaces: `equipped:friend-ray`), `rounds` the rounds in its magazine, `shots` the shots fired since the start, `projectiles` those in flight; `size:spider` the mean own size of the living spiders in percent (75 to 115 as they come, changed by the shrink and growth rays); `car-speed` the fastest living car in whole m/s; `clouds` the clouds; `particles` the weather's living particles; `weather:rain` 1 while that weather (clear, rain, snow, storm) falls; `fov` the camera's field of view in whole degrees; `size` alone the player's eye height in cm, `health-max` the player's full health, `flying` 1 while flying; `lives` the lives left (0 when endless), `progress` the goal's count, `won` and `lost` the rounds won and lost, `round` the rounds started; `sticks` the light sticks) against a number; op is one of `=` `<` `>` `<=` `>=` |
+//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`; `buildings` in the loaded chunks, `style:ruin` and `roof:spire` those of a style or roof, `trees`, `rebuilds` how often a change of the city's settings or form rebuilt the loaded world; `kind:spider` the living creatures of that kind (dashes for spaces: `kind:robot-ant`), `kind` the kinds that live, `kinds` the kinds the game has, `bodies` the dead creatures still lying; `enemies`, `neutrals`, `friends` every living creature, stranger and other player of that side, pets as friends, and `friends:bear`, `enemies:creatures`, `neutrals:players`, `friends:strangers` those of a kind or group; `near:friends` those of a side and `near:bear` those of a kind within 15 m of the player, pets left out; `helps` how often friendly strangers helped the hunted player; `parts` the parts of the loaded chunks (`boxes` their collision boxes), `falling` the bodies falling now, `rubble` the parts that landed, `carves` how many carves there were, `top:<x>:<z>` the height of the highest standing part over that place in cm; `debris` the debris pieces alive (dust too), `blasts` how many blasts went off; `meteors` the meteors in the air, `demolitions` the blasts and demolitions the player's wishes still have to start, `standing` the buildings of the loaded chunks that still stand; `health` the player's health; `fps` the frames of the last second; `height` the player's feet above 0 in whole metres; `covered` 1 when a floor or roof is above the player's head; `weapons` the weapons carried, `equipped:<name>` 1 when that weapon is in hand (dashes for spaces: `equipped:friend-ray`), `rounds` the rounds in its magazine, `shots` the shots fired since the start, `projectiles` those in flight; `size:spider` the mean own size of the living spiders in percent (75 to 115 as they come, changed by the shrink and growth rays); `clouds` the clouds; `particles` the weather's living particles; `weather:rain` 1 while that weather (clear, rain, snow, storm) falls; `fov` the camera's field of view in whole degrees; `size` alone the player's eye height in cm, `health-max` the player's full health, `flying` 1 while flying; `lives` the lives left (0 when endless), `progress` the goal's count, `won` and `lost` the rounds won and lost, `round` the rounds started; `sticks` the light sticks) against a number; op is one of `=` `<` `>` `<=` `>=` |
 //! | `expect-title <text>` | the watch's title line is exactly this |
 //! | `expect-pos <x> <y> <z> [<m>]` | the player's feet are within this many meters of the place (2 without a number) |
 //! | `dump` / `dump full` | the game document (what differs from the design, or everything), the counts and the player into the log |
 //! | `dump buildings` | the standing buildings of the loaded chunks into the log: block corner, the bounds of what stands on it, its top (to place a script's scenes) |
 //! | `tp <x> <y> <z>` | puts the player's feet there |
 //! | `tp-to style:<name>` / `tp-to roof:<name> [top \| view \| above]` | to the nearest loaded building of that style or roof: on its ground floor, 1.3 m from its south-east corner, looking across it (north-west); `top`: 80 m above its middle, to fall onto it; `view`: 9 m above the street crossing at the corner, looking at it; `above`: 30 m above that crossing, looking down at its roof |
-//! | `tp-to stranger` / `tp-to rival` / `tp-to car` | above and off the nearest living stranger, other player or car (farther and higher the bigger it is), looking at it; the log says where it was; none living fails |
+//! | `tp-to stranger` / `tp-to rival` | above and off the nearest living stranger or other player (farther and higher the bigger it is), looking at it; the log says where it was; none living fails |
 //! | `look <heading> <pitch>` | turns the view: degrees as the compass shows them (0 north, 90 east), pitch up positive |
 //! | `key <KeyCode> [<seconds>]` | presses a key (`KEYS`: `KeyN`, `Digit2`, `Space` ...) for one frame, or holds it that long |
 //! | `click` | a left click: one trigger pull of the weapon in hand (a burst fires all its shots) |
@@ -32,7 +32,6 @@
 //! | `press` / `release` | presses the left button and keeps it down until `release` (a `shot` between sees a beam or a weapon firing) |
 //! | `carve <x> <y> <z> <radius>` | cuts a blocky ball out of the world there (`Level::carve_ball`), as a blast will; the volume cut away goes to the log |
 //! | `blast <x> <y> <z> <radius>` | a blast there as the player's bomb (`destruction::Blasts`, power 1; the radius is cut to 30 m): a hole, debris, damage and push |
-//! | `car <x> <y> <z> [x \| z]` | puts a standing car there, along x (as without a word) or z |
 //! | `shot <name>` | saves what the player sees (the 3D view with the UI) as `<name>.png` next to the log |
 //! | `quit` | ends the run (the end of the file does too) |
 //!
@@ -67,7 +66,6 @@ use serde_json::Value;
 
 use crate::ai::Ai;
 use crate::artifacts::{Artifact, Found};
-use crate::cars::{Car, Parked};
 use crate::commands::agent_prompt;
 use crate::destruction::{Blast, Blasts, Debris, Havoc};
 use crate::dogs::Dog;
@@ -187,16 +185,14 @@ enum Step {
     Carve(Vec3, f32),
     /// A blast (the player's): center and radius.
     Blast(Vec3, f32),
-    /// A standing car: where, and along x (else z).
-    Car(Vec3, bool),
     Shot(String),
     Quit,
 }
 
 /// What `tp-to` finds besides buildings: the nearest living one of these.
-const THINGS: [&str; 3] = ["stranger", "rival", "car"];
+const THINGS: [&str; 2] = ["stranger", "rival"];
 
-/// Puts the player above and off the nearest living stranger, other player or car, looking at it (a
+/// Puts the player above and off the nearest living stranger or other player, looking at it (a
 /// screenshot shows it whole whatever its size): its place and how far it was.
 fn view_of(world: &mut World, what: &str) -> Option<(Vec3, f32)> {
     let feet = world
@@ -208,30 +204,18 @@ fn view_of(world: &mut World, what: &str) -> Option<(Vec3, f32)> {
         list.into_iter()
             .min_by(|a, b| a.0.distance(feet).total_cmp(&b.0.distance(feet)))
     };
-    let (at, tall) = if what == "car" {
-        let size = world
-            .resource::<crate::tuning::Tuning>()
-            .get(crate::tuning::Knob::CarSize);
-        let cars: Vec<(Vec3, f32)> = world
-            .query::<(&Car, &Transform)>()
-            .iter(world)
-            .map(|(_, tf)| (tf.translation, 1.6 * size))
-            .collect();
-        nearest(cars)?
+    let kind = if what == "stranger" {
+        Kind::Stranger
     } else {
-        let kind = if what == "stranger" {
-            Kind::Stranger
-        } else {
-            Kind::Rival
-        };
-        let living: Vec<(Vec3, f32)> = world
-            .query_filtered::<(&Blip, &Transform, &crate::targets::Shootable), Without<Killed>>()
-            .iter(world)
-            .filter(|(b, _, _)| b.0 == kind)
-            .map(|(_, tf, s)| (tf.translation, s.height))
-            .collect();
-        nearest(living)?
+        Kind::Rival
     };
+    let living: Vec<(Vec3, f32)> = world
+        .query_filtered::<(&Blip, &Transform, &crate::targets::Shootable), Without<Killed>>()
+        .iter(world)
+        .filter(|(b, _, _)| b.0 == kind)
+        .map(|(_, tf, s)| (tf.translation, s.height))
+        .collect();
+    let (at, tall) = nearest(living)?;
     let d = at.distance(feet);
     let away = Vec3::new(feet.x - at.x, 0.0, feet.z - at.z).normalize_or(Vec3::Z);
     let eye = at + away * (8.0 + tall * 2.5) + Vec3::Y * (4.0 + tall * 1.2);
@@ -295,19 +279,11 @@ impl Op {
 type Counter = fn(&mut World, &str) -> usize;
 
 /// The counts an `expect-count` can ask for. A new one is one line here.
-const COUNTERS: [(&str, Counter); 58] = [
+const COUNTERS: [(&str, Counter); 55] = [
     ("creatures", |w, _| blips(w, Kind::Dog)),
     ("pets", |w, _| blips(w, Kind::Pet)),
     ("strangers", |w, _| blips(w, Kind::Stranger)),
     ("rivals", |w, _| blips(w, Kind::Rival)),
-    ("cars", |w, _| all::<With<Car>>(w)),
-    ("car-speed", |w, _| {
-        w.query::<&Car>()
-            .iter(w)
-            .map(|c| c.speed.abs())
-            .fold(0.0f32, f32::max)
-            .round() as usize
-    }),
     ("clouds", |w, _| all::<With<crate::clouds::Cloud>>(w)),
     ("particles", |w, _| {
         w.resource::<crate::weather::Pool>().alive()
@@ -366,9 +342,6 @@ const COUNTERS: [(&str, Counter); 58] = [
     ("meteors", |w, _| w.resource::<Havoc>().meteor_count()),
     ("demolitions", |w, _| w.resource::<Havoc>().job_count()),
     ("standing", |w, _| w.resource::<Level>().standing().len()),
-    ("wrecks", |w, _| {
-        w.query::<&Car>().iter(w).filter(|c| c.wrecked()).count()
-    }),
     ("top", |w, at| {
         let mut n = at.split(':').map(|v| v.trim().parse::<f32>());
         let (Some(Ok(x)), Some(Ok(z))) = (n.next(), n.next()) else {
@@ -878,7 +851,7 @@ fn step(line: &str) -> Result<Step, String> {
             Ok(Step::Tp(Vec3::new(n[0], n[1], n[2])))
         }
         "tp-to" => {
-            let usage = "it goes: tp-to style:<name> or roof:<name>, then top (to fall onto it), view or above; or tp-to stranger, rival or car";
+            let usage = "it goes: tp-to style:<name> or roof:<name>, then top (to fall onto it), view or above; or tp-to stranger or rival";
             let (what, top) = rest
                 .split_once(char::is_whitespace)
                 .map_or((rest, ""), |(w, t)| (w, t.trim()));
@@ -951,22 +924,6 @@ fn step(line: &str) -> Result<Step, String> {
                 return Err("a blast's radius is 0.05 to 30 m".into());
             }
             Ok(Step::Blast(Vec3::new(n[0], n[1], n[2]), n[3]))
-        }
-        "car" => {
-            let mut words: Vec<&str> = rest.split_whitespace().collect();
-            let along_x = match words.last() {
-                Some(&"z") => {
-                    words.pop();
-                    false
-                }
-                Some(&"x") => {
-                    words.pop();
-                    true
-                }
-                _ => true,
-            };
-            let n = numbers(&words.join(" "), 3, 3, "car <x> <y> <z> [x | z]")?;
-            Ok(Step::Car(Vec3::new(n[0], n[1], n[2]), along_x))
         }
         "shot" => {
             let name = text("shot <name>")?;
@@ -1473,10 +1430,6 @@ impl Runner {
                 });
                 false
             }
-            Step::Car(at, along_x) => {
-                world.resource_mut::<Parked>().0.push((at, along_x));
-                false
-            }
             Step::Shot(name) => {
                 let entity = self.capture(world, &name, false);
                 self.state = State::Shot(name, now, entity, false);
@@ -1824,14 +1777,6 @@ mod tests {
             Ok(Step::Blast(Vec3::new(4.0, 1.0, -2.0), 3.0))
         );
         assert!(step("blast 4 1 -2 31").is_err());
-        assert_eq!(
-            step("car 0 0 20 z"),
-            Ok(Step::Car(Vec3::new(0.0, 0.0, 20.0), false))
-        );
-        assert_eq!(
-            step("car 0 0 20"),
-            Ok(Step::Car(Vec3::new(0.0, 0.0, 20.0), true))
-        );
         assert_eq!(counter("top:12.5:-3").map(|c| c.1), Some("12.5:-3"));
         assert_eq!(step("shot city-1"), Ok(Step::Shot("city-1".into())));
         assert_eq!(step("quit"), Ok(Step::Quit));
@@ -1935,7 +1880,6 @@ mod tests {
             "pets",
             "strangers",
             "rivals",
-            "cars",
             "chunks",
             "boxes",
             "marks",
@@ -1955,7 +1899,6 @@ mod tests {
             "top",
             "debris",
             "blasts",
-            "wrecks",
             "health",
             "weapons",
             "projectiles",
@@ -1963,7 +1906,6 @@ mod tests {
             "equipped",
             "shots",
             "size",
-            "car-speed",
             "clouds",
             "particles",
             "weather",

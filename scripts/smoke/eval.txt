@@ -1,7 +1,7 @@
-# Evaluation of the AI agent's path: 30 wishes the rules leave unread or read only in part, each with the JSON
+# Evaluation of the AI agent's path: 28 wishes the rules leave unread or read only in part, each with the JSON
 # answer a small model (Claude Haiku) gave to the game's real prompt (`prompt <wish>`), carried out as the
 # agent's answer, and what the wish means checked in the document and the world. Areas: creatures (kinds,
-# bodies, sizes, sides), the city's look and form, destruction, weapons, the world (cars, weather, sound),
+# bodies, sizes, sides), the city's look and form, destruction, weapons, the world (weather, sound),
 # the player (jumping, teleports, flying), things on call, the rules of a game, saving and loading, compound
 # wishes and sloppy speech. The rules' part of each line is done first here (the AI is off in a scripted run).
 say turn the dogs into fire breathing lizards the size of a bus
@@ -72,16 +72,9 @@ say I want a thunderstorm at night
 agent {"set": {}, "weather": {"kind": "storm"}, "do": [{"hour": 23}], "say": "A thunderstorm is coming, and it is night."}
 expect-doc /weather/kind storm
 expect-count weather:storm = 1
-say get rid of all the traffic
-agent {"set": {"cars": 0}, "say": "No new cars will drive on the streets now."}
-expect-doc /settings/cars 0
 say make everything quieter
 agent {"set": {"volume": 0.5}, "say": "Sounds are now half as loud."}
 expect-doc /settings/volume 0.5
-say the cars should be huge monster trucks that drive like crazy
-agent {"set": {"car_speed": 2}, "say": "The cars are already at the largest truck size, so they drive twice as fast."}
-expect-doc /settings/car_size 3
-expect-doc /settings/car_speed 2
 say let me jump over houses
 agent {"set":{"jump_height":4,"gravity":0.5},"say":"Your jump is four times higher and gravity is halved, so you can clear houses."}
 expect-doc /settings/jump_height 4

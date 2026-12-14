@@ -1,10 +1,8 @@
-# Step 6 (everything else), part 1a: the cars, the clouds and the weather by the agent's answers and "set" lines.
-# Trucks in three colours on the streets, five times the cars, faster, parked, reckless, none; more, bigger and no
-# clouds; rain, snow and a storm at full strength (dark, particles in the air) with the frame rate against clear
+# Step 6 (everything else), part 1a: the clouds and the weather by the agent's answers and "set" lines.
+# More, bigger and no clouds; rain, snow and a storm at full strength (dark, particles in the air) with the frame rate against clear
 # weather at the same spot; undo; save / new game / load of the weather. The designed game writes nothing new.
 expect-doc /weather/kind "clear"
 expect-doc /world/director "auto"
-expect-doc /settings/cars 1
 expect-count clouds = 45
 expect-count weather:clear = 0
 expect-count particles = 0
@@ -19,44 +17,6 @@ wait 3
 expect-count fps >= 20
 dump
 shot w-clear
-
-# Trucks in three colours, five times as many, on new streets.
-say arrange scene two
-agent {"set": {"cars": 5, "car_size": 3}, "world": {"car_colors": ["red", "yellow", "blue"]}, "say": "Trucks."}
-expect Trucks.
-expect-doc /settings/cars 5
-expect-doc /settings/car_size 3
-expect-doc /world/car_colors ["red", "yellow", "blue"]
-tp 400 0.5 30
-wait 4
-expect-count cars >= 12
-tp-to car
-shot w-trucks
-tp-to car
-shot w-trucks-2
-
-# Faster cars, then parked ones, then reckless ones.
-say arrange scene two b
-agent {"set": {"car_speed": 2.5}, "say": "Fast."}
-expect Fast.
-wait 3
-expect-count car-speed >= 17
-say arrange scene three
-agent {"set": {"parked_cars": true}, "say": "Parked."}
-expect Parked.
-wait 4
-expect-count car-speed = 0
-say arrange scene four
-agent {"set": {"parked_cars": false, "reckless_cars": true, "car_speed": 1}, "say": "Reckless."}
-expect Reckless.
-expect-doc /settings/reckless_cars true
-wait 3
-expect-count car-speed >= 5
-say arrange scene five
-agent {"set": {"cars": 0}, "say": "No cars."}
-expect No cars.
-expect-count cars = 0
-shot w-no-cars
 
 # Clouds: many and big, then none, then as designed.
 say arrange scene six
@@ -122,7 +82,4 @@ expect-count particles = 0
 say load game stormy streets
 expect-doc /weather/kind "storm"
 expect-doc /weather/strength 3
-expect-doc /settings/cars 0
-expect-doc /world/car_colors ["red", "yellow", "blue"]
 say new game
-expect-doc /world/car_colors []

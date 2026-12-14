@@ -15,7 +15,7 @@
 //! Other players (`rivals`): count, enemy share, teamwork share, aim, damage, health, speed, smartness, rope
 //! use, night hiding share.
 //! Destruction (`level`, `destruction`): collapse, destructible, blast size and damage, debris amount and
-//! life, self damage, chain reactions of cars, the size from which creatures smash buildings, the blast
+//! life, self damage, the size from which creatures smash buildings, the blast
 //! radius of pistol bullets and of the artifact gun (the last three are plain numbers, `Unit::Number`).
 //! Each knob has an id (the AI agent's name for it), words for the watch, a range and a default.
 
@@ -92,16 +92,10 @@ pub(crate) enum Knob {
     DebrisAmount,
     DebrisLife,
     SelfDamage,
-    ChainReaction,
     SmashSize,
     BulletBlast,
     ArtifactBlast,
     Quakes,
-    Cars,
-    CarSpeed,
-    CarSize,
-    Reckless,
-    Parked,
     Clouds,
     CloudSize,
     CloudHeight,
@@ -151,7 +145,7 @@ pub(crate) enum Unit {
 }
 
 impl Knob {
-    pub(crate) const COUNT: usize = 95;
+    pub(crate) const COUNT: usize = 89;
     pub(crate) const ALL: [Knob; Knob::COUNT] = [
         Knob::Dogs,
         Knob::PackSize,
@@ -207,16 +201,10 @@ impl Knob {
         Knob::DebrisAmount,
         Knob::DebrisLife,
         Knob::SelfDamage,
-        Knob::ChainReaction,
         Knob::SmashSize,
         Knob::BulletBlast,
         Knob::ArtifactBlast,
         Knob::Quakes,
-        Knob::Cars,
-        Knob::CarSpeed,
-        Knob::CarSize,
-        Knob::Reckless,
-        Knob::Parked,
         Knob::Clouds,
         Knob::CloudSize,
         Knob::CloudHeight,
@@ -307,16 +295,10 @@ impl Knob {
             Knob::DebrisAmount => "debris_amount",
             Knob::DebrisLife => "debris_life",
             Knob::SelfDamage => "self_damage",
-            Knob::ChainReaction => "chain_reaction",
             Knob::SmashSize => "smash_size",
             Knob::BulletBlast => "bullet_blast",
             Knob::ArtifactBlast => "artifact_blast",
             Knob::Quakes => "random_quakes",
-            Knob::Cars => "cars",
-            Knob::CarSpeed => "car_speed",
-            Knob::CarSize => "car_size",
-            Knob::Reckless => "reckless_cars",
-            Knob::Parked => "parked_cars",
             Knob::Clouds => "clouds",
             Knob::CloudSize => "cloud_size",
             Knob::CloudHeight => "cloud_height",
@@ -408,16 +390,10 @@ impl Knob {
             Knob::DebrisAmount => "the amount of debris",
             Knob::DebrisLife => "how long debris stays",
             Knob::SelfDamage => "damage from your own blasts",
-            Knob::ChainReaction => "chain reactions of cars",
             Knob::SmashSize => "the size from which creatures smash buildings",
             Knob::BulletBlast => "the blast of pistol bullets",
             Knob::ArtifactBlast => "the blast of the artifact gun",
             Knob::Quakes => "random earthquakes",
-            Knob::Cars => "the number of cars",
-            Knob::CarSpeed => "car speed",
-            Knob::CarSize => "car size",
-            Knob::Reckless => "reckless driving",
-            Knob::Parked => "parked cars",
             Knob::Clouds => "the number of clouds",
             Knob::CloudSize => "cloud size",
             Knob::CloudHeight => "cloud height",
@@ -513,18 +489,12 @@ impl Knob {
             Knob::DebrisAmount => "how many pieces a blast or a collapse throws (0 = none)",
             Knob::DebrisLife => "how long debris lies before it goes (20 s as designed)",
             Knob::SelfDamage => "the player's own blasts hurt the player",
-            Knob::ChainReaction => "a car hit hard by a blast explodes itself",
             Knob::SmashSize => {
                 "creatures at least this size smash through buildings (5 as designed; 0 = never)"
             }
             Knob::BulletBlast => "blast radius of a pistol bullet in metres (0 = none)",
             Knob::ArtifactBlast => "blast radius of an artifact gun shot in metres",
             Knob::Quakes => "earthquakes come by themselves",
-            Knob::Cars => "cars per street chunk (0 = no cars)",
-            Knob::CarSpeed => "how fast cars drive",
-            Knob::CarSize => "size of the cars (3 = trucks)",
-            Knob::Reckless => "cars do not brake for the player and hurt and push on a hit",
-            Knob::Parked => "the cars stand still (a parked city)",
             Knob::Clouds => "how many clouds float (45 as designed)",
             Knob::CloudSize => "size of the clouds",
             Knob::CloudHeight => "how high the clouds float",
@@ -567,9 +537,6 @@ impl Knob {
             | Knob::Provoke
             | Knob::Destructible
             | Knob::SelfDamage
-            | Knob::ChainReaction
-            | Knob::Reckless
-            | Knob::Parked
             | Knob::Voice
             | Knob::Radar
             | Knob::Compass
@@ -613,7 +580,6 @@ impl Knob {
                 | Knob::DebrisAmount
                 | Knob::DebrisLife
                 | Knob::SelfDamage
-                | Knob::ChainReaction
                 | Knob::SmashSize
                 | Knob::BulletBlast
                 | Knob::ArtifactBlast
@@ -621,10 +587,10 @@ impl Knob {
         )
     }
 
-    /// A setting of the rest of the world (cars, clouds, strangers' and players' bodies, lights, sound, the
-    /// screen): the agent's prompt carries it only for a wish about those things (`about_world`).
+    /// A setting of the rest of the world (clouds, strangers' and players' bodies, lights, sound, the screen):
+    /// the agent's prompt carries it only for a wish about those things (`about_world`).
     pub(crate) fn world(self) -> bool {
-        (Knob::Cars as usize..=Knob::Fov as usize).contains(&(self as usize))
+        (Knob::Clouds as usize..=Knob::Fov as usize).contains(&(self as usize))
     }
 
     /// A setting of the player's body and moves (size, health, jumps, flying): the agent's prompt carries it
@@ -648,7 +614,6 @@ impl Knob {
             | Knob::Collapse
             | Knob::Destructible
             | Knob::SelfDamage
-            | Knob::ChainReaction
             | Knob::Voice
             | Knob::Radar
             | Knob::Compass
@@ -713,8 +678,7 @@ impl Knob {
             | Knob::FriendlyFire
             | Knob::Provoke
             | Knob::Destructible
-            | Knob::SelfDamage
-            | Knob::ChainReaction => (0.0, 1.0),
+            | Knob::SelfDamage => (0.0, 1.0),
             Knob::Rivals => (0.0, 3.0),
             Knob::RivalEnemy | Knob::RivalTeam | Knob::RivalHide | Knob::RivalNeutral => (0.0, 1.0),
             Knob::RivalAim | Knob::RivalSmart | Knob::RivalRopes => (0.0, 3.0),
@@ -729,12 +693,8 @@ impl Knob {
             Knob::SmashSize => (0.0, 40.0),
             Knob::BulletBlast => (0.0, 3.0),
             Knob::ArtifactBlast => (0.5, 10.0),
-            Knob::Cars => (0.0, 5.0),
-            Knob::CarSpeed => (0.2, 3.0),
-            Knob::CarSize | Knob::StrangerSize | Knob::RivalSize => (0.5, 3.0),
-            Knob::Reckless
-            | Knob::Parked
-            | Knob::Voice
+            Knob::StrangerSize | Knob::RivalSize => (0.5, 3.0),
+            Knob::Voice
             | Knob::Radar
             | Knob::Compass
             | Knob::Crosshair
@@ -806,16 +766,9 @@ pub(crate) fn about_destruction(line: &str) -> bool {
     DESTRUCTION_WORDS.iter().any(|w| line.contains(w))
 }
 
-/// Words of a wish about the rest of the world (cars, clouds and weather, strangers, other players, lights,
+/// Words of a wish about the rest of the world (clouds and weather, strangers, other players, lights,
 /// artifacts, sound, the screen, the dogs' director): a word of the line that starts with one of these.
-const WORLD_WORDS: [&str; 51] = [
-    "car",
-    "traffic",
-    "truck",
-    "vehicle",
-    "driv",
-    "park",
-    "reckless",
+const WORLD_WORDS: [&str; 44] = [
     "cloud",
     "weather",
     "rain",
@@ -862,16 +815,14 @@ const WORLD_WORDS: [&str; 51] = [
     "bar",
 ];
 
-/// Whether a line is about the rest of the world (`WORLD_WORDS`); "car" only as a word of its own (not
-/// "carry" or "scary"), "wind" not in "windows", "bar" (the health bar) alone.
+/// Whether a line is about the rest of the world (`WORLD_WORDS`); "wind" not in "windows", "bar" (the
+/// health bar) alone.
 pub(crate) fn about_world(line: &str) -> bool {
     let line = line.to_lowercase();
     line.split(|c: char| !c.is_alphanumeric()).any(|w| {
         WORLD_WORDS.iter().any(|s| match *s {
-            "car" => w == "car" || w == "cars",
             "bar" => w == "bar",
             "wind" => w.starts_with("wind") && !w.starts_with("window"),
-            "park" => w == "parked" || w == "park" && line.contains("park the"),
             "view" => w == "view",
             s => w.starts_with(s),
         })
@@ -926,7 +877,7 @@ pub(crate) struct Tuning {
     pub(crate) form: CityForm,
     /// The weapons the player carries, the one in hand and the other players' weapon (`arsenal`).
     pub(crate) arsenal: crate::arsenal::Arsenal,
-    /// The colours and words of the rest of the world (`world`): cars, strangers, lights, the director.
+    /// The colours and words of the rest of the world (`world`): strangers, lights, the director.
     pub(crate) world: crate::world::WorldLook,
     /// The weather (`weather`): clear, rain, snow or a storm, and how strong.
     pub(crate) weather: crate::weather::Weather,
@@ -1195,12 +1146,12 @@ mod tests {
         assert!(!about_destruction("giant purple spiders"));
     }
 
-    /// The blast settings as designed: destructible, chain reactions and self damage on, creatures from
+    /// The blast settings as designed: destructible and self damage on, creatures from
     /// size 5 smash, bullets do not blast, the artifact gun's blast 2.5 m; numbers keep fractions and ranges.
     #[test]
     fn blast_settings() {
         let mut t = Tuning::default();
-        assert!(t.on(Knob::Destructible) && t.on(Knob::ChainReaction) && t.on(Knob::SelfDamage));
+        assert!(t.on(Knob::Destructible) && t.on(Knob::SelfDamage));
         assert_eq!(t.get(Knob::SmashSize), 5.0);
         assert_eq!(t.get(Knob::BulletBlast), 0.0);
         assert_eq!(t.get(Knob::ArtifactBlast), 2.5);
@@ -1219,7 +1170,7 @@ mod tests {
         assert_eq!(t.get(Knob::BulletBlast), 3.0);
         t.set(Knob::SmashSize, 0.0);
         assert_eq!(t.get(Knob::SmashSize), 0.0);
-        assert!(Knob::ALL.iter().filter(|k| k.destruction()).count() == 12);
+        assert!(Knob::ALL.iter().filter(|k| k.destruction()).count() == 11);
     }
 
     /// Values stay in their ranges, switches follow 0 / 1, counts are whole, and get reads back what set wrote.
@@ -1270,29 +1221,26 @@ mod tests {
         ] {
             assert!(t.on(k), "{}", k.id());
         }
-        assert!(!t.on(Knob::Reckless) && !t.on(Knob::Parked));
         let designed = [
             (Knob::Clouds, 45.0),
             (Knob::StickCount, 10.0),
             (Knob::RadarRange, 60.0),
             (Knob::Fov, 75.0),
             (Knob::VoiceRate, 1.0),
-            (Knob::Cars, 1.0),
-            (Knob::CarSize, 1.0),
             (Knob::Volume, 1.0),
         ];
         for (k, v) in designed {
             assert_eq!(t.get(k), v, "{}", k.id());
         }
         assert_eq!(t.changes(), "");
-        t.set(Knob::CarSize, 9.0);
+        t.set(Knob::StrangerSize, 9.0);
         t.set(Knob::Clouds, 250.4);
         t.set(Knob::VoiceRate, -7.0);
         t.set(Knob::Fov, 100.0);
         t.set(Knob::StickCount, 0.0);
         assert_eq!(
             (
-                t.get(Knob::CarSize),
+                t.get(Knob::StrangerSize),
                 t.get(Knob::Clouds),
                 t.get(Knob::VoiceRate),
                 t.get(Knob::Fov),
@@ -1304,11 +1252,10 @@ mod tests {
         assert_eq!(t.get(Knob::Clouds), 13.0);
         assert_eq!(
             Knob::ALL.iter().filter(|k| k.world()).count(),
-            Knob::Fov as usize + 1 - Knob::Cars as usize
+            Knob::Fov as usize + 1 - Knob::Clouds as usize
         );
         assert!(!Knob::ArtifactBlast.world() && Knob::Fov.world() && !Knob::Fly.world());
         for line in [
-            "make the cars red",
             "let it rain",
             "giant strangers",
             "a red flashlight",

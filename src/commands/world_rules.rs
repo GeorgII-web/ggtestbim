@@ -1,16 +1,15 @@
 //! The rest of the world, the player and the rules of a game by rule (`world_wish`, read in `read_line` after
-//! the destruction's rules and before the city's): what a part of a line asks of the cars, the clouds and the
-//! weather, the strangers' and the other players' size and look, the flashlight, the light sticks and the
+//! the destruction's rules and before the city's): what a part of a line asks of the clouds and the weather, the strangers' and the other players' size and look, the flashlight, the light sticks and the
 //! artifacts, the sound and the watch's voice, the parts of the screen and the field of view, the dogs'
 //! director; the player's body (size, max health, jumps, fall damage), flying and ghost mode; teleports;
-//! other players, strangers, cars, artifacts and light sticks on call and cleared; the rules of a game (goal,
+//! other players, strangers, artifacts and light sticks on call and cleared; the rules of a game (goal,
 //! time limit, lives, the start, a new round). Each ends in one `Command::Patch` (of `settings`, `world`,
 //! `weather`, `rules`), the same the AI agent writes, or an `Action` (`Teleport`, `Call`, `Clear`,
 //! `RestartRound`).
-//! A part is read here only when it is about one of these things: it names it ("the cars", "the radar",
+//! A part is read here only when it is about one of these things: it names it ("the clouds", "the radar",
 //! "the rain", "me"), or it is nothing but a wording only it has ("louder", "let me fly", "double jump",
-//! "three lives"). A part about creatures, the city, the trees or a weapon, a remark ("the cars are too
-//! fast") and a part with meteors, quakes or blasts ("rain meteors", "a meteor storm") are the other rules'.
+//! "three lives"). A part about creatures, the city, the trees or a weapon, a remark ("the rain is too
+//! heavy") and a part with meteors, quakes or blasts ("rain meteors", "a meteor storm") are the other rules'.
 //! The words of a part are taken by what reads them (`Words`); what is left over is named (`rest`), and
 //! with a negation or an unread first verb left over nothing of the part is done.
 
@@ -99,11 +98,6 @@ const DIM: [&str; 4] = ["dimmer", "dim", "weaker", "darker"];
 /// Words for showing and hiding a part of the screen.
 const SHOW: [&str; 5] = ["show", "display", "visible", "unhide", "reveal"];
 const HIDE: [&str; 6] = ["hide", "remove", "hidden", "invisible", "clean", "clear"];
-/// Words of the cars.
-const CARS: [&str; 10] = [
-    "car", "cars", "traffic", "truck", "trucks", "vehicle", "vehicles", "driver", "drivers",
-    "taxis",
-];
 /// Words of the player.
 const ME: [&str; 5] = ["me", "i", "my", "myself", "mine"];
 /// Words of the sound.
@@ -495,8 +489,8 @@ pub(super) fn world_wish(line: &str, t: &Tuning) -> Option<Reading> {
     Some(all)
 }
 
-/// The parts of a line (`segments`), a list of colours kept with its thing: "red and yellow cars" is one
-/// part, so is "paint the cars red and yellow"; each with the verb `segments` lent it and as said.
+/// The parts of a line (`segments`), a list of colours kept with its thing: "red and yellow strangers" is
+/// one part, so is "paint the strangers red and yellow"; each with the verb `segments` lent it and as said.
 fn parts(line: &str) -> (Vec<String>, Vec<String>) {
     let segs = segments(line);
     let spans = cuts(line);
@@ -549,8 +543,8 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
     if w.is_empty() || says_how(&w) || states(part) {
         return None;
     }
-    // The destruction's words ("rain meteors", "a meteor storm", "make the cars explode", "no chain
-    // reactions", "buildings fall"); a fall that hurts is the player's.
+    // The destruction's words ("rain meteors", "a meteor storm", "buildings fall"); a fall that hurts is
+    // the player's.
     let havoc = |i: usize| {
         let x = w[i].as_str();
         METEOR.contains(&x)
@@ -558,7 +552,7 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
             || BOOM.contains(&x)
             || EXPLOSIONS.contains(&x)
             || HAVOC_THINGS.contains(&x)
-            || ["destructible", "indestructible", "chain", "chains", "self"].contains(&x)
+            || ["destructible", "indestructible", "self"].contains(&x)
             || (COLLAPSE.contains(&x)
                 && !w
                     .get(i + 1)
@@ -581,11 +575,10 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
     if !mentions(&w, t.kinds()).is_empty() {
         return None;
     }
-    let readers: [Reader; 14] = [
+    let readers: [Reader; 13] = [
         teleport_part,
         call_part,
         clear_part,
-        cars_part,
         clouds_part,
         weather_part,
         strangers_part,
@@ -914,7 +907,7 @@ fn me_part(p: &mut Words) -> Option<Vec<Command>> {
         return None;
     }
     // Another thing named makes the part that thing's ("give the other players more health", "make the
-    // strangers fly", "make the cars fly", "give the creatures more health", "give me giant strangers").
+    // strangers fly", "give the creatures more health", "give me giant strangers").
     if p.w.iter().any(|x| {
         thing_word(x).is_some() || (creature_word(x) && !["ghost", "ghosts"].contains(&x.as_str()))
     }) {
@@ -1221,13 +1214,11 @@ fn teleport_part(p: &mut Words) -> Option<Vec<Command>> {
     Some(vec![Command::Act(Action::Teleport(place))])
 }
 
-/// The thing a word names among those on call, with whether it is one ("car") or several ("cars").
+/// The thing a word names among those on call, with whether it is one ("stick") or several ("sticks").
 fn thing_word(x: &str) -> Option<(Thing, bool)> {
     Some(match x {
         x if RIVAL.contains(&x) => (Thing::Players, !x.ends_with('s')),
         x if STRANGER.contains(&x) => (Thing::Strangers, !x.ends_with('s')),
-        "car" | "truck" | "vehicle" | "taxi" => (Thing::Cars, true),
-        "cars" | "trucks" | "vehicles" | "taxis" => (Thing::Cars, false),
         "artifact" => (Thing::Artifacts, true),
         "artifacts" => (Thing::Artifacts, false),
         "stick" | "lightstick" | "glowstick" => (Thing::Sticks, true),
@@ -1236,8 +1227,8 @@ fn thing_word(x: &str) -> Option<(Thing, bool)> {
     })
 }
 
-/// Things on call: "spawn three enemy players", "bring two friendly soldiers", "spawn a stranger", "spawn ten
-/// cars", "drop five artifacts here" ("give me five artifacts" stays the old rules' gift, "give me more
+/// Things on call: "spawn three enemy players", "bring two friendly soldiers", "spawn a stranger", "drop
+/// five artifacts here" ("give me five artifacts" stays the old rules' gift, "give me more
 /// glow sticks" their time).
 fn call_part(p: &mut Words) -> Option<Vec<Command>> {
     let verb = p.at(&CALL)?;
@@ -1285,12 +1276,12 @@ fn call_part(p: &mut Words) -> Option<Vec<Command>> {
     })])
 }
 
-/// Things taken away: "remove all cars", "remove the strangers", "kill all players", "get rid of the cars".
+/// Things taken away: "remove the strangers", "kill all players", "get rid of the strangers".
 /// A side named ("kill the enemy players") is the sides' rules'.
 fn clear_part(p: &mut Words) -> Option<Vec<Command>> {
     let verb = p.at(&CLEAR)?;
     let (at, (thing, _)) = (0..p.w.len()).find_map(|i| thing_word(&p.w[i]).map(|t| (i, t)))?;
-    if !matches!(thing, Thing::Cars | Thing::Strangers | Thing::Players) {
+    if !matches!(thing, Thing::Strangers | Thing::Players) {
         return None;
     }
     let mut probe = p.used.clone();
@@ -1303,119 +1294,6 @@ fn clear_part(p: &mut Words) -> Option<Vec<Command>> {
         "all", "every", "the", "of", "other", "get", "living", "those", "these",
     ]);
     Some(vec![Command::Act(Action::Clear(thing))])
-}
-
-/// The cars: "more cars", "no cars", "twice as many cars", "faster cars", "slow traffic", "big cars" /
-/// "trucks", "tiny cars", "red cars", "red and yellow cars", "normal cars", "cars do not stop for me" /
-/// "reckless drivers", "parked cars" / "stop the traffic", "cars drive again".
-fn cars_part(p: &mut Words) -> Option<Vec<Command>> {
-    p.at(&CARS)?;
-    let t = p.t;
-    let mut patch = Patch::default();
-    let trucks = p.has(&["truck", "trucks"]);
-    p.take_all(&CARS);
-    if p.take(&NORMAL).is_some() {
-        for k in [
-            Knob::Cars,
-            Knob::CarSpeed,
-            Knob::CarSize,
-            Knob::Reckless,
-            Knob::Parked,
-        ] {
-            patch.knob(k, k.default_value());
-        }
-        patch.put("world", "car_colors", json!([]));
-        p.take_all(&["again", "colors", "colours", "back"]);
-        return Some(patch.commands());
-    }
-    // Colours, or their random paints again.
-    let colors = p.colors();
-    if !colors.is_empty() {
-        patch.put("world", "car_colors", json!(colors));
-        p.take_all(&[
-            "color", "colour", "colors", "colours", "painted", "paint", "in", "turn",
-        ]);
-    } else if p.has(&["random", "natural"]) && p.has(&["color", "colour", "colors", "colours"]) {
-        p.take_all(&["random", "natural", "color", "colour", "colors", "colours"]);
-        patch.put("world", "car_colors", json!([]));
-    }
-    // Reckless: they do not stop for the player.
-    let reckless = p
-        .take(&["reckless", "crazy", "careless", "aggressive"])
-        .is_some()
-        || p.phrase(&["do", "not", "stop"]).is_some()
-        || p.phrase(&["not", "stop"]).is_some()
-        || p.phrase(&["dont", "stop"]).is_some()
-        || p.phrase(&["never", "stop"]).is_some()
-        || p.phrase(&["never", "brake"]).is_some()
-        || p.phrase(&["run", "me", "over"]).is_some();
-    if reckless {
-        p.take_all(&["for", "me", "drive", "drivers"]);
-        patch.knob(Knob::Reckless, 1.0);
-    } else if p.take(&["careful", "careless"]).is_some()
-        || p.phrase(&["stop", "for", "me"]).is_some()
-        || p.phrase(&["brake", "for", "me"]).is_some()
-    {
-        patch.knob(Knob::Reckless, 0.0);
-    }
-    // Parked, or driving again.
-    if p.take(&["parked", "park", "standing"]).is_some()
-        || (p.has(&["stop"])
-            && p.at(&["stop"]).is_some_and(|i| {
-                i == 0
-                    || p.w[..i].iter().all(|x| {
-                        ARTICLES.contains(&x.as_str()) || ["please", "just"].contains(&x.as_str())
-                    })
-            })
-            && {
-                p.take(&["stop"]);
-                true
-            })
-        || (p.has(&["still"]) && p.take(&["stand", "still"]).is_some())
-    {
-        p.take_all(&["still", "stand"]);
-        patch.knob(Knob::Parked, 1.0);
-    } else if p
-        .take(&["drive", "driving", "move", "moving", "unpark", "go"])
-        .is_some()
-    {
-        p.take_all(&["again", "around", "let", "start"]);
-        patch.knob(Knob::Parked, 0.0);
-    }
-    // Size: trucks, big, tiny.
-    let size = if trucks && !p.has(&SMALL.map(|s| s.0)) {
-        Some(3.0)
-    } else {
-        size_of(p, Knob::CarSize, 2.0, 0.5)
-    };
-    if let Some(v) = size {
-        p.take_all(&["as", "big"]);
-        patch.knob(Knob::CarSize, v);
-    }
-    // Speed.
-    if p.has(&FAST) || p.has(&SLOW) {
-        let now = t.get(Knob::CarSpeed);
-        let v = if let Some(f) = p.factor() {
-            p.take_all(&FAST);
-            now * f
-        } else if p.take(&SLOW).is_some() {
-            now / 1.5
-        } else {
-            p.take_all(&FAST);
-            now * 1.5
-        };
-        p.take_all(&["as", "drive", "driving"]);
-        patch.knob(Knob::CarSpeed, v);
-    }
-    // How many.
-    if let Some(v) = amount_of(p, Knob::Cars) {
-        patch.knob(Knob::Cars, v);
-    }
-    // Nothing read of a wish about the cars: its words are named ("make the cars dance").
-    if patch.0.is_empty() && !p.w.iter().any(|x| super::strong(x)) {
-        return None;
-    }
-    Some(patch.commands())
 }
 
 /// The weather: "make it rain", "rain", "heavy rain", "stop the rain", "let it snow", "a snow storm", "a
@@ -2208,36 +2086,10 @@ mod tests {
             .unwrap_or_else(|| panic!("{line}: nothing at {place} in {doc}"))
     }
 
-    /// The wordings of the cars, clouds, weather, strangers, players, lights, sound, screen and director.
+    /// The wordings of the clouds, weather, strangers, players, lights, sound, screen and director.
     #[test]
     fn world_by_rules() {
         for (line, place, want) in [
-            ("more cars", "/settings/cars", json!(1.5)),
-            ("no cars", "/settings/cars", json!(0)),
-            ("twice as many cars", "/settings/cars", json!(2)),
-            ("faster cars", "/settings/car_speed", json!(1.5)),
-            ("big cars", "/settings/car_size", json!(1.5)),
-            ("trucks", "/settings/car_size", json!(3)),
-            ("tiny cars", "/settings/car_size", json!(0.5)),
-            ("red cars", "/world/car_colors", json!(["red"])),
-            (
-                "red and yellow cars",
-                "/world/car_colors",
-                json!(["red", "yellow"]),
-            ),
-            (
-                "paint the cars red and yellow",
-                "/world/car_colors",
-                json!(["red", "yellow"]),
-            ),
-            (
-                "cars do not stop for me",
-                "/settings/reckless_cars",
-                json!(true),
-            ),
-            ("reckless drivers", "/settings/reckless_cars", json!(true)),
-            ("parked cars", "/settings/parked_cars", json!(true)),
-            ("stop the traffic", "/settings/parked_cars", json!(true)),
             ("more clouds", "/settings/clouds", json!(68)),
             ("no clouds", "/settings/clouds", json!(0)),
             ("a clear sky", "/settings/clouds", json!(0)),
@@ -2336,11 +2188,9 @@ mod tests {
         }
         // Back to the design: the document is the designed one again.
         for (first, back) in [
-            ("red trucks", "normal cars"),
             ("make it rain", "stop the rain"),
             ("rain", "clear weather"),
             ("snow", "nice weather"),
-            ("parked cars", "cars drive again"),
             ("mute the game", "sound on"),
             ("stop talking", "talk again"),
             ("hide the radar", "show the radar"),
@@ -2462,13 +2312,11 @@ mod tests {
                 Some(Side::Friend),
             ),
             ("spawn a stranger", Thing::Strangers, 1, None),
-            ("spawn ten cars", Thing::Cars, 10, None),
             ("drop five artifacts here", Thing::Artifacts, 5, None),
             ("drop three light sticks", Thing::Sticks, 3, None),
         ] {
             assert_eq!(act(line), Action::Call { thing, count, side }, "{line}");
         }
-        assert_eq!(act("remove all cars"), Action::Clear(Thing::Cars));
         assert_eq!(act("remove the strangers"), Action::Clear(Thing::Strangers));
         assert_eq!(act("kill all players"), Action::Clear(Thing::Players));
         assert_eq!(act("restart the round"), Action::RestartRound);
@@ -2498,11 +2346,6 @@ mod tests {
                 json!(110),
             ),
             ("remove the clouds", "/settings/clouds", json!(0)),
-            (
-                "cars dont stop for me",
-                "/settings/reckless_cars",
-                json!(true),
-            ),
             ("hunter mode", "/world/director", json!("hunters")),
             (
                 "make the dogs stalk me",
@@ -2645,10 +2488,9 @@ mod tests {
         for line in [
             "is it raining?",
             "how do I fly?",
-            "why are the cars red?",
             "can I teleport?",
             "what is my goal?",
-            "the cars are too fast",
+            "the strangers are too fast",
             "the rain is too heavy",
             "there are too many clouds",
             "the strangers are bigger than the dogs",
@@ -2663,28 +2505,31 @@ mod tests {
         // A remark, then the wish.
         assert_eq!(
             at(
-                "the cars are too fast, make them slower",
-                "/settings/car_speed"
+                "the strangers are too fast, make them slower",
+                "/settings/stranger_speed"
             ),
             json!(0.6666667)
         );
         // Each part its own thing.
-        let (doc, _) = after(&["make the cars red and the strangers giant"]);
-        assert_eq!(doc.pointer("/world/car_colors"), Some(&json!(["red"])));
+        let (doc, _) = after(&["make the flashlight red and the strangers giant"]);
+        assert_eq!(doc.pointer("/world/flashlight_color"), Some(&json!("red")));
         assert_eq!(doc.pointer("/settings/stranger_size"), Some(&json!(2)));
-        let (doc, _) = after(&["make the dogs faster and the cars slower"]);
+        let (doc, _) = after(&["make the dogs faster and the strangers slower"]);
         assert_eq!(doc.pointer("/settings/creature_speed"), Some(&json!(1.5)));
-        assert_eq!(doc.pointer("/settings/car_speed"), Some(&json!(0.6666667)));
-        let (doc, _) = after(&["make the cars faster and bigger"]);
-        assert_eq!(doc.pointer("/settings/car_speed"), Some(&json!(1.5)));
-        assert_eq!(doc.pointer("/settings/car_size"), Some(&json!(1.5)));
-        let (doc, _) = after(&["red trucks and heavy rain"]);
-        assert_eq!(doc.pointer("/settings/car_size"), Some(&json!(3)));
+        assert_eq!(
+            doc.pointer("/settings/stranger_speed"),
+            Some(&json!(0.6666667))
+        );
+        let (doc, _) = after(&["make the strangers faster and bigger"]);
+        assert_eq!(doc.pointer("/settings/stranger_speed"), Some(&json!(1.5)));
+        assert_eq!(doc.pointer("/settings/stranger_size"), Some(&json!(1.5)));
+        let (doc, _) = after(&["red strangers and heavy rain"]);
+        assert_eq!(doc.pointer("/world/stranger_color"), Some(&json!("red")));
         assert_eq!(doc.pointer("/weather/strength"), Some(&json!(2.5)));
         // Words the rules do not read are named, and the part with them is not carried out when a negation
         // is left.
-        let r = read("make the cars dance", &t);
-        assert!(!r.whole && r.rest.contains(&"dance".to_string()), "{r:?}");
+        let r = read("more clouds dancing", &t);
+        assert!(!r.whole && r.rest.contains(&"dancing".to_string()), "{r:?}");
     }
 
     /// Confirmations come from what the patch did, in plain words.
@@ -2705,10 +2550,6 @@ mod tests {
             out
         };
         assert_eq!(said(&["make it rain"]), "Done. It is raining.");
-        assert_eq!(
-            said(&["red and yellow trucks"]),
-            "Done. The cars are trucks now, in red and yellow."
-        );
         assert_eq!(
             said(&["make me three times bigger"]),
             "Done. You are 3 times your size."
@@ -2738,7 +2579,7 @@ mod tests {
     fn unread_words_as_typed() {
         let rest: Vec<String> = ["dance", "25", "do", "not"].map(String::from).to_vec();
         assert_eq!(
-            as_typed("Make the cars Dance twenty five times, don't", &rest),
+            as_typed("Make the strangers Dance twenty five times, don't", &rest),
             ["Dance", "twenty five", "don't"]
         );
     }
@@ -2748,16 +2589,16 @@ mod tests {
     #[test]
     fn agent_world_answers() {
         let (cmds, say) = agent_reply(
-            r#"Sure! {"set": {"car_size": 3, "fly": true}, "weather": {"kind": "rain", "strength": 2},
-               "world": {"car_colors": ["red", "yellow"]}, "rules": {"goal": "artifacts", "count": 2, "lives": 3},
+            r#"Sure! {"set": {"stranger_size": 3, "fly": true}, "weather": {"kind": "rain", "strength": 2},
+               "world": {"stranger_color": "red"}, "rules": {"goal": "artifacts", "count": 2, "lives": 3},
                "do": [{"teleport": "roof"}, {"spawn": {"what": "players", "count": 3, "side": "enemy"}},
-               {"clear": "cars"}, "restart_round"], "say": "Here you go."}"#,
+               {"clear": "strangers"}, "restart_round"], "say": "Here you go."}"#,
         );
         assert_eq!(say.as_deref(), Some("Here you go."));
         let mut d = Design::default();
         carry_on(&cmds, &mut d.parts());
         let doc = game::document(&d.parts(), false);
-        assert_eq!(doc.pointer("/settings/car_size"), Some(&json!(3)));
+        assert_eq!(doc.pointer("/settings/stranger_size"), Some(&json!(3)));
         assert_eq!(doc.pointer("/weather/kind"), Some(&json!("rain")));
         assert_eq!(doc.pointer("/rules/lives"), Some(&json!(3)));
         let acts: Vec<&Action> = cmds
@@ -2776,7 +2617,7 @@ mod tests {
                     count: 3,
                     side: Some(Side::Enemy)
                 },
-                &Action::Clear(Thing::Cars),
+                &Action::Clear(Thing::Strangers),
                 &Action::RestartRound,
             ]
         );
@@ -2798,7 +2639,7 @@ mod tests {
         let mut d = d;
         let games = Games::at(std::env::temp_dir().join("ggtestbim-no-games"));
         for wish in [
-            "red trucks and heavy rain",
+            "red strangers and heavy rain",
             "let me fly and take me to the roof",
             "spawn three enemy players",
             "the goal is to collect ten artifacts, three lives",

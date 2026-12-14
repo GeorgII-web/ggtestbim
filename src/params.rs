@@ -17,7 +17,7 @@ pub(crate) struct Def {
     pub(crate) meaning: &'static str,
 }
 
-pub(crate) const COUNT: usize = 278;
+pub(crate) const COUNT: usize = 270;
 
 pub(crate) static DEFS: [Def; COUNT] = [
     Def {
@@ -1901,70 +1901,6 @@ pub(crate) static DEFS: [Def; COUNT] = [
         meaning: "moon radius",
     },
     Def {
-        id: "cars_chance",
-        default: 0.3,
-        lo: 0.0,
-        hi: 1.2,
-        whole: false,
-        meaning: "Share of new chunks that get a car: cars are rare.",
-    },
-    Def {
-        id: "cars_lane",
-        default: 1.2,
-        lo: 0.0,
-        hi: 4.8,
-        whole: false,
-        meaning: "Lane center distance from the street center line; a car is 1.8 m wide, so it stays clear of the terrace stairs that reach 1.6 m into the street from the block edge.",
-    },
-    Def {
-        id: "cars_length",
-        default: 4.2,
-        lo: 0.0,
-        hi: 16.8,
-        whole: false,
-        meaning: "length",
-    },
-    Def {
-        id: "cars_width",
-        default: 1.8,
-        lo: 0.0,
-        hi: 7.2,
-        whole: false,
-        meaning: "width",
-    },
-    Def {
-        id: "cars_height",
-        default: 1.6,
-        lo: 0.0,
-        hi: 6.4,
-        whole: false,
-        meaning: "height",
-    },
-    Def {
-        id: "cars_accel",
-        default: 5.0,
-        lo: 0.0,
-        hi: 20.0,
-        whole: false,
-        meaning: "accel",
-    },
-    Def {
-        id: "cars_brake",
-        default: 18.0,
-        lo: 0.0,
-        hi: 72.0,
-        whole: false,
-        meaning: "brake",
-    },
-    Def {
-        id: "cars_look_ahead",
-        default: 10.0,
-        lo: 0.0,
-        hi: 40.0,
-        whole: false,
-        meaning: "Distance ahead in which the player makes a car stop.",
-    },
-    Def {
         id: "sound_spatial_scale",
         default: 0.12,
         lo: 0.0,
@@ -2481,49 +2417,41 @@ pub(crate) const DAYLIGHT_NIGHT_AMBIENT: usize = 231;
 pub(crate) const DAYLIGHT_DISC_DISTANCE: usize = 232;
 pub(crate) const DAYLIGHT_SUN_RADIUS: usize = 233;
 pub(crate) const DAYLIGHT_MOON_RADIUS: usize = 234;
-pub(crate) const CARS_CHANCE: usize = 235;
-pub(crate) const CARS_LANE: usize = 236;
-pub(crate) const CARS_LENGTH: usize = 237;
-pub(crate) const CARS_WIDTH: usize = 238;
-pub(crate) const CARS_HEIGHT: usize = 239;
-pub(crate) const CARS_ACCEL: usize = 240;
-pub(crate) const CARS_BRAKE: usize = 241;
-pub(crate) const CARS_LOOK_AHEAD: usize = 242;
-pub(crate) const SOUND_SPATIAL_SCALE: usize = 243;
-pub(crate) const SOUND_STRIDE_WALK: usize = 244;
-pub(crate) const SOUND_STRIDE_RUN: usize = 245;
-pub(crate) const SOUND_HEAR_CROUCH: usize = 246;
-pub(crate) const SOUND_HEAR_WALK: usize = 247;
-pub(crate) const SOUND_HEAR_RUN: usize = 248;
-pub(crate) const SOUND_HEAR_LAND: usize = 249;
-pub(crate) const SOUND_HEAR_SHOT: usize = 250;
-pub(crate) const FLASHLIGHT_DAY_RANGE: usize = 251;
-pub(crate) const FLASHLIGHT_NIGHT_RANGE: usize = 252;
-pub(crate) const FLASHLIGHT_LIGHT_RANGE: usize = 253;
-pub(crate) const FLASHLIGHT_ROPE_RANGE: usize = 254;
-pub(crate) const FLASHLIGHT_LUMENS: usize = 255;
-pub(crate) const HEALTH_REGEN: usize = 256;
-pub(crate) const HEALTH_REGEN_AFTER: usize = 257;
-pub(crate) const HEALTH_DEAD_TIME: usize = 258;
-pub(crate) const HEALTH_BAR_W: usize = 259;
-pub(crate) const DIRECTOR_WINDOW: usize = 260;
-pub(crate) const DIRECTOR_EVERY: usize = 261;
-pub(crate) const DIRECTOR_WARMUP: usize = 262;
-pub(crate) const DIRECTOR_AI_WAIT: usize = 263;
-pub(crate) const ARTIFACTS_PICK: usize = 264;
-pub(crate) const ARTIFACTS_LIGHT_RANGE: usize = 265;
-pub(crate) const ARTIFACTS_LUMENS: usize = 266;
-pub(crate) const ROPES_RANGE: usize = 267;
-pub(crate) const ROPES_MIN_LENGTH: usize = 268;
-pub(crate) const CLOUDS_RANGE: usize = 269;
-pub(crate) const DOGS_MINI_SIZE: usize = 270;
-pub(crate) const DOGS_HUGE_SIZE: usize = 271;
-pub(crate) const DOGS_SIZE_SPEED: usize = 272;
-pub(crate) const DOGS_SOLO_SIZE: usize = 273;
-pub(crate) const DOGS_HUGE_HEALTH: usize = 274;
-pub(crate) const DOGS_MINI_HEALTH: usize = 275;
-pub(crate) const DOGS_MINI_SWARM: usize = 276;
-pub(crate) const DOGS_MINI_KILL: usize = 277;
+pub(crate) const SOUND_SPATIAL_SCALE: usize = 235;
+pub(crate) const SOUND_STRIDE_WALK: usize = 236;
+pub(crate) const SOUND_STRIDE_RUN: usize = 237;
+pub(crate) const SOUND_HEAR_CROUCH: usize = 238;
+pub(crate) const SOUND_HEAR_WALK: usize = 239;
+pub(crate) const SOUND_HEAR_RUN: usize = 240;
+pub(crate) const SOUND_HEAR_LAND: usize = 241;
+pub(crate) const SOUND_HEAR_SHOT: usize = 242;
+pub(crate) const FLASHLIGHT_DAY_RANGE: usize = 243;
+pub(crate) const FLASHLIGHT_NIGHT_RANGE: usize = 244;
+pub(crate) const FLASHLIGHT_LIGHT_RANGE: usize = 245;
+pub(crate) const FLASHLIGHT_ROPE_RANGE: usize = 246;
+pub(crate) const FLASHLIGHT_LUMENS: usize = 247;
+pub(crate) const HEALTH_REGEN: usize = 248;
+pub(crate) const HEALTH_REGEN_AFTER: usize = 249;
+pub(crate) const HEALTH_DEAD_TIME: usize = 250;
+pub(crate) const HEALTH_BAR_W: usize = 251;
+pub(crate) const DIRECTOR_WINDOW: usize = 252;
+pub(crate) const DIRECTOR_EVERY: usize = 253;
+pub(crate) const DIRECTOR_WARMUP: usize = 254;
+pub(crate) const DIRECTOR_AI_WAIT: usize = 255;
+pub(crate) const ARTIFACTS_PICK: usize = 256;
+pub(crate) const ARTIFACTS_LIGHT_RANGE: usize = 257;
+pub(crate) const ARTIFACTS_LUMENS: usize = 258;
+pub(crate) const ROPES_RANGE: usize = 259;
+pub(crate) const ROPES_MIN_LENGTH: usize = 260;
+pub(crate) const CLOUDS_RANGE: usize = 261;
+pub(crate) const DOGS_MINI_SIZE: usize = 262;
+pub(crate) const DOGS_HUGE_SIZE: usize = 263;
+pub(crate) const DOGS_SIZE_SPEED: usize = 264;
+pub(crate) const DOGS_SOLO_SIZE: usize = 265;
+pub(crate) const DOGS_HUGE_HEALTH: usize = 266;
+pub(crate) const DOGS_MINI_HEALTH: usize = 267;
+pub(crate) const DOGS_MINI_SWARM: usize = 268;
+pub(crate) const DOGS_MINI_KILL: usize = 269;
 
 static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(30.0)),
@@ -2761,14 +2689,6 @@ static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(400.0)),
     AtomicU32::new(f32::to_bits(9.0)),
     AtomicU32::new(f32::to_bits(7.0)),
-    AtomicU32::new(f32::to_bits(0.3)),
-    AtomicU32::new(f32::to_bits(1.2)),
-    AtomicU32::new(f32::to_bits(4.2)),
-    AtomicU32::new(f32::to_bits(1.8)),
-    AtomicU32::new(f32::to_bits(1.6)),
-    AtomicU32::new(f32::to_bits(5.0)),
-    AtomicU32::new(f32::to_bits(18.0)),
-    AtomicU32::new(f32::to_bits(10.0)),
     AtomicU32::new(f32::to_bits(0.12)),
     AtomicU32::new(f32::to_bits(0.8)),
     AtomicU32::new(f32::to_bits(1.9)),
@@ -2852,7 +2772,7 @@ pub(crate) fn short(v: f32) -> String {
 }
 
 /// Spoken words for id parts.
-const SYNONYMS: [(&str, &str); 16] = [
+const SYNONYMS: [(&str, &str); 15] = [
     ("dog", "dogs"),
     ("creature", "dogs"),
     ("creatures", "dogs"),
@@ -2865,7 +2785,6 @@ const SYNONYMS: [(&str, &str); 16] = [
     ("soldiers", "rivals"),
     ("gun", "weapon"),
     ("pistol", "weapon"),
-    ("car", "cars"),
     ("stick", "lightsticks"),
     ("sticks", "lightsticks"),
     ("rope", "ropes"),

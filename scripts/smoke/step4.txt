@@ -281,22 +281,6 @@ expect-count health = 100
 agent {"settings": {"god_mode": true}, "say": "God on."}
 expect God on.
 
-# B5: two standing cars: a blast wrecks the near one, it explodes and wrecks the other (a chain).
-car 0 0 25 z
-car 0 0 31 z
-tp 0 3 45
-look 0 -5
-wait 0.3
-shot car-before
-blast 0 0.5 22 2.5
-wait 0.1
-expect-count wrecks >= 1
-shot car-blast
-wait 1.5
-expect-count wrecks >= 2
-expect-count blasts >= 6
-shot car-chain
-
 # B6: the artifact gun's shot blasts a hole in that building's east wall; the player walks in.
 tp -32 0.1 12
 # Below the window at eye height.
@@ -308,7 +292,7 @@ wait 0.5
 click
 wait 0.3
 expect-count carried = 4
-expect-count blasts >= 7
+expect-count blasts >= 5
 shot artifact-hole
 wait 1
 key KeyW 0.6

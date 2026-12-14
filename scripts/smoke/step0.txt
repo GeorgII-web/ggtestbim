@@ -2,7 +2,6 @@
 wait 3
 expect-count chunks = 25
 expect-count boxes > 1000
-expect-count cars > 0
 expect-title WATCH
 expect-doc /version 1
 expect-doc /settings/gravity 1

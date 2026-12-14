@@ -108,10 +108,6 @@ say spawn a stranger
 expect-count strangers >= 1
 say remove the strangers
 expect-count strangers = 0
-say spawn ten cars
-expect-count cars >= 10
-say remove all cars
-expect-count cars = 0
 say drop five artifacts here
 expect Five artifacts are in front of you
 expect-count artifacts >= 5

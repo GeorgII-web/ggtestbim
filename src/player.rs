@@ -1,7 +1,7 @@
 //! First-person walker: mouse look, WASD (instant on the ground, a short glide after release), running by default, Shift to walk, Ctrl to
 //! crouch (fits through windows), Space to jump, gravity, box collision with step-up on stairs and ledges
-//! (also in the air, to climb onto a window sill), snap-down on the way down and a landing dip. Cars and
-//! props (trees, benches) collide too.
+//! (also in the air, to climb onto a window sill), snap-down on the way down and a landing dip. Props
+//! (trees, benches) collide too.
 //! On a rope (`Ride`, thrown by the ropes module) the player hangs `HANG` below it: W / S move
 //! along it toward / away from where the view points, Space lets go; at the rope's far end the player climbs
 //! onto the surface it is tied to when there is room (over a parapet or a ledge too), else lets go.
@@ -18,7 +18,6 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
-use crate::cars::CarBoxes;
 use crate::level::{Aabb, Level, PITCH, PropBoxes};
 use crate::optic::Optic;
 use crate::tuning::{Knob, Tuning};
@@ -162,7 +161,6 @@ impl Plugin for PlayerPlugin {
             (cursor_toggle, look, walk)
                 .chain()
                 .in_set(PlayerSet)
-                .after(crate::cars::drive)
                 .after(crate::level::prop_boxes),
         );
     }
@@ -455,7 +453,6 @@ fn walk(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     level: Res<Level>,
-    cars: Res<CarBoxes>,
     props: Res<PropBoxes>,
     tuning: Res<Tuning>,
     player: Single<(&mut Player, &mut Transform)>,
@@ -528,7 +525,6 @@ fn walk(
     // A new size, or the end of ghost mode, inside a box: onto the free place above.
     if (resized || (was_ghost && !p.ghost)) && !p.ghost {
         let mut all = level.near(p.pos);
-        all.push(&cars.0);
         all.push(&props.0);
         let (r, h) = (p.radius(), p.height);
         let free = free_above(&all, p.pos, r, h);
@@ -537,7 +533,7 @@ fn walk(
             p.vel = Vec3::ZERO;
         }
     }
-    // One pass over the nearby chunks, cars and props keeps only the boxes this frame's move can touch;
+    // One pass over the nearby chunks and props keeps only the boxes this frame's move can touch;
     // the substeps then test a few dozen boxes instead of tens of thousands.
     let reach = {
         let span = p.vel.abs() * dt + Vec3::splat(2.0);
@@ -547,7 +543,6 @@ fn walk(
         }
     };
     let mut sources = level.near(p.pos);
-    sources.push(&cars.0);
     sources.push(&props.0);
     let local: Vec<Aabb> = boxes(&sources)
         .filter(|b| overlap(&reach, b))

@@ -3,7 +3,7 @@
 # new round after the end screen; a game lost by its time limit; a game lost by its lives (a long fall with fall
 # damage); the start health and artifacts of a round; a round restarted; save / new game / load keeps the rules.
 say arrange
-agent {"settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0, "cars": 0}, "say": "Quiet."}
+agent {"settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0}, "say": "Quiet."}
 expect Quiet.
 expect-count round = 1
 expect-count won = 0

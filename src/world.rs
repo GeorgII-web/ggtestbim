@@ -1,10 +1,9 @@
 //! The colours and words of the rest of the world that no knob holds (`WorldLook`, the `world` section of the
-//! game document): the cars' colours (none: the random paints as designed; one; several in turn), the
-//! strangers' body and eye colour (none: as designed; a friend's green eyes stay unless an eye colour is set),
-//! the flashlight's, the light sticks' and the artifacts' colour, and the dogs' director style (none: the
-//! director chooses, `director`; one of `Style::ALL`: that style always). The numbers of these things (how
-//! many cars, their size and speed, the strangers' size, the lights' brightness, the screen's parts) are
-//! knobs of `tuning`. `WorldSection` writes, patches, resets and explains it; the modules read it live.
+//! game document): the strangers' body and eye colour (none: as designed; a friend's green eyes stay unless
+//! an eye colour is set), the flashlight's, the light sticks' and the artifacts' colour, and the dogs'
+//! director style (none: the director chooses, `director`; one of `Style::ALL`: that style always). The
+//! numbers of these things (the strangers' size, the lights' brightness, the screen's parts) are knobs of
+//! `tuning`. `WorldSection` writes, patches, resets and explains it; the modules read it live.
 
 use bevy::prelude::*;
 use serde_json::{Map, Value};
@@ -16,8 +15,6 @@ use crate::game::{Parts, Report, Section, brief, object};
 /// The world's own colours and the director's style; all None or empty as designed.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct WorldLook {
-    /// The cars' paint, in turn over the new cars; empty: the random paints.
-    pub(crate) car_colors: Vec<Color>,
     /// The strangers' body (designed: nearly black).
     pub(crate) stranger_color: Option<Color>,
     /// The strangers' eyes, friends' too (designed: pale yellow, a friend's green).
@@ -81,9 +78,7 @@ const COLORS: [ColorRow; 5] = [
 ];
 
 /// Other names the agent may use for a field.
-const ALIASES: [(&str, &str); 10] = [
-    ("car_color", "car_colors"),
-    ("cars", "car_colors"),
+const ALIASES: [(&str, &str); 8] = [
     ("stranger_body", "stranger_color"),
     ("stranger_eye_color", "stranger_eyes"),
     ("flashlight", "flashlight_color"),
@@ -93,40 +88,6 @@ const ALIASES: [(&str, &str); 10] = [
     ("artifact_colour", "artifact_color"),
     ("style", "director"),
 ];
-
-/// The colours in words: "red", "red and yellow", "red, yellow and blue".
-pub(crate) fn colors_text(colors: &[Color]) -> String {
-    let names: Vec<String> = colors.iter().map(|c| color_text(Some(*c))).collect();
-    match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => names.concat(),
-    }
-}
-
-/// A list of colours from the agent: one colour, a list, or "red and yellow" / "red, blue"; "natural" (or an
-/// empty list) is none. None when a part is no colour.
-fn colors_of(v: &Value) -> Option<Vec<Color>> {
-    let items: Vec<Value> = match v {
-        Value::Array(list) => list.clone(),
-        Value::String(s) => s
-            .replace(" and ", ",")
-            .split(',')
-            .map(|p| Value::String(p.trim().to_string()))
-            .filter(|p| p.as_str() != Some(""))
-            .collect(),
-        _ => return None,
-    };
-    let mut out = Vec::new();
-    for item in &items {
-        match agent_color(item)? {
-            Some((_, c)) => out.push(c),
-            None if items.len() == 1 => return Some(Vec::new()),
-            None => return None,
-        }
-    }
-    out.truncate(8);
-    Some(out)
-}
 
 /// The director's style from a word: Some(None) for automatic, Some(Some(style)) for a fixed one.
 pub(crate) fn director_of(word: &str) -> Option<Option<Style>> {
@@ -145,14 +106,6 @@ pub(crate) fn director_of(word: &str) -> Option<Option<Style>> {
 /// The section's JSON: every field (`full`), else those that differ from the design.
 pub(crate) fn json(w: &WorldLook, full: bool) -> Value {
     let mut map = Map::new();
-    if full || !w.car_colors.is_empty() {
-        let list: Vec<Value> = w
-            .car_colors
-            .iter()
-            .map(|c| Value::String(color_text(Some(*c))))
-            .collect();
-        map.insert("car_colors".into(), Value::Array(list));
-    }
     for (id, get, _, _, _) in COLORS {
         if full || get(w).is_some() {
             map.insert(id.into(), color_text(get(w)).into());
@@ -181,22 +134,7 @@ pub(crate) fn patch(w: &mut WorldLook, v: &Value, report: &mut Report) {
             .iter()
             .find(|a| a.0 == key)
             .map_or(key.as_str(), |a| a.1);
-        if id == "car_colors" {
-            match colors_of(value) {
-                Some(c) if c == w.car_colors => report.same += 1,
-                Some(c) => {
-                    report.changed.push(match c.len() {
-                        0 => "the cars have their random colours again".into(),
-                        1 => format!("the cars are {}", colors_text(&c)),
-                        _ => format!("the cars are {} in turn", colors_text(&c)),
-                    });
-                    w.car_colors = c;
-                }
-                None => report
-                    .skipped
-                    .push(format!("car_colors: {} is not a colour", brief(value))),
-            }
-        } else if id == "director" {
+        if id == "director" {
             match value.as_str().and_then(director_of) {
                 Some(s) if s == w.director => report.same += 1,
                 Some(s) => {
@@ -233,7 +171,7 @@ pub(crate) fn patch(w: &mut WorldLook, v: &Value, report: &mut Report) {
     }
 }
 
-/// `world`: the cars' colours, the strangers', the lights' and the artifacts' colour, the director's style.
+/// `world`: the strangers', the lights' and the artifacts' colour, the director's style.
 pub(crate) struct WorldSection;
 
 impl Section for WorldSection {
@@ -260,9 +198,8 @@ impl Section for WorldSection {
         }
         format!(
             "World colours now, under \"world\" (a colour name, \"#rrggbb\" or \"natural\" = as designed): \
-             {}. car_colors is a list the new cars take in turn (\"natural\": random paints); director: auto \
-             (the director adapts the dogs) or hunters, stalkers, lull, balanced (that style always). Example: \
-             {{\"world\": {{\"car_colors\": [\"red\", \"yellow\"], \"director\": \"lull\"}}}}\n",
+             {}. director: auto (the director adapts the dogs) or hunters, stalkers, lull, balanced (that \
+             style always). Example: {{\"world\": {{\"stranger_color\": \"red\", \"director\": \"lull\"}}}}\n",
             json(&p.tuning.world, true)
         )
     }
@@ -275,13 +212,12 @@ mod tests {
     use serde_json::json;
 
     /// Every field comes back from the document, saved (only the changes) and in full; the design writes
-    /// nothing; colours in turn keep their order; wrong values are skipped and named.
+    /// nothing; wrong values are skipped and named.
     #[test]
     fn world_round_trip() {
         let mut d = Design::default();
         assert_eq!(json(&d.tuning.world, false), Value::Null);
         let patch = json!({"world": {
-            "car_colors": "red and yellow and blue",
             "stranger_color": "white",
             "stranger_eyes": "#00ff80",
             "flashlight_color": "red",
@@ -294,14 +230,14 @@ mod tests {
         assert!(
             report
                 .changed
-                .contains(&"the cars are red, yellow and blue in turn".to_string())
+                .contains(&"the strangers are white".to_string())
         );
         assert!(
             report
                 .changed
                 .contains(&"the dogs play hunters now".to_string())
         );
-        assert_eq!(d.tuning.world.car_colors.len(), 3);
+        assert!(d.tuning.world.stranger_color.is_some());
         assert_eq!(d.tuning.world.director, Some(Style::Hunters));
         for full in [false, true] {
             let doc = document(&d.parts(), full);
@@ -310,14 +246,11 @@ mod tests {
             assert_eq!(e.tuning.world, d.tuning.world, "full {full}");
         }
         let saved = document(&d.parts(), false);
-        assert_eq!(
-            saved["world"]["car_colors"],
-            json!(["red", "yellow", "blue"])
-        );
+        assert_eq!(saved["world"]["stranger_color"], "white");
         assert_eq!(saved["world"]["director"], "hunters");
 
         // Back to the design, word by word; nothing left in the saved document.
-        let back = json!({"world": {"car_colors": "natural", "stranger_color": "natural",
+        let back = json!({"world": {"stranger_color": "natural",
             "stranger_eyes": "natural", "flashlight": "natural", "stick_color": "natural",
             "artifacts": "natural", "style": "auto"}});
         let report = apply(&back, &mut d.parts());
@@ -332,31 +265,24 @@ mod tests {
 
         // Wrong values change nothing and are named.
         let report = apply(
-            &json!({"world": {"car_colors": ["red", "plaid"], "director": "chess", "bogus": 1}}),
+            &json!({"world": {"stranger_color": "plaid", "director": "chess", "bogus": 1}}),
             &mut d.parts(),
         );
         assert_eq!(report.skipped.len(), 3, "{report:?}");
         assert_eq!(d.tuning.world, WorldLook::default());
     }
 
-    /// Colours in words, the director's words, the prompt only for a wish about the world.
+    /// The director's words, the prompt only for a wish about the world.
     #[test]
     fn world_words() {
-        let red = Color::srgb(0.85, 0.1, 0.1);
-        assert_eq!(colors_of(&json!("natural")), Some(Vec::new()));
-        assert_eq!(colors_of(&json!([])), Some(Vec::new()));
-        assert_eq!(colors_of(&json!("red, blue")).map(|c| c.len()), Some(2));
-        assert_eq!(colors_of(&json!(3)), None);
-        assert_eq!(colors_text(&[]), "");
-        assert!(!colors_text(&[red]).is_empty());
         assert_eq!(director_of("Stalkers"), Some(Some(Style::Stalkers)));
         assert_eq!(director_of("automatic"), Some(None));
         assert_eq!(director_of("normal"), Some(None));
         assert_eq!(director_of("balanced"), Some(Some(Style::Balanced)));
         assert_eq!(director_of("chess"), None);
         let mut d = Design::default();
-        let schema = WorldSection.schema(&d.parts(), "make the cars red");
-        assert!(schema.contains("car_colors"));
+        let schema = WorldSection.schema(&d.parts(), "make the strangers red");
+        assert!(schema.contains("stranger_color"));
         assert!(
             WorldSection
                 .schema(&d.parts(), "giant purple spiders")

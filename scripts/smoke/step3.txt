@@ -481,7 +481,6 @@ expect-doc /settings/towers 3
 expect-doc /city/form/max_floors 60
 wait 1
 expect-count boxes < 125000
-expect-count cars < 40
 dump
 tp 0 90 0
 look 45 -12

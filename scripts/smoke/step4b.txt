@@ -149,8 +149,6 @@ say explosive bullets
 expect-doc /settings/bullet_blast 1
 say explosions do not hurt me
 expect-doc /settings/self_damage false
-say cars do not explode
-expect-doc /settings/chain_reaction false
 say creatures from size 3 break walls
 expect-doc /settings/smash_size 3
 say moon gravity
