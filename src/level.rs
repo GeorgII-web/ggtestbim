@@ -2111,8 +2111,22 @@ fn regenerate(
     );
 }
 
-/// The mesh entities of these materials of a chunk are made anew from its parts (outdoor and indoor faces;
-/// a material with no faces left has none).
+/// The boxes of the parts of these materials by material, each with its faces that other parts cover
+/// (`carve::hidden_faces`: never seen, left out of the mesh).
+fn mesh_groups(parts: &[Part], mask: u32) -> Vec<Vec<(Aabb, u8)>> {
+    let all: Vec<Aabb> = parts.iter().map(|p| p.b).collect();
+    let hidden = carve::hidden_faces(&all, |i| mask & (1 << parts[i].mat.index()) != 0);
+    let mut groups: Vec<Vec<(Aabb, u8)>> = vec![Vec::new(); MATS];
+    for (p, h) in parts.iter().zip(hidden) {
+        if mask & (1 << p.mat.index()) != 0 {
+            groups[p.mat.index()].push((p.b, h));
+        }
+    }
+    groups
+}
+
+/// The mesh entities of these materials of a chunk are made anew from its parts (outdoor and indoor faces,
+/// covered faces left out; a material with no faces left has none).
 fn mesh_chunk(
     chunk: &mut Chunk,
     mask: u32,
@@ -2120,12 +2134,7 @@ fn mesh_chunk(
     meshes: &mut Assets<Mesh>,
     palette: &Palette,
 ) {
-    let mut groups: Vec<Vec<Aabb>> = vec![Vec::new(); MATS];
-    for p in &chunk.parts {
-        if mask & (1 << p.mat.index()) != 0 {
-            groups[p.mat.index()].push(p.b);
-        }
-    }
+    let groups = mesh_groups(&chunk.parts, mask);
     for (i, boxes) in groups.iter().enumerate() {
         if mask & (1 << i) == 0 {
             continue;
@@ -2198,9 +2207,11 @@ fn settle(
             }
             continue;
         }
-        let mut groups: Vec<Vec<Aabb>> = vec![Vec::new(); MATS];
-        for (b, m) in &body.parts {
-            groups[m.index()].push(*b);
+        let all: Vec<Aabb> = body.parts.iter().map(|(b, _)| *b).collect();
+        let hidden = carve::hidden_faces(&all, |_| true);
+        let mut groups: Vec<Vec<(Aabb, u8)>> = vec![Vec::new(); MATS];
+        for ((b, m), h) in body.parts.iter().zip(hidden) {
+            groups[m.index()].push((*b, h));
         }
         let children: Vec<Entity> = groups
             .iter()
@@ -2504,16 +2515,19 @@ fn indoor(rooms: &[Aabb], p: Vec3) -> bool {
 /// The faces of all boxes of one material that `keep` accepts (it gets a point 5 cm in front of the face
 /// center) as a single mesh, or None when no face is kept; UVs are world coordinates divided by the texture
 /// tile size.
-fn box_mesh(boxes: &[Aabb], scale: f32, keep: impl Fn(Vec3) -> bool) -> Option<Mesh> {
+fn box_mesh(boxes: &[(Aabb, u8)], scale: f32, keep: impl Fn(Vec3) -> bool) -> Option<Mesh> {
     let mut positions = Vec::with_capacity(boxes.len() * 24);
     let mut normals = Vec::with_capacity(boxes.len() * 24);
     let mut uvs = Vec::with_capacity(boxes.len() * 24);
     let mut indices: Vec<u32> = Vec::with_capacity(boxes.len() * 36);
-    for b in boxes {
+    for (b, hidden) in boxes {
         for a in 0..3 {
             // (b, c) are the face axes with b x c = a, so the corner order below is counter-clockwise from +a.
             let (ab, ac) = ((a + 1) % 3, (a + 2) % 3);
             for positive in [false, true] {
+                if hidden & carve::face_bit(a, positive) != 0 {
+                    continue;
+                }
                 let mut n = [0.0; 3];
                 n[a] = if positive { 1.0 } else { -1.0 };
                 if !keep(
@@ -5249,6 +5263,27 @@ mod tests {
         }
     }
 
+    /// Chunk meshes leave out the faces other parts cover: city chunks show far fewer faces (printed), and
+    /// building them stays quick.
+    #[test]
+    fn covered_faces_are_left_out() {
+        let (mut faces, mut hidden) = (0usize, 0usize);
+        let t = std::time::Instant::now();
+        for s in 0..6u64 {
+            let made = generate(s * 7919 + 1, IVec2::new(0, s as i32), &City::default());
+            let boxes: Vec<Aabb> = made.parts.iter().map(|(b, _)| *b).collect();
+            let h = carve::hidden_faces(&boxes, |_| true);
+            faces += boxes.len() * 6;
+            hidden += h.iter().map(|m| m.count_ones() as usize).sum::<usize>();
+        }
+        let ms = t.elapsed().as_secs_f32() * 1000.0 / 6.0;
+        println!(
+            "hidden faces: {hidden} of {faces} ({:.0} %), {ms:.1} ms a chunk",
+            100.0 * hidden as f32 / faces as f32
+        );
+        assert!(hidden * 5 > faces, "fewer than a fifth hidden");
+    }
+
     #[test]
     fn no_coplanar_visible_faces() {
         faces_apart(&City::default(), 60, "designed");
@@ -6056,16 +6091,11 @@ mod tests {
                 }
                 let (c, mask) = level.remesh.remove(0);
                 let ch = &level.chunks[&c];
-                for i in 0..MATS {
+                let groups = mesh_groups(&ch.parts, mask);
+                for (i, boxes) in groups.iter().enumerate() {
                     if mask & (1 << i) != 0 {
-                        let boxes: Vec<Aabb> = ch
-                            .parts
-                            .iter()
-                            .filter(|p| p.mat.index() == i)
-                            .map(|p| p.b)
-                            .collect();
                         for inside in [false, true] {
-                            std::hint::black_box(box_mesh(&boxes, 1.0, |f| {
+                            std::hint::black_box(box_mesh(boxes, 1.0, |f| {
                                 indoor(&ch.rooms, f) == inside
                             }));
                         }

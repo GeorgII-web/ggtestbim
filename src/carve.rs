@@ -210,6 +210,92 @@ impl Grid {
     }
 }
 
+/// A face's bit in a mask of hidden faces: axis `a` (0 x, 1 y, 2 z), its `positive` side or the other.
+pub(crate) fn face_bit(a: usize, positive: bool) -> u8 {
+    1 << (a * 2 + usize::from(positive))
+}
+
+/// How far a box must reach past a face's plane to cover it (m); a box that only touches the plane from the
+/// face's own side covers nothing.
+const COVER_DEPTH: f32 = 0.01;
+/// What is left of a face thinner than this (m) shows nothing.
+const COVER_LEFT: f32 = 0.001;
+/// Most pieces a face is cut into while its cover is taken off it; a face cut finer is kept.
+const COVER_PIECES: usize = 48;
+
+/// For each box the faces other boxes cover wholly (touching it or overlapping it, alone or together), as a
+/// mask of `face_bit`s: a covered face never shows (the world is opaque), so a mesh leaves it out. Only the
+/// boxes `want` says yes to are looked at (the others get 0).
+pub(crate) fn hidden_faces(boxes: &[Aabb], want: impl Fn(usize) -> bool) -> Vec<u8> {
+    let mut out = vec![0u8; boxes.len()];
+    if boxes.len() < 2 {
+        return out;
+    }
+    let mut grid = Grid::new(boxes);
+    let mut near = Vec::new();
+    for (i, b) in boxes.iter().enumerate() {
+        if !want(i) {
+            continue;
+        }
+        for a in 0..3 {
+            let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+            for positive in [false, true] {
+                let c = if positive { b.max[a] } else { b.min[a] };
+                let mut probe = *b;
+                probe.min[a] = c - TOUCH;
+                probe.max[a] = c + TOUCH;
+                grid.near(&probe, &mut near);
+                let mut left = vec![[b.min[u], b.max[u], b.min[v], b.max[v]]];
+                for &j in &near {
+                    let o = &boxes[j as usize];
+                    let beyond = if positive {
+                        o.min[a] <= c + TOUCH && o.max[a] >= c + COVER_DEPTH
+                    } else {
+                        o.max[a] >= c - TOUCH && o.min[a] <= c - COVER_DEPTH
+                    };
+                    if j as usize == i || !beyond {
+                        continue;
+                    }
+                    left = take_rect(left, [o.min[u], o.max[u], o.min[v], o.max[v]]);
+                    if left.is_empty() || left.len() > COVER_PIECES {
+                        break;
+                    }
+                }
+                if left.is_empty() {
+                    out[i] |= face_bit(a, positive);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What is left of the rectangles (u from, u to, v from, v to) when `r` is taken off them: up to four pieces
+/// round the overlap of each; pieces thinner than `COVER_LEFT` are dropped.
+fn take_rect(rects: Vec<[f32; 4]>, r: [f32; 4]) -> Vec<[f32; 4]> {
+    let mut out = Vec::with_capacity(rects.len() + 3);
+    for q in rects {
+        let (u0, u1) = (q[0].max(r[0]), q[1].min(r[1]));
+        let (v0, v1) = (q[2].max(r[2]), q[3].min(r[3]));
+        if u1 - u0 <= COVER_LEFT || v1 - v0 <= COVER_LEFT {
+            out.push(q);
+            continue;
+        }
+        let pieces = [
+            [q[0], u0, q[2], q[3]],
+            [u1, q[1], q[2], q[3]],
+            [u0, u1, q[2], v0],
+            [u0, u1, v1, q[3]],
+        ];
+        out.extend(
+            pieces
+                .into_iter()
+                .filter(|p| p[1] - p[0] > COVER_LEFT && p[3] - p[2] > COVER_LEFT),
+        );
+    }
+    out
+}
+
 /// The cells of a `Grid`: its low corner, cell size and cells per axis.
 #[derive(Clone, Copy)]
 struct Cells {
@@ -384,6 +470,70 @@ mod tests {
             min: Vec3::from_array(min),
             max: Vec3::from_array(max),
         }
+    }
+
+    /// Faces pressed against other boxes are hidden (alone or by several boxes together, also inside an
+    /// overlap); faces only partly covered, or touching at an edge, show.
+    #[test]
+    fn covered_faces_are_hidden() {
+        let x = |positive| face_bit(0, positive);
+        let y = |positive| face_bit(1, positive);
+        // Two cubes side by side: the faces between them.
+        let h = hidden_faces(
+            &[
+                bx([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+                bx([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]),
+            ],
+            |_| true,
+        );
+        assert_eq!(h, vec![x(true), x(false)]);
+        // A small box on a slab: its underside; the slab's top shows round it.
+        let h = hidden_faces(
+            &[
+                bx([0.0, -1.0, 0.0], [10.0, 0.0, 10.0]),
+                bx([4.0, 0.0, 4.0], [5.0, 1.0, 5.0]),
+            ],
+            |_| true,
+        );
+        assert_eq!(h, vec![0, y(false)]);
+        // A slab under two halves that meet: its top is covered by both together.
+        let h = hidden_faces(
+            &[
+                bx([0.0, -1.0, 0.0], [2.0, 0.0, 1.0]),
+                bx([0.0, 0.0, 0.0], [1.0, 3.0, 1.0]),
+                bx([1.0, 0.0, 0.0], [2.0, 3.0, 1.0]),
+            ],
+            |_| true,
+        );
+        assert_eq!(h[0], y(true));
+        // A box inside another: all of it.
+        let h = hidden_faces(
+            &[
+                bx([0.0, 0.0, 0.0], [4.0, 4.0, 4.0]),
+                bx([1.0, 1.0, 1.0], [2.0, 2.0, 2.0]),
+            ],
+            |_| true,
+        );
+        assert_eq!((h[0], h[1]), (0, 0b11_1111));
+        // Touching only along an edge, or half covered: nothing.
+        let h = hidden_faces(
+            &[
+                bx([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+                bx([1.0, 1.0, 0.0], [2.0, 2.0, 1.0]),
+                bx([-1.0, 0.5, 0.0], [0.0, 1.5, 1.0]),
+            ],
+            |_| true,
+        );
+        assert_eq!(h[0] & (x(true) | y(true) | x(false)), 0);
+        // Only the boxes asked for.
+        let h = hidden_faces(
+            &[
+                bx([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+                bx([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]),
+            ],
+            |i| i == 1,
+        );
+        assert_eq!(h, vec![0, x(false)]);
     }
 
     /// A small seeded random generator for the tests.
