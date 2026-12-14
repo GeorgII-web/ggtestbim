@@ -17,7 +17,7 @@ pub(crate) struct Def {
     pub(crate) meaning: &'static str,
 }
 
-pub(crate) const COUNT: usize = 274;
+pub(crate) const COUNT: usize = 278;
 
 pub(crate) static DEFS: [Def; COUNT] = [
     Def {
@@ -2181,20 +2181,20 @@ pub(crate) static DEFS: [Def; COUNT] = [
         meaning: "Horizontal distance from the player within which clouds live.",
     },
     Def {
-        id: "dogs_size_bite",
-        default: 1.0,
-        lo: 0.0,
-        hi: 4.0,
+        id: "dogs_mini_size",
+        default: 0.3,
+        lo: 0.05,
+        hi: 1.0,
         whole: false,
-        meaning: "How much a creature's size makes its bites harder: bite × bulk^SIZE_BITE (bulk: its body against a designed dog of size 1, 0.2 to 8; 0 = size does not matter).",
+        meaning: "At or below this size a creature is mini: any hit kills it, MINI_SWARM of them kill in MINI_KILL s.",
     },
     Def {
-        id: "dogs_size_health",
-        default: 1.0,
-        lo: 0.0,
-        hi: 4.0,
+        id: "dogs_huge_size",
+        default: 3.0,
+        lo: 1.0,
+        hi: 30.0,
         whole: false,
-        meaning: "How much a creature's size gives it health: hit points × bulk^SIZE_HEALTH (0.1 to 10 times; 0 = size does not matter).",
+        meaning: "At or above this size a creature is huge: HUGE_HEALTH times the health, one bite kills.",
     },
     Def {
         id: "dogs_size_speed",
@@ -2205,12 +2205,44 @@ pub(crate) static DEFS: [Def; COUNT] = [
         meaning: "How much a creature's size slows it: speed × bulk^-SIZE_SPEED (small ones fast, big ones slow; 0.35 to 3 times; 0 = size does not matter).",
     },
     Def {
-        id: "dogs_solo_bulk",
-        default: 2.0,
+        id: "dogs_solo_size",
+        default: 4.0,
         lo: 0.0,
-        hi: 8.0,
+        hi: 30.0,
         whole: false,
-        meaning: "A creature at least this big against a designed dog always comes alone (and the biggest of several kinds too); between 1 and this its packs shrink by its bulk; 0 = packs as designed.",
+        meaning: "At or above this size a creature comes alone; packs are divided by size (0 = as designed).",
+    },
+    Def {
+        id: "dogs_huge_health",
+        default: 10.0,
+        lo: 1.0,
+        hi: 40.0,
+        whole: false,
+        meaning: "Health factor of a huge creature.",
+    },
+    Def {
+        id: "dogs_mini_health",
+        default: 0.004,
+        lo: 0.001,
+        hi: 1.0,
+        whole: false,
+        meaning: "Health factor of a mini creature (any hit kills).",
+    },
+    Def {
+        id: "dogs_mini_swarm",
+        default: 30.0,
+        lo: 1.0,
+        hi: 100.0,
+        whole: true,
+        meaning: "Biggest swarm of mini creatures; that many kill the player in MINI_KILL s.",
+    },
+    Def {
+        id: "dogs_mini_kill",
+        default: 60.0,
+        lo: 5.0,
+        hi: 600.0,
+        whole: false,
+        meaning: "Seconds a full swarm of mini creatures needs to kill the player.",
     },
 ];
 
@@ -2484,10 +2516,14 @@ pub(crate) const ARTIFACTS_LUMENS: usize = 266;
 pub(crate) const ROPES_RANGE: usize = 267;
 pub(crate) const ROPES_MIN_LENGTH: usize = 268;
 pub(crate) const CLOUDS_RANGE: usize = 269;
-pub(crate) const DOGS_SIZE_BITE: usize = 270;
-pub(crate) const DOGS_SIZE_HEALTH: usize = 271;
+pub(crate) const DOGS_MINI_SIZE: usize = 270;
+pub(crate) const DOGS_HUGE_SIZE: usize = 271;
 pub(crate) const DOGS_SIZE_SPEED: usize = 272;
-pub(crate) const DOGS_SOLO_BULK: usize = 273;
+pub(crate) const DOGS_SOLO_SIZE: usize = 273;
+pub(crate) const DOGS_HUGE_HEALTH: usize = 274;
+pub(crate) const DOGS_MINI_HEALTH: usize = 275;
+pub(crate) const DOGS_MINI_SWARM: usize = 276;
+pub(crate) const DOGS_MINI_KILL: usize = 277;
 
 static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(30.0)),
@@ -2760,10 +2796,14 @@ static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(60.0)),
     AtomicU32::new(f32::to_bits(3.0)),
     AtomicU32::new(f32::to_bits(320.0)),
-    AtomicU32::new(f32::to_bits(1.0)),
-    AtomicU32::new(f32::to_bits(1.0)),
+    AtomicU32::new(f32::to_bits(0.3)),
+    AtomicU32::new(f32::to_bits(3.0)),
     AtomicU32::new(f32::to_bits(0.5)),
-    AtomicU32::new(f32::to_bits(2.0)),
+    AtomicU32::new(f32::to_bits(4.0)),
+    AtomicU32::new(f32::to_bits(10.0)),
+    AtomicU32::new(f32::to_bits(0.004)),
+    AtomicU32::new(f32::to_bits(30.0)),
+    AtomicU32::new(f32::to_bits(60.0)),
 ];
 
 /// The value of parameter `i`.

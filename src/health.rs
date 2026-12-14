@@ -18,6 +18,10 @@ impl Plugin for HealthPlugin {
     }
 }
 
+/// A hit smaller than this (a tiny creature's nibble) only flashes faintly; such nibbles are heard at most
+/// every `NIBBLE_GAP` s.
+const NIBBLE: f32 = 2.0;
+const NIBBLE_GAP: f32 = 0.6;
 #[allow(non_snake_case)]
 #[inline]
 fn REGEN() -> f32 {
@@ -126,6 +130,7 @@ fn health(
     mut sound: ResMut<SoundQueue>,
     tuning: Res<crate::tuning::Tuning>,
     mut state: Local<(f32, f32, Option<f32>)>,
+    mut nibbles: Local<(f32, f32)>,
 ) {
     let dt = time.delta_secs();
     // (last health, flash, seconds dead)
@@ -147,9 +152,24 @@ fn health(
         }
         return;
     }
+    // A real hit flashes and is heard at once; the nibbles of tiny creatures (below `NIBBLE` a hit) add up
+    // to a faint flash and a soft sound at most every `NIBBLE_GAP` s.
+    let (nibbled, gap) = &mut *nibbles;
+    *gap -= dt;
     if player.health < *last {
-        *flash = ((*last - player.health) / 30.0).clamp(0.25, 0.7);
-        sound.play(Sfx::Hurt, None, 0.7);
+        let hit = *last - player.health;
+        if hit >= NIBBLE {
+            *flash = (hit / 30.0).clamp(0.25, 0.7);
+            sound.play(Sfx::Hurt, None, 0.7);
+        } else {
+            *nibbled += hit;
+            *flash = flash.max((*nibbled / 30.0).clamp(0.03, 0.2));
+            if *gap <= 0.0 {
+                *gap = NIBBLE_GAP;
+                sound.play(Sfx::Hurt, None, 0.2);
+                *nibbled = 0.0;
+            }
+        }
     }
     if player.health <= 0.0 {
         *dead = Some(0.0);

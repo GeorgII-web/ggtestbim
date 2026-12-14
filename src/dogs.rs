@@ -1123,9 +1123,12 @@ struct Form {
     /// How hard its bites hit other creatures, players and strangers: its body's real size against a dog
     /// (`Extent::bulk`: a bear of size 1 bites harder than a rat of size 1; big ones kill small ones fast).
     fight: f32,
-    /// How hard its bites and leaps hit the player for its size (`by_size`).
-    harm: f32,
-    /// Big enough to live alone (`solo`): it never joins a pack and attacks by itself.
+    /// Where its size stands between mini (−1) and huge (1), a creature of size 1 at 0 (`tier`): what its
+    /// bites do to the player (`bite_by_tier`), and one bite of a huge one kills anybody.
+    tier: f32,
+    /// How far apart its pack keeps against a designed dog: its span × size.
+    gap: f32,
+    /// Big enough to live alone (`SOLO_SIZE`): it never joins a pack and attacks by itself.
     solo: bool,
 }
 
@@ -1145,7 +1148,8 @@ impl Default for Form {
             paws: true,
             hover: 0.0,
             fight: 1.0,
-            harm: 1.0,
+            tier: 0.0,
+            gap: 1.0,
             solo: false,
         }
     }
@@ -1153,13 +1157,13 @@ impl Default for Form {
 
 #[allow(non_snake_case)]
 #[inline]
-fn SIZE_BITE() -> f32 {
-    crate::params::get(crate::params::DOGS_SIZE_BITE)
+fn MINI_SIZE() -> f32 {
+    crate::params::get(crate::params::DOGS_MINI_SIZE)
 }
 #[allow(non_snake_case)]
 #[inline]
-fn SIZE_HEALTH() -> f32 {
-    crate::params::get(crate::params::DOGS_SIZE_HEALTH)
+fn HUGE_SIZE() -> f32 {
+    crate::params::get(crate::params::DOGS_HUGE_SIZE)
 }
 #[allow(non_snake_case)]
 #[inline]
@@ -1168,64 +1172,103 @@ fn SIZE_SPEED() -> f32 {
 }
 #[allow(non_snake_case)]
 #[inline]
-fn SOLO_BULK() -> f32 {
-    crate::params::get(crate::params::DOGS_SOLO_BULK)
+fn SOLO_SIZE() -> f32 {
+    crate::params::get(crate::params::DOGS_SOLO_SIZE)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn HUGE_HEALTH() -> f32 {
+    crate::params::get(crate::params::DOGS_HUGE_HEALTH)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn MINI_HEALTH() -> f32 {
+    crate::params::get(crate::params::DOGS_MINI_HEALTH)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn MINI_SWARM() -> f32 {
+    crate::params::get(crate::params::DOGS_MINI_SWARM)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn MINI_KILL() -> f32 {
+    crate::params::get(crate::params::DOGS_MINI_KILL)
 }
 
-/// What size makes of a creature, as factors on its kind and the settings: bigger ones bite harder, have
-/// more health and are slower; small ones are fast and weaker in everything else.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct BySize {
-    bite: f32,
-    health: f32,
-    speed: f32,
-}
-
-/// The factors of a creature of this `bulk` (its body against a designed dog of size 1, `Extent::bulk`).
-fn by_size(bulk: f32) -> BySize {
-    let bulk = bulk.max(0.01);
-    BySize {
-        bite: bulk.clamp(0.2, 8.0).powf(SIZE_BITE()),
-        health: bulk.powf(SIZE_HEALTH()).clamp(0.1, 10.0),
-        speed: bulk.powf(-SIZE_SPEED()).clamp(0.35, 3.0),
-    }
-}
-
-/// Whether kind `i` comes alone, from every kind's bulk: one at least `SOLO_BULK` big, or the biggest of
-/// several kinds (`SOLO_BULK` 0: none).
-fn solo(bulks: &[f32], i: usize) -> bool {
-    let at = SOLO_BULK();
-    at > 0.0
-        && (bulks[i] >= at
-            || (bulks.len() > 1
-                && bulks
-                    .iter()
-                    .enumerate()
-                    .all(|(j, &b)| j == i || b < bulks[i])))
-}
-
-/// A pack of `n` for a kind this big: one when it comes alone, fewer by its bulk when bigger than a dog.
-fn pack_by_size(n: u32, bulk: f32, alone: bool) -> u32 {
-    if alone {
-        1
-    } else if bulk > 1.0 && SOLO_BULK() > 0.0 {
-        ((n as f32 / bulk).round() as u32).max(1)
+/// Where a creature of this size (its own × its kind's × the setting) stands: −1 at `MINI_SIZE` and below
+/// (mini), 0 at size 1, 1 at `HUGE_SIZE` and above (huge), on a log scale between.
+fn tier(size: f32) -> f32 {
+    let size = size.max(1e-3);
+    if size >= 1.0 {
+        (size.ln() / HUGE_SIZE().max(1.001).ln()).min(1.0)
     } else {
-        n
+        -(size.ln() / MINI_SIZE().clamp(1e-3, 0.999).ln()).min(1.0)
     }
 }
 
-/// Every kind's bulk at its own size and the size setting (its creatures' own sizes aside).
-fn kind_bulks(kinds: &[creatures::Kind], tuning: &Tuning) -> Vec<f32> {
-    kinds
-        .iter()
-        .map(|k| {
-            k.body
-                .extent()
-                .bulk((k.size * tuning.get(Knob::Size)).clamp(SCALE.0, SCALE.1))
-        })
-        .collect()
+/// A factor that is `mini` at tier −1, 1 at tier 0 and `huge` at tier 1, on a log scale between.
+fn blend(tier: f32, mini: f32, huge: f32) -> f32 {
+    if tier >= 0.0 {
+        huge.max(1e-6).powf(tier.min(1.0))
+    } else {
+        mini.max(1e-6).powf((-tier).min(1.0))
+    }
 }
+
+/// The health factor of a tier: `MINI_HEALTH` for a mini creature (any hit kills it), `HUGE_HEALTH` for a
+/// huge one.
+fn health_by_tier(tier: f32) -> f32 {
+    blend(tier, MINI_HEALTH(), HUGE_HEALTH())
+}
+
+/// A bite on the player: `dog` at tier 0 (a designed bite with all its factors: traits, night, setting,
+/// kind), `swarm` at tier −1 (`swarm_bite`), at least `kill` (the player's whole health) at tier 1; on a log
+/// scale between. No bite stays none.
+fn bite_by_tier(tier: f32, dog: f32, swarm: f32, kill: f32) -> f32 {
+    if dog <= 0.0 || dog.is_nan() {
+        return 0.0;
+    }
+    if tier >= 1.0 {
+        return kill.max(dog);
+    }
+    let to = if tier >= 0.0 { kill } else { swarm }.max(1e-6);
+    let t = tier.abs();
+    (dog.ln() * (1.0 - t) + to.ln() * t).exp()
+}
+
+/// The bite of a mini creature for a player of `health`: a swarm of `MINI_SWARM` biting every `BITE_EVERY`
+/// kills in `MINI_KILL` s (times the bite setting and its kind's bite).
+fn swarm_bite(health: f32) -> f32 {
+    health * BITE_EVERY() / (MINI_SWARM() * MINI_KILL()).max(1e-3)
+}
+
+/// The speed factor of a creature of this `bulk` (its body against a designed dog of size 1,
+/// `Extent::bulk`): small ones fast, big ones slow.
+fn speed_by_bulk(bulk: f32) -> f32 {
+    bulk.max(0.01).powf(-SIZE_SPEED()).clamp(0.35, 3.0)
+}
+
+/// A pack of `n` creatures of this size: more of smaller ones (at most `MINI_SWARM`), fewer of bigger ones,
+/// one from `SOLO_SIZE` on (0: packs as designed).
+fn pack_by_size(n: u32, size: f32) -> u32 {
+    let solo = SOLO_SIZE();
+    if solo <= 0.0 {
+        n
+    } else if size >= solo {
+        1
+    } else {
+        ((n as f32 / size.max(0.01)).round() as u32).clamp(1, n.max(MINI_SWARM() as u32))
+    }
+}
+
+/// How far apart a pack of this body and size keeps, against a designed dog.
+fn pack_gap(extent: &creatures::Extent, scale: f32) -> f32 {
+    (extent.span.max(extent.reach) * scale / DOG_REACH).clamp(0.1, 40.0)
+}
+
+/// A bite of a huge creature on another creature, player or stranger: more than anybody's health.
+const KILL: f32 = 1.0e6;
 
 /// The scale a creature is drawn and measured in stays in here, whatever its own size, its kind's and the
 /// size setting multiply to.
@@ -1312,6 +1355,9 @@ pub(crate) struct Dog {
     /// Its natural colour (an index into the species' palette, varied by a factor) and own size.
     fur: (u32, f32),
     size: f32,
+    /// Its own size when it was born (its strength's): the size tier counts its kind's size and what rays
+    /// did to it, not its own build.
+    born: f32,
     /// The health factor its hit points were scaled by, and the look it is built in (rebuilt on a change).
     health_factor: f32,
     dressed: Option<Look>,
@@ -1775,7 +1821,8 @@ fn spawn_dogs(
         return;
     };
     let kind = &kinds[i];
-    let bulks = kind_bulks(kinds, &tuning);
+    let kind_size = (kind.size * tuning.get(Knob::Size)).clamp(SCALE.0, SCALE.1);
+    let gap = pack_gap(&kind.body.extent(), kind_size);
     let kind_roll = rng.unit();
     let side_roll = rng.unit();
     if let Some((p, along_z)) = street_spot(&level, eye, rng, SPAWN_DIST()) {
@@ -1799,11 +1846,11 @@ fn spawn_dogs(
             * kind.pack)
             .round() as u32)
             .max(1);
-        // Big ones come in smaller packs, the biggest alone.
-        let n = pack_by_size(n, bulks[i], solo(&bulks, i));
+        // Big ones come in smaller packs, the biggest alone; small ones in swarms, closer together.
+        let n = pack_by_size(n, kind_size);
         let heading = rng.range(0.0, std::f32::consts::TAU);
         for i in 0..n {
-            let off = (i as f32 - n as f32 / 2.0) * 1.6;
+            let off = (i as f32 - n as f32 / 2.0) * 1.6 * gap;
             let mut q = p + if along_z {
                 Vec3::Z * off
             } else {
@@ -2012,6 +2059,7 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
             flee: 0.0,
             fur: (rng.below(64), rng.range(0.8, 1.2)),
             size,
+            born: size,
             health_factor: 1.0,
             dressed: None,
             sides_seen: None,
@@ -2061,12 +2109,6 @@ fn dress_dogs(
         bulks.0 = kinds.iter().map(|k| k.body).collect();
         bulks.1 = kinds.iter().map(|k| k.body.extent().bulk(1.0)).collect();
     }
-    let size_knob = tuning.get(Knob::Size);
-    let kind_bulks: Vec<f32> = kinds
-        .iter()
-        .zip(&bulks.1)
-        .map(|(k, b)| b * (k.size * size_knob).clamp(SCALE.0, SCALE.1))
-        .collect();
     // The kinds a side wish was about: their creatures drop the side they were called as.
     let turned = std::mem::take(&mut orders.bypass_change_detection().turned);
     for (e, mut dog, mut tf, mut body, mut blip, mut sided) in &mut dogs {
@@ -2102,12 +2144,12 @@ fn dress_dogs(
             None => kind.body.extent().bulk(1.0),
         };
         let bulk = unit * scale;
-        let size = by_size(bulk);
+        let rank = tier(kind.size * tuning.get(Knob::Size) * dog.size / dog.born.max(1e-3));
         let look = Look {
             body: kind.body,
             role,
             scale,
-            health: tuning.get(Knob::DogHealth) * kind.health * size.health,
+            health: tuning.get(Knob::DogHealth) * kind.health * health_by_tier(rank),
         };
         if dog.dressed != Some(look) {
             dog.dressed = Some(look);
@@ -2182,7 +2224,7 @@ fn dress_dogs(
         // tall it stands and how it sounds against a designed dog of size 1.
         let tall = dog.extent.top * scale;
         dog.form = Form {
-            speed: kind.speed * size.speed,
+            speed: kind.speed * speed_by_bulk(bulk),
             bite: kind.bite,
             sight: kind.sight,
             smart: kind.smart,
@@ -2194,8 +2236,9 @@ fn dress_dogs(
             paws: look.body.get(BodyField::Legs) > 0.0 && look.body.get(BodyField::Hover) == 0.0,
             hover: look.body.get(BodyField::Hover),
             fight: bulk.clamp(0.2, 8.0),
-            harm: size.bite,
-            solo: at.is_some_and(|i| solo(&kind_bulks, i)),
+            tier: rank,
+            gap: pack_gap(&dog.extent, scale),
+            solo: SOLO_SIZE() > 0.0 && scale >= SOLO_SIZE(),
         };
     }
 }
@@ -2961,14 +3004,14 @@ fn run_dogs(
                 tf.translation = next;
             }
             if hit {
-                player.hurt(
-                    BITE_DAMAGE()
-                        * traits.bite()
-                        * LEAP_DAMAGE()
-                        * tuning.get(Knob::DogBite)
-                        * form.bite
-                        * form.harm,
-                );
+                let k = tuning.get(Knob::DogBite) * form.bite;
+                let health = player.max_health();
+                player.hurt(bite_by_tier(
+                    form.tier,
+                    BITE_DAMAGE() * traits.bite() * LEAP_DAMAGE() * k,
+                    swarm_bite(health) * k,
+                    health,
+                ));
                 sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
                 dog.bite_in = BITE_EVERY();
             }
@@ -3131,7 +3174,7 @@ fn run_dogs(
                 if let Some((sum, n)) = pack_pos.get(&dog.pack) {
                     let to = *sum / *n - pos;
                     let flat = Vec3::new(to.x, 0.0, to.z);
-                    if flat.length() > COHESION() {
+                    if flat.length() > COHESION() * form.gap.sqrt().max(form.gap * 0.5) {
                         want = (want + flat.normalize() * 1.5).normalize();
                     }
                 }
@@ -3286,8 +3329,11 @@ fn run_dogs(
                                 } else {
                                     tuning.get(Knob::DogBite)
                                 };
-                                let damage =
-                                    BITE_DAMAGE() * traits.strength * k * form.bite * form.fight;
+                                let damage = if form.tier >= 1.0 && k > 0.0 {
+                                    KILL
+                                } else {
+                                    BITE_DAMAGE() * traits.strength * k * form.bite * form.fight
+                                };
                                 match where_is.get(&foe) {
                                     Some((_, Group::Creature, _)) => bites.push((foe, damage, me)),
                                     _ => hits.0.push((foe, damage, Attacker::Ent(me))),
@@ -3594,8 +3640,9 @@ fn run_dogs(
             for p in &positions {
                 let d = Vec3::new(pos.x - p.x, 0.0, pos.z - p.z);
                 let l = d.length();
-                if l > 0.01 && l < SPACING() {
-                    want = (want + d / l * (SPACING() - l)).normalize_or_zero();
+                let apart = SPACING() * form.gap;
+                if l > 0.01 && l < apart {
+                    want = (want + d / l * (apart - l)).normalize_or_zero();
                 }
             }
         }
@@ -3614,10 +3661,17 @@ fn run_dogs(
         // A hostile creature bites the player (not when alone), else a foe next to it: a pet, a friend, another
         // player (a quick look now and then).
         if role == Role::Enemy && dog.bite_in <= 0.0 && dog.flee <= 0.0 {
-            let bite = BITE_DAMAGE() * traits.bite() * tuning.get(Knob::DogBite) * form.bite;
+            let k = tuning.get(Knob::DogBite) * form.bite;
+            let bite = BITE_DAMAGE() * traits.bite() * k;
             if !alone && !player.dead && flat < bite_range && rise < up && rise > -down {
                 dog.bite_in = BITE_EVERY();
-                player.hurt(bite * form.harm);
+                let health = player.max_health();
+                player.hurt(bite_by_tier(
+                    form.tier,
+                    bite,
+                    swarm_bite(health) * k,
+                    health,
+                ));
                 sound.play_pitched(Sfx::Bite, Some(pos), 1.0, form.pitch);
             } else if let Some(&(it, _, group, _, _)) = beings.iter().find(|b| {
                 b.0 != me
@@ -3626,7 +3680,11 @@ fn run_dogs(
                     && (b.1.y - pos.y).abs() < down
             }) {
                 dog.bite_in = BITE_EVERY();
-                let damage = bite * form.fight;
+                let damage = if form.tier >= 1.0 {
+                    KILL
+                } else {
+                    bite * form.fight
+                };
                 if group == Group::Creature {
                     bites.push((it, damage, me));
                 } else {
@@ -3866,50 +3924,55 @@ fn dog_death(
 mod tests {
     use super::*;
 
-    /// Size as designed: a dog of size 1 is as designed; bigger ones bite harder, have more health and are
-    /// slower, small ones are fast and weak; the biggest kind and any twice a dog's size come alone, a bigger
-    /// one in a smaller pack.
+    /// Size tiers: a creature of size 1 as designed; a mini one dies from any hit and a swarm of
+    /// `MINI_SWARM` kills the player in `MINI_KILL` s; a huge one has `HUGE_HEALTH` times the health and one
+    /// bite kills; between them on a log scale. Big ones come in small packs, the biggest alone, small ones in
+    /// swarms; a pack keeps apart by its size; small ones are fast, big ones slow.
     #[test]
-    fn size_makes_strong_or_fast() {
-        let dog = by_size(1.0);
+    fn size_tiers() {
+        assert_eq!(tier(1.0), 0.0);
+        assert_eq!((tier(0.3), tier(0.05)), (-1.0, -1.0));
+        assert_eq!((tier(3.0), tier(30.0)), (1.0, 1.0));
+        let (small, big) = (tier(0.6), tier(2.0));
+        assert!(-1.0 < small && small < 0.0 && 0.0 < big && big < 1.0);
+        assert!((health_by_tier(0.0) - 1.0).abs() < 1e-6);
+        assert!((health_by_tier(1.0) - 10.0).abs() < 1e-4);
+        let (h_small, h_big) = (health_by_tier(small), health_by_tier(big));
+        assert!(MINI_HEALTH() < h_small && h_small < 1.0 && 1.0 < h_big && h_big < 10.0);
+        // The toughest mini creature (most health, strongest, at night) still dies from a hit of 1.
+        let toughest = HEALTH().1 * STRENGTH().1 * 1.2 * health_by_tier(-1.0);
+        assert!(toughest < 1.0, "{toughest}");
+        // Bites on the player: a dog's as designed, a mini one's a swarm's share, a huge one's a kill.
+        let (dog, swarm, kill) = (12.0, swarm_bite(100.0), 100.0);
+        assert!((bite_by_tier(0.0, dog, swarm, kill) - dog).abs() < 1e-4);
+        assert!((bite_by_tier(-1.0, dog, swarm, kill) - swarm).abs() < 1e-6);
+        assert!(bite_by_tier(1.0, dog, swarm, kill) >= kill);
         assert_eq!(
-            dog,
-            BySize {
-                bite: 1.0,
-                health: 1.0,
-                speed: 1.0
-            }
+            bite_by_tier(1.0, 0.0, swarm, kill),
+            0.0,
+            "no bite stays none"
         );
-        let (big, small) = (by_size(4.0), by_size(0.25));
+        let mid = bite_by_tier(big, dog, swarm, kill);
+        assert!(dog < mid && mid < kill, "{mid}");
+        let killed = swarm * MINI_SWARM() * MINI_KILL() / BITE_EVERY();
         assert!(
-            big.bite > 3.0 && big.health > 3.0 && big.speed < 0.6,
-            "{big:?}"
+            (killed - 100.0).abs() < 0.01,
+            "a swarm kills in MINI_KILL: {killed}"
         );
-        assert!(
-            small.bite < 0.3 && small.health < 0.3 && small.speed > 1.9,
-            "{small:?}"
-        );
-        let (huge, nano) = (by_size(1000.0), by_size(0.0));
-        assert!(
-            huge.bite <= 8.0 && huge.health <= 10.0 && huge.speed >= 0.35,
-            "{huge:?}"
-        );
-        assert!(
-            nano.bite >= 0.2 && nano.health >= 0.1 && nano.speed <= 3.0,
-            "{nano:?}"
-        );
-        // One kind of dogs: packs; a rat and a bear: the bear alone; a giant of one kind: alone.
-        assert!(!solo(&[1.0], 0));
-        assert!(solo(&[0.5, 1.4], 1) && !solo(&[0.5, 1.4], 0));
-        assert!(
-            !solo(&[1.4, 1.4], 0),
-            "two of one size: none is the biggest"
-        );
-        assert!(solo(&[2.5], 0));
-        assert_eq!(pack_by_size(4, 1.0, false), 4);
-        assert_eq!(pack_by_size(4, 0.3, false), 4);
-        assert_eq!(pack_by_size(4, 1.6, false), 3);
-        assert_eq!(pack_by_size(4, 1.6, true), 1);
+        // Packs: more of small ones (a swarm at most), fewer of big ones, a colossal one alone.
+        assert_eq!(pack_by_size(3, 1.0), 3);
+        assert_eq!(pack_by_size(3, 0.1), 30);
+        assert_eq!(pack_by_size(6, 0.1), 30, "a swarm at most");
+        assert_eq!(pack_by_size(3, 0.3), 10);
+        assert_eq!(pack_by_size(3, 2.0), 2);
+        assert_eq!(pack_by_size(3, 3.0), 1);
+        assert_eq!(pack_by_size(6, 8.0), 1, "colossal alone");
+        assert!(speed_by_bulk(4.0) < 0.6 && speed_by_bulk(0.25) > 1.9);
+        let e = creatures::Body::preset(creatures::Species::Dog).extent();
+        let gap = pack_gap(&e, 1.0);
+        assert!((0.8..1.3).contains(&gap), "{gap}");
+        assert!((pack_gap(&e, 0.1) - gap * 0.1).abs() < 1e-3);
+        assert!(pack_gap(&e, 8.0) > 6.0);
     }
 
     /// Crumbs are found by id after old ones are dropped from the front.
