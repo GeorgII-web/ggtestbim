@@ -29,7 +29,7 @@
 //!   smartness, teamwork share, ropes, night hiding, size: 0.5-3 times the body, its hit box, its eyes' and its
 //!   gun's height, read live every frame).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use bevy::light::NotShadowCaster;
@@ -69,6 +69,7 @@ impl Plugin for RivalsPlugin {
                     collect_spots,
                     spawn_rivals,
                     take_strikes,
+                    answer_deeds.after(crate::deeds::note_deeds),
                     plan_squad,
                     think,
                     effects,
@@ -519,6 +520,13 @@ pub(crate) struct RivalIntel {
     pub(crate) angry: bool,
 }
 
+impl Rival {
+    /// Whether the player's shots made it an enemy (`deeds`: killing it is no save).
+    pub(crate) fn provoked(&self) -> bool {
+        self.provoked
+    }
+}
+
 impl RivalIntel {
     /// The rivals in words for the watch's facts.
     pub(crate) fn text(&self) -> String {
@@ -789,11 +797,11 @@ fn rival_gun(w: Option<&crate::arsenal::WeaponDef>) -> RivalGun {
 /// Sizes do not change.
 fn take_strikes(
     mut struck: MessageReader<crate::targets::Struck>,
-    mut rivals: Query<(&mut Rival, &mut Shootable), Without<Killed>>,
+    mut rivals: Query<(&mut Rival, &mut Shootable, &Sided), Without<Killed>>,
 ) {
     use crate::targets::Strike;
     for s in struck.read() {
-        let Ok((mut r, mut body)) = rivals.get_mut(s.target) else {
+        let Ok((mut r, mut body, sided)) = rivals.get_mut(s.target) else {
             continue;
         };
         match s.what {
@@ -807,10 +815,111 @@ fn take_strikes(
                 r.swayed = Some(Side::Enemy);
                 r.think_in = 0.0;
             }
-            Strike::Heal(hp) => body.hp = (body.hp + hp).min(r.max_hp.max(body.hp)),
+            Strike::Heal(hp) => {
+                body.hp = (body.hp + hp).min(r.max_hp.max(body.hp));
+                // Healing a neutral one wins it over (`deeds`).
+                if sided.side == Side::Neutral {
+                    r.swayed = Some(Side::Friend);
+                    r.grudge = None;
+                    r.think_in = 0.0;
+                }
+            }
             Strike::Resize(_) => {}
         }
     }
+}
+
+/// An enemy player below this share of its health with no enemy player this near gives up (m).
+const GIVE_UP_HP: f32 = 0.2;
+const GIVE_UP_ALONE: f32 = 30.0;
+
+/// How the other players answer the player's deeds (`deeds`): a neutral one saved joins the player, a
+/// friendly one that saw murders turns neutral, a beaten enemy alone gives up and runs; told on the watch.
+#[allow(clippy::type_complexity)]
+fn answer_deeds(
+    deeds: Res<crate::deeds::Deeds>,
+    mut rivals: Query<(Entity, &mut Rival, &Transform, &Shootable, &Sided), Without<Killed>>,
+    mut news: ResMut<crate::watch::News>,
+    mut trust: Local<HashMap<Entity, f32>>,
+    mut beaten: Local<HashSet<Entity>>,
+) {
+    use crate::deeds::{TRUST, disgust, gratitude};
+    let enemies: Vec<(Entity, Vec3)> = rivals
+        .iter()
+        .filter(|r| r.4.side == Side::Enemy)
+        .map(|r| (r.0, r.2.translation))
+        .collect();
+    trust.retain(|e, _| rivals.contains(*e));
+    beaten.retain(|e| rivals.contains(*e));
+    let (mut joined, mut left, mut gave) = (0, 0, 0);
+    for (e, mut r, tf, body, sided) in &mut rivals {
+        let p = tf.translation;
+        let t = trust.entry(e).or_insert(0.0);
+        match sided.side {
+            Side::Neutral => {
+                *t += deeds
+                    .saves
+                    .iter()
+                    .map(|s| gratitude(s.distance(p)))
+                    .sum::<f32>();
+                if *t >= TRUST {
+                    *t = 0.0;
+                    r.swayed = Some(Side::Friend);
+                    r.provoked = false;
+                    r.grudge = None;
+                    r.think_in = 0.0;
+                    joined += 1;
+                }
+            }
+            Side::Friend => {
+                *t -= deeds
+                    .murders
+                    .iter()
+                    .map(|s| disgust(s.distance(p)))
+                    .sum::<f32>();
+                if *t <= -TRUST {
+                    *t = 0.0;
+                    r.swayed = Some(Side::Neutral);
+                    r.think_in = 0.0;
+                    left += 1;
+                }
+            }
+            Side::Enemy => {
+                let alone = !enemies
+                    .iter()
+                    .any(|(o, q)| *o != e && q.distance(p) < GIVE_UP_ALONE);
+                if !beaten.contains(&e) && body.hp < r.max_hp * GIVE_UP_HP && alone {
+                    beaten.insert(e);
+                    r.swayed = Some(Side::Neutral);
+                    r.provoked = false;
+                    r.grudge = None;
+                    r.scared = SCARED * 2.0;
+                    r.think_in = 0.0;
+                    gave += 1;
+                }
+            }
+        }
+    }
+    let told = |n: u32, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(one.to_string()),
+        n => Some(format!("{n} {many}")),
+    };
+    news.0.extend(told(
+        joined,
+        "A player joins you: you saved them.",
+        "players join you: you saved them.",
+    ));
+    news.0.extend(told(
+        left,
+        "A friendly player turned away from you: they saw you kill.",
+        "friendly players turned away from you: they saw you kill.",
+    ));
+    news.0.extend(told(
+        gave,
+        "An enemy player gives up.",
+        "enemy players give up.",
+    ));
 }
 
 fn spawn_rival(commands: &mut Commands, a: &RivalAssets, at: Vec3, rival: Rival) {

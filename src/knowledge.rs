@@ -428,7 +428,10 @@ says there are none, and \"add\" brings it in. \"Kill all creatures\" drops the 
 player at a distance (pets 11-19 m, players 16-28 m), ahead of its moves and sweeping the streets; they hunt \
 every enemy within 45 m in pairs, the most dangerous first, one staying on guard; pets bark only at a close hunter; they have green eyes and green radar dots, bullets pass them, and a \
 killed pet comes back after 15 s. Pets can be of any kind. Tame creatures (amber eyes and dots) never hunt \
-the player.",
+the player. Deeds change sides: saving neutrals (killing enemies near them) or healing one makes them \
+friends; killing neutrals, friends or ones you provoked makes friends who saw it turn neutral; a beaten enemy \
+pack (two thirds dead) or a badly hurt enemy player alone gives up, turns neutral and runs. The watch tells \
+each change.",
     },
     Card {
         topic: "how the dogs adapt to you",

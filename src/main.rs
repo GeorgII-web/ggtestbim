@@ -11,6 +11,7 @@ mod clouds;
 mod commands;
 mod creatures;
 mod daylight;
+mod deeds;
 mod destruction;
 mod director;
 mod dogs;
@@ -122,6 +123,7 @@ fn main() -> AppExit {
             calls::CallsPlugin,
             wilds::WildsPlugin,
             escort::EscortPlugin,
+            deeds::DeedsPlugin,
         ))
         // Shadows only near the player (2 cascades to 50 m, 1024 map): cheap enough for an integrated GPU.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })

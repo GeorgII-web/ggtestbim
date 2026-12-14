@@ -107,6 +107,7 @@ impl Plugin for DogsPlugin {
                     record_trail,
                     spawn_dogs,
                     take_strikes,
+                    answer_deeds.after(crate::deeds::note_deeds),
                     dress_dogs,
                     run_dogs,
                     sway_dogs,
@@ -1406,7 +1407,13 @@ fn take_strikes(
             continue;
         };
         match s.what {
-            Strike::Heal(hp) => body.hp = (body.hp + hp).min(dog.max_hp.max(body.hp)),
+            Strike::Heal(hp) => {
+                body.hp = (body.hp + hp).min(dog.max_hp.max(body.hp));
+                // Healing a neutral one wins its pack over (`deeds`).
+                if !dog.pet && dog.role == Role::Neutral {
+                    packs.push((dog.pack, Strike::Befriend));
+                }
+            }
             _ if dog.pet => {}
             Strike::Resize(f) => {
                 let kinds = tuning.kinds();
@@ -1477,6 +1484,11 @@ impl Dog {
     /// The name of its kind.
     pub(crate) fn kind(&self) -> &str {
         &self.kind
+    }
+
+    /// Whether the player's hits made it an enemy (`deeds`: killing it is no save).
+    pub(crate) fn provoked(&self) -> bool {
+        self.provoked
     }
 
     /// Its own size (1 = its kind's, changed by a shrink or growth ray).
@@ -2074,6 +2086,108 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
     ));
     if pet {
         e.insert(Pet);
+    }
+}
+
+/// Seconds a pack that gave up runs from the player.
+const GIVE_UP_FLEE: f32 = 8.0;
+
+/// A pack as the player's deeds see it: its role and kind, what each save and murder of the frame means
+/// to it (its nearest member's), how many came and live, their health and full health.
+struct Seen {
+    role: Role,
+    kind: String,
+    saves: Vec<f32>,
+    murders: Vec<f32>,
+    came: u32,
+    left: u32,
+    hp: f32,
+    max: f32,
+}
+
+/// How creatures answer the player's deeds (`deeds`): a neutral pack saved joins the player, a friendly one
+/// that saw murders turns neutral, a beaten enemy pack gives up and runs; told on the watch.
+#[allow(clippy::type_complexity)]
+fn answer_deeds(
+    deeds: Res<crate::deeds::Deeds>,
+    mut dogs: Query<(&mut Dog, &Transform, &Shootable), Without<Killed>>,
+    mut news: ResMut<crate::watch::News>,
+    mut trust: Local<HashMap<u32, f32>>,
+    mut beaten: Local<HashSet<u32>>,
+) {
+    use crate::deeds::{TRUST, disgust, gives_up, gratitude};
+    let mut packs: HashMap<u32, Seen> = HashMap::new();
+    for (dog, tf, body) in &dogs {
+        if dog.pet {
+            continue;
+        }
+        let p = tf.translation;
+        let seen = packs.entry(dog.pack).or_insert_with(|| Seen {
+            role: dog.role,
+            kind: dog.kind.clone(),
+            saves: vec![0.0; deeds.saves.len()],
+            murders: vec![0.0; deeds.murders.len()],
+            came: dog.slot.1,
+            left: 0,
+            hp: 0.0,
+            max: 0.0,
+        });
+        seen.left += 1;
+        seen.hp += body.hp.max(0.0);
+        seen.max += dog.max_hp;
+        for (g, s) in seen.saves.iter_mut().zip(&deeds.saves) {
+            *g = g.max(gratitude(s.distance(p)));
+        }
+        for (g, s) in seen.murders.iter_mut().zip(&deeds.murders) {
+            *g = g.max(disgust(s.distance(p)));
+        }
+    }
+    trust.retain(|id, _| packs.contains_key(id));
+    beaten.retain(|id| packs.contains_key(id));
+    let mut turn: Vec<(u32, Side, bool)> = Vec::new();
+    for (&id, seen) in &packs {
+        let t = trust.entry(id).or_insert(0.0);
+        let they = creatures::plural(&seen.kind);
+        match seen.role {
+            Role::Neutral => {
+                *t += seen.saves.iter().sum::<f32>();
+                if *t >= TRUST {
+                    *t = 0.0;
+                    turn.push((id, Side::Friend, false));
+                    news.0
+                        .push(format!("The {they} are on your side now: you saved them."));
+                }
+            }
+            Role::Friend => {
+                *t -= seen.murders.iter().sum::<f32>();
+                if *t <= -TRUST {
+                    *t = 0.0;
+                    turn.push((id, Side::Neutral, false));
+                    news.0.push(format!(
+                        "The {they} turned away from you: they saw you kill."
+                    ));
+                }
+            }
+            Role::Enemy => {
+                if !beaten.contains(&id)
+                    && gives_up(seen.came, seen.left, seen.hp / seen.max.max(1e-3))
+                {
+                    beaten.insert(id);
+                    turn.push((id, Side::Neutral, true));
+                    news.0.push(format!("The {they} give up."));
+                }
+            }
+            Role::Pet => {}
+        }
+    }
+    for (mut dog, _, _) in &mut dogs {
+        if let Some(&(_, side, beaten)) = turn.iter().find(|t| t.0 == dog.pack) {
+            dog.called_as = Some(side);
+            dog.provoked = false;
+            dog.grudge = None;
+            dog.foe = None;
+            dog.flee = if beaten { GIVE_UP_FLEE } else { 0.0 };
+        }
     }
 }
 
