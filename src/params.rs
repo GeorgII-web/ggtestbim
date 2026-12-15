@@ -17,7 +17,7 @@ pub(crate) struct Def {
     pub(crate) meaning: &'static str,
 }
 
-pub(crate) const COUNT: usize = 271;
+pub(crate) const COUNT: usize = 270;
 
 pub(crate) static DEFS: [Def; COUNT] = [
     Def {
@@ -1205,14 +1205,6 @@ pub(crate) static DEFS: [Def; COUNT] = [
         meaning: "Bodies lie this long; the player takes their artifacts within LOOT.",
     },
     Def {
-        id: "rivals_loot",
-        default: 2.0,
-        lo: 0.0,
-        hi: 8.0,
-        whole: false,
-        meaning: "loot",
-    },
-    Def {
         id: "rivals_tracer",
         default: 0.07,
         lo: 0.0,
@@ -2338,129 +2330,128 @@ pub(crate) const RIVALS_MEMORY: usize = 144;
 pub(crate) const RIVALS_BREACH_ROOF: usize = 145;
 pub(crate) const RIVALS_COVER_NEAR: usize = 146;
 pub(crate) const RIVALS_BODY_TIME: usize = 147;
-pub(crate) const RIVALS_LOOT: usize = 148;
-pub(crate) const RIVALS_TRACER: usize = 149;
-pub(crate) const PLAYER_RADIUS: usize = 150;
-pub(crate) const PLAYER_STAND: usize = 151;
-pub(crate) const PLAYER_CROUCH: usize = 152;
-pub(crate) const PLAYER_EYE_DROP: usize = 153;
-pub(crate) const PLAYER_RUN: usize = 154;
-pub(crate) const PLAYER_WALK: usize = 155;
-pub(crate) const PLAYER_CRAWL: usize = 156;
-pub(crate) const PLAYER_BRAKE: usize = 157;
-pub(crate) const PLAYER_AIR_ACCEL: usize = 158;
-pub(crate) const PLAYER_JUMP: usize = 159;
-pub(crate) const PLAYER_CROUCH_JUMP: usize = 160;
-pub(crate) const PLAYER_GRAVITY: usize = 161;
-pub(crate) const PLAYER_JUMP_GRACE: usize = 162;
-pub(crate) const PLAYER_MAX_FALL: usize = 163;
-pub(crate) const PLAYER_STEP: usize = 164;
-pub(crate) const PLAYER_SENSITIVITY: usize = 165;
-pub(crate) const PLAYER_MAX_SUBSTEP: usize = 166;
-pub(crate) const PLAYER_HANG: usize = 167;
-pub(crate) const PLAYER_ROPE_SPEED: usize = 168;
-pub(crate) const PLAYER_SAFE_FALL: usize = 169;
-pub(crate) const PLAYER_FALL_DAMAGE: usize = 170;
-pub(crate) const WEAPON_PISTOL_DAMAGE: usize = 171;
-pub(crate) const WEAPON_FIRE_GAP: usize = 172;
-pub(crate) const WEAPON_RELOAD_TIME: usize = 173;
-pub(crate) const WEAPON_SPREAD_STILL: usize = 174;
-pub(crate) const WEAPON_SPREAD_WALK: usize = 175;
-pub(crate) const WEAPON_SPREAD_RUN: usize = 176;
-pub(crate) const WEAPON_SPREAD_AIR: usize = 177;
-pub(crate) const WEAPON_STREAK_COOL: usize = 178;
-pub(crate) const WEAPON_RANGE: usize = 179;
-pub(crate) const WEAPON_MARK_LIFE: usize = 180;
-pub(crate) const WEAPON_MARK_FADE: usize = 181;
-pub(crate) const WEAPON_MAX_MARKS: usize = 182;
-pub(crate) const WEAPON_MARK_SIZE: usize = 183;
-pub(crate) const WEAPON_SPARKS: usize = 184;
-pub(crate) const WEAPON_SPARK_LIFE: usize = 185;
-pub(crate) const WEAPON_FLASH: usize = 186;
-pub(crate) const WEAPON_TICK_LEN: usize = 187;
-pub(crate) const WEAPON_TICK_W: usize = 188;
-pub(crate) const WEAPON_MIN_GAP: usize = 189;
-pub(crate) const WATCHERS_MAX_ACTIVE: usize = 190;
-pub(crate) const WATCHERS_SPAWN_EVERY_LO: usize = 191;
-pub(crate) const WATCHERS_SPAWN_EVERY_HI: usize = 192;
-pub(crate) const WATCHERS_SPAWN_DIST_LO: usize = 193;
-pub(crate) const WATCHERS_SPAWN_DIST_HI: usize = 194;
-pub(crate) const WATCHERS_FLEE: usize = 195;
-pub(crate) const WATCHERS_CATCH: usize = 196;
-pub(crate) const WATCHERS_REACT_LO: usize = 197;
-pub(crate) const WATCHERS_REACT_HI: usize = 198;
-pub(crate) const WATCHERS_LINGER_LO: usize = 199;
-pub(crate) const WATCHERS_LINGER_HI: usize = 200;
-pub(crate) const WATCHERS_CREEP_SPEED: usize = 201;
-pub(crate) const WATCHERS_RUN_SPEED: usize = 202;
-pub(crate) const WATCHERS_COVER_GRACE: usize = 203;
-pub(crate) const WATCHERS_DUCK_TIME: usize = 204;
-pub(crate) const WATCHERS_SEE_DIST: usize = 205;
-pub(crate) const WATCHERS_STRANGER_HP: usize = 206;
-pub(crate) const WATCHERS_AWARE_TIME: usize = 207;
-pub(crate) const WATCHERS_HEAD: usize = 208;
-pub(crate) const WATCHERS_FALL: usize = 209;
-pub(crate) const WATCHERS_LIE: usize = 210;
-pub(crate) const WATCHERS_SINK: usize = 211;
-pub(crate) const LIGHTSTICKS_GRAVITY: usize = 212;
-pub(crate) const LIGHTSTICKS_LIFE: usize = 213;
-pub(crate) const LIGHTSTICKS_FADE: usize = 214;
-pub(crate) const LIGHTSTICKS_MAX: usize = 215;
-pub(crate) const LIGHTSTICKS_LUMENS: usize = 216;
-pub(crate) const LIGHTSTICKS_RANGE: usize = 217;
-pub(crate) const LIGHTSTICKS_LENGTH: usize = 218;
-pub(crate) const OPTIC_START_ZOOM: usize = 219;
-pub(crate) const OPTIC_MIN_ZOOM: usize = 220;
-pub(crate) const OPTIC_MAX_ZOOM: usize = 221;
-pub(crate) const OPTIC_ZOOM_STEP: usize = 222;
-pub(crate) const OPTIC_PIXELS_PER_NOTCH: usize = 223;
-pub(crate) const OPTIC_ZOOM_RATE: usize = 224;
-pub(crate) const OPTIC_SIZE: usize = 225;
-pub(crate) const OPTIC_LENS: usize = 226;
-pub(crate) const DAYLIGHT_DAY_SECONDS: usize = 227;
-pub(crate) const DAYLIGHT_SUN_LUX: usize = 228;
-pub(crate) const DAYLIGHT_MOON_LUX: usize = 229;
-pub(crate) const DAYLIGHT_DAY_AMBIENT: usize = 230;
-pub(crate) const DAYLIGHT_NIGHT_AMBIENT: usize = 231;
-pub(crate) const DAYLIGHT_DISC_DISTANCE: usize = 232;
-pub(crate) const DAYLIGHT_SUN_RADIUS: usize = 233;
-pub(crate) const DAYLIGHT_MOON_RADIUS: usize = 234;
-pub(crate) const SOUND_SPATIAL_SCALE: usize = 235;
-pub(crate) const SOUND_STRIDE_WALK: usize = 236;
-pub(crate) const SOUND_STRIDE_RUN: usize = 237;
-pub(crate) const SOUND_HEAR_CROUCH: usize = 238;
-pub(crate) const SOUND_HEAR_WALK: usize = 239;
-pub(crate) const SOUND_HEAR_RUN: usize = 240;
-pub(crate) const SOUND_HEAR_LAND: usize = 241;
-pub(crate) const SOUND_HEAR_SHOT: usize = 242;
-pub(crate) const FLASHLIGHT_DAY_RANGE: usize = 243;
-pub(crate) const FLASHLIGHT_NIGHT_RANGE: usize = 244;
-pub(crate) const FLASHLIGHT_LIGHT_RANGE: usize = 245;
-pub(crate) const FLASHLIGHT_ROPE_RANGE: usize = 246;
-pub(crate) const FLASHLIGHT_LUMENS: usize = 247;
-pub(crate) const HEALTH_REGEN: usize = 248;
-pub(crate) const HEALTH_REGEN_AFTER: usize = 249;
-pub(crate) const HEALTH_DEAD_TIME: usize = 250;
-pub(crate) const HEALTH_BAR_W: usize = 251;
-pub(crate) const DIRECTOR_WINDOW: usize = 252;
-pub(crate) const DIRECTOR_EVERY: usize = 253;
-pub(crate) const DIRECTOR_WARMUP: usize = 254;
-pub(crate) const DIRECTOR_AI_WAIT: usize = 255;
-pub(crate) const ARTIFACTS_PICK: usize = 256;
-pub(crate) const ARTIFACTS_LIGHT_RANGE: usize = 257;
-pub(crate) const ARTIFACTS_LUMENS: usize = 258;
-pub(crate) const ROPES_RANGE: usize = 259;
-pub(crate) const ROPES_MIN_LENGTH: usize = 260;
-pub(crate) const CLOUDS_RANGE: usize = 261;
-pub(crate) const DOGS_MINI_SIZE: usize = 262;
-pub(crate) const DOGS_HUGE_SIZE: usize = 263;
-pub(crate) const DOGS_SIZE_SPEED: usize = 264;
-pub(crate) const DOGS_SOLO_SIZE: usize = 265;
-pub(crate) const DOGS_HUGE_HEALTH: usize = 266;
-pub(crate) const DOGS_MINI_HEALTH: usize = 267;
-pub(crate) const DOGS_MINI_SWARM: usize = 268;
-pub(crate) const DOGS_MINI_KILL: usize = 269;
-pub(crate) const PLAYER_SIDE_RAMP: usize = 270;
+pub(crate) const RIVALS_TRACER: usize = 148;
+pub(crate) const PLAYER_RADIUS: usize = 149;
+pub(crate) const PLAYER_STAND: usize = 150;
+pub(crate) const PLAYER_CROUCH: usize = 151;
+pub(crate) const PLAYER_EYE_DROP: usize = 152;
+pub(crate) const PLAYER_RUN: usize = 153;
+pub(crate) const PLAYER_WALK: usize = 154;
+pub(crate) const PLAYER_CRAWL: usize = 155;
+pub(crate) const PLAYER_BRAKE: usize = 156;
+pub(crate) const PLAYER_AIR_ACCEL: usize = 157;
+pub(crate) const PLAYER_JUMP: usize = 158;
+pub(crate) const PLAYER_CROUCH_JUMP: usize = 159;
+pub(crate) const PLAYER_GRAVITY: usize = 160;
+pub(crate) const PLAYER_JUMP_GRACE: usize = 161;
+pub(crate) const PLAYER_MAX_FALL: usize = 162;
+pub(crate) const PLAYER_STEP: usize = 163;
+pub(crate) const PLAYER_SENSITIVITY: usize = 164;
+pub(crate) const PLAYER_MAX_SUBSTEP: usize = 165;
+pub(crate) const PLAYER_HANG: usize = 166;
+pub(crate) const PLAYER_ROPE_SPEED: usize = 167;
+pub(crate) const PLAYER_SAFE_FALL: usize = 168;
+pub(crate) const PLAYER_FALL_DAMAGE: usize = 169;
+pub(crate) const WEAPON_PISTOL_DAMAGE: usize = 170;
+pub(crate) const WEAPON_FIRE_GAP: usize = 171;
+pub(crate) const WEAPON_RELOAD_TIME: usize = 172;
+pub(crate) const WEAPON_SPREAD_STILL: usize = 173;
+pub(crate) const WEAPON_SPREAD_WALK: usize = 174;
+pub(crate) const WEAPON_SPREAD_RUN: usize = 175;
+pub(crate) const WEAPON_SPREAD_AIR: usize = 176;
+pub(crate) const WEAPON_STREAK_COOL: usize = 177;
+pub(crate) const WEAPON_RANGE: usize = 178;
+pub(crate) const WEAPON_MARK_LIFE: usize = 179;
+pub(crate) const WEAPON_MARK_FADE: usize = 180;
+pub(crate) const WEAPON_MAX_MARKS: usize = 181;
+pub(crate) const WEAPON_MARK_SIZE: usize = 182;
+pub(crate) const WEAPON_SPARKS: usize = 183;
+pub(crate) const WEAPON_SPARK_LIFE: usize = 184;
+pub(crate) const WEAPON_FLASH: usize = 185;
+pub(crate) const WEAPON_TICK_LEN: usize = 186;
+pub(crate) const WEAPON_TICK_W: usize = 187;
+pub(crate) const WEAPON_MIN_GAP: usize = 188;
+pub(crate) const WATCHERS_MAX_ACTIVE: usize = 189;
+pub(crate) const WATCHERS_SPAWN_EVERY_LO: usize = 190;
+pub(crate) const WATCHERS_SPAWN_EVERY_HI: usize = 191;
+pub(crate) const WATCHERS_SPAWN_DIST_LO: usize = 192;
+pub(crate) const WATCHERS_SPAWN_DIST_HI: usize = 193;
+pub(crate) const WATCHERS_FLEE: usize = 194;
+pub(crate) const WATCHERS_CATCH: usize = 195;
+pub(crate) const WATCHERS_REACT_LO: usize = 196;
+pub(crate) const WATCHERS_REACT_HI: usize = 197;
+pub(crate) const WATCHERS_LINGER_LO: usize = 198;
+pub(crate) const WATCHERS_LINGER_HI: usize = 199;
+pub(crate) const WATCHERS_CREEP_SPEED: usize = 200;
+pub(crate) const WATCHERS_RUN_SPEED: usize = 201;
+pub(crate) const WATCHERS_COVER_GRACE: usize = 202;
+pub(crate) const WATCHERS_DUCK_TIME: usize = 203;
+pub(crate) const WATCHERS_SEE_DIST: usize = 204;
+pub(crate) const WATCHERS_STRANGER_HP: usize = 205;
+pub(crate) const WATCHERS_AWARE_TIME: usize = 206;
+pub(crate) const WATCHERS_HEAD: usize = 207;
+pub(crate) const WATCHERS_FALL: usize = 208;
+pub(crate) const WATCHERS_LIE: usize = 209;
+pub(crate) const WATCHERS_SINK: usize = 210;
+pub(crate) const LIGHTSTICKS_GRAVITY: usize = 211;
+pub(crate) const LIGHTSTICKS_LIFE: usize = 212;
+pub(crate) const LIGHTSTICKS_FADE: usize = 213;
+pub(crate) const LIGHTSTICKS_MAX: usize = 214;
+pub(crate) const LIGHTSTICKS_LUMENS: usize = 215;
+pub(crate) const LIGHTSTICKS_RANGE: usize = 216;
+pub(crate) const LIGHTSTICKS_LENGTH: usize = 217;
+pub(crate) const OPTIC_START_ZOOM: usize = 218;
+pub(crate) const OPTIC_MIN_ZOOM: usize = 219;
+pub(crate) const OPTIC_MAX_ZOOM: usize = 220;
+pub(crate) const OPTIC_ZOOM_STEP: usize = 221;
+pub(crate) const OPTIC_PIXELS_PER_NOTCH: usize = 222;
+pub(crate) const OPTIC_ZOOM_RATE: usize = 223;
+pub(crate) const OPTIC_SIZE: usize = 224;
+pub(crate) const OPTIC_LENS: usize = 225;
+pub(crate) const DAYLIGHT_DAY_SECONDS: usize = 226;
+pub(crate) const DAYLIGHT_SUN_LUX: usize = 227;
+pub(crate) const DAYLIGHT_MOON_LUX: usize = 228;
+pub(crate) const DAYLIGHT_DAY_AMBIENT: usize = 229;
+pub(crate) const DAYLIGHT_NIGHT_AMBIENT: usize = 230;
+pub(crate) const DAYLIGHT_DISC_DISTANCE: usize = 231;
+pub(crate) const DAYLIGHT_SUN_RADIUS: usize = 232;
+pub(crate) const DAYLIGHT_MOON_RADIUS: usize = 233;
+pub(crate) const SOUND_SPATIAL_SCALE: usize = 234;
+pub(crate) const SOUND_STRIDE_WALK: usize = 235;
+pub(crate) const SOUND_STRIDE_RUN: usize = 236;
+pub(crate) const SOUND_HEAR_CROUCH: usize = 237;
+pub(crate) const SOUND_HEAR_WALK: usize = 238;
+pub(crate) const SOUND_HEAR_RUN: usize = 239;
+pub(crate) const SOUND_HEAR_LAND: usize = 240;
+pub(crate) const SOUND_HEAR_SHOT: usize = 241;
+pub(crate) const FLASHLIGHT_DAY_RANGE: usize = 242;
+pub(crate) const FLASHLIGHT_NIGHT_RANGE: usize = 243;
+pub(crate) const FLASHLIGHT_LIGHT_RANGE: usize = 244;
+pub(crate) const FLASHLIGHT_ROPE_RANGE: usize = 245;
+pub(crate) const FLASHLIGHT_LUMENS: usize = 246;
+pub(crate) const HEALTH_REGEN: usize = 247;
+pub(crate) const HEALTH_REGEN_AFTER: usize = 248;
+pub(crate) const HEALTH_DEAD_TIME: usize = 249;
+pub(crate) const HEALTH_BAR_W: usize = 250;
+pub(crate) const DIRECTOR_WINDOW: usize = 251;
+pub(crate) const DIRECTOR_EVERY: usize = 252;
+pub(crate) const DIRECTOR_WARMUP: usize = 253;
+pub(crate) const DIRECTOR_AI_WAIT: usize = 254;
+pub(crate) const ARTIFACTS_PICK: usize = 255;
+pub(crate) const ARTIFACTS_LIGHT_RANGE: usize = 256;
+pub(crate) const ARTIFACTS_LUMENS: usize = 257;
+pub(crate) const ROPES_RANGE: usize = 258;
+pub(crate) const ROPES_MIN_LENGTH: usize = 259;
+pub(crate) const CLOUDS_RANGE: usize = 260;
+pub(crate) const DOGS_MINI_SIZE: usize = 261;
+pub(crate) const DOGS_HUGE_SIZE: usize = 262;
+pub(crate) const DOGS_SIZE_SPEED: usize = 263;
+pub(crate) const DOGS_SOLO_SIZE: usize = 264;
+pub(crate) const DOGS_HUGE_HEALTH: usize = 265;
+pub(crate) const DOGS_MINI_HEALTH: usize = 266;
+pub(crate) const DOGS_MINI_SWARM: usize = 267;
+pub(crate) const DOGS_MINI_KILL: usize = 268;
+pub(crate) const PLAYER_SIDE_RAMP: usize = 269;
 
 static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(30.0)),
@@ -2611,7 +2602,6 @@ static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(8.0)),
     AtomicU32::new(f32::to_bits(8.0)),
     AtomicU32::new(f32::to_bits(25.0)),
-    AtomicU32::new(f32::to_bits(2.0)),
     AtomicU32::new(f32::to_bits(0.07)),
     AtomicU32::new(f32::to_bits(0.35)),
     AtomicU32::new(f32::to_bits(1.8)),

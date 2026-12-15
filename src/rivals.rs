@@ -26,7 +26,11 @@
 //! - at night (`RivalHide` share): hide in a building at a window, crouched, shooting only what comes close;
 //! - a band mate fights: go round its target (`tactics::flank`);
 //! - an angry enemy that knows where the player was: hunt there; a friend far from the player: follow;
-//! - an artifact within reach: collect it (a rival carries them; the player takes them from its body);
+//! - something worth taking near by (`prize_worth`: god mode, a health pack when hurt, a better weapon than
+//!   its own, a jetpack, artifacts; friends only artifacts near the player): go and take it. A taken weapon
+//!   arms it (`Rival::weapon`), god mode keeps its health out of reach for `supplies::GOD` s, a jetpack flies
+//!   it where a rope would take it (`JET_SPEED`). Fallen, all it carried falls out round the body (`die`,
+//!   `drops`): artifacts, the weapon it took, an ammo box (its sidearm stays), the jetpack;
 //! - else wander, now and then to a roof.
 //!   They walk on the level like the dogs (`dogs::step_toward`, paths by `dogs::find_path` with jumps through
 //!   windows and over parapets) and throw a rope when a path does not get them up to where they want (another
@@ -44,7 +48,7 @@ use std::time::Instant;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
-use crate::artifacts::{Artifact, Found};
+use crate::artifacts::Artifact;
 use crate::calls::{Calls, Thing};
 use crate::daylight::{DayTime, sun_height};
 use crate::dogs::{SEARCH_TIME, Waypoint, clear_way, find_path, ground, step_toward, street_spot};
@@ -329,11 +333,6 @@ fn COVER_NEAR() -> f32 {
 fn BODY_TIME() -> f32 {
     crate::params::get(crate::params::RIVALS_BODY_TIME)
 }
-#[allow(non_snake_case)]
-#[inline]
-fn LOOT() -> f32 {
-    crate::params::get(crate::params::RIVALS_LOOT)
-}
 /// Tracer life.
 #[allow(non_snake_case)]
 #[inline]
@@ -351,7 +350,8 @@ enum Tgt {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Goal {
     Wander(Vec3),
-    Artifact(Entity, Vec3),
+    /// On the way to take something lying there (an artifact, a supply, a weapon).
+    Grab(Entity, Vec3),
     Fight(Vec3),
     Flee(Vec3),
     Hide(Vec3),
@@ -368,7 +368,7 @@ impl Goal {
     fn dest(self) -> Vec3 {
         match self {
             Goal::Wander(p)
-            | Goal::Artifact(_, p)
+            | Goal::Grab(_, p)
             | Goal::Fight(p)
             | Goal::Flee(p)
             | Goal::Hide(p)
@@ -460,6 +460,14 @@ pub(crate) struct Rival {
     /// seconds it still lies low where it hid once the foe is out of sight (`tactics::LIE_LOW`).
     avoiding: bool,
     lie_low: f32,
+    /// A weapon it took (lying in the streets, dropped by the fallen) and what it makes of its shots; else
+    /// the other players' weapon.
+    weapon: Option<(crate::arsenal::Found, RivalGun)>,
+    /// Seconds left of a god mode supply (nothing hurts it; its health kept in `god_hp`) and of a jetpack (it
+    /// flies where a rope would take it).
+    god: f32,
+    god_hp: f32,
+    jet: f32,
     /// What its band fights (`share_in_bands`): the target's place, its place in the band and the band's size
     /// and centre.
     focus: Option<(Vec3, usize, usize, Vec3)>,
@@ -785,6 +793,10 @@ fn new_rival(rng: &mut Rng, at: Vec3) -> Rival {
         duck: 0.0,
         avoiding: false,
         lie_low: 0.0,
+        weapon: None,
+        god: 0.0,
+        god_hp: 0.0,
+        jet: 0.0,
         focus: None,
         provoked: false,
         swayed: None,
@@ -1276,6 +1288,34 @@ struct Seen {
     prize: bool,
 }
 
+/// A rival with a jetpack flies at this speed (m/s).
+const JET_SPEED: f32 = 9.0;
+/// A rival in god mode is held at this health (nothing kills it).
+const GOD_HP: f32 = 1.0e9;
+
+/// Something lying there to take: an artifact, a supply, a weapon (its power, `tactics::weapon_power`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Prize {
+    Artifact,
+    Supply(crate::supplies::Kind),
+    Weapon(f32),
+}
+
+/// What a prize is worth to a rival (m it would go farther for it), None when it does not want it: god mode
+/// most, a health pack when hurt, a better weapon than its own, a jetpack, artifacts; an ammo box nothing
+/// (its own rounds are endless), nor a health pack when whole, nor a weapon no better than its own.
+fn prize_worth(prize: Prize, hurt: bool, own_power: f32) -> Option<f32> {
+    use crate::supplies::Kind;
+    match prize {
+        Prize::Supply(Kind::God) => Some(40.0),
+        Prize::Supply(Kind::Health) => hurt.then_some(35.0),
+        Prize::Weapon(p) => (p > own_power * 1.1).then_some(25.0),
+        Prize::Supply(Kind::Jetpack) => Some(15.0),
+        Prize::Artifact => Some(0.0),
+        Prize::Supply(Kind::Ammo) => None,
+    }
+}
+
 /// A creature at least this tall is worth an artifact (m); so are `CROWD` foes within the blast's reach.
 const BIG_BODY: f32 = 2.0;
 const CROWD: usize = 3;
@@ -1369,8 +1409,12 @@ fn think(
         (Entity, &Transform, &mut Shootable, &Blip, &Sided),
         (Without<Rival>, Without<Killed>, Without<Player>),
     >,
-    artifacts: Query<(Entity, &Transform), (With<Artifact>, Without<Rival>, Without<Player>)>,
-    assets: Res<RivalAssets>,
+    (artifacts, supplies, weapons): (
+        Query<(Entity, &Transform), (With<Artifact>, Without<Rival>, Without<Player>)>,
+        Query<(Entity, &crate::supplies::Supply)>,
+        Query<(Entity, &crate::loot::Pickup)>,
+    ),
+    (assets, mut drops): (Res<RivalAssets>, ResMut<crate::loot::WeaponDrops>),
 ) {
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
@@ -1391,7 +1435,7 @@ fn think(
     let neutral_k = tuning.get(Knob::RivalNeutral);
     // The size setting scales the body, the hit box, the eyes' and the gun's height.
     let size = tuning.get(Knob::RivalSize);
-    let gun = rival_gun(tuning.arsenal.rival_weapon().as_ref());
+    let common_gun = rival_gun(tuning.arsenal.rival_weapon().as_ref());
     let (provoke, friendly_fire) = (tuning.on(Knob::Provoke), tuning.on(Knob::FriendlyFire));
     // The player called the friends (once per call).
     let rally_now = rally.call != *answered;
@@ -1527,8 +1571,13 @@ fn think(
             (e, tf.translation, side)
         })
         .collect();
-    let gun_power = crate::tactics::weapon_power(gun.damage, gun.gap);
     for (e, _, r, s, _, _) in &rivals {
+        let gun = r.weapon.as_ref().map_or(common_gun, |w| w.1);
+        let gun_power = if r.god > 0.0 {
+            100.0
+        } else {
+            crate::tactics::weapon_power(gun.damage, gun.gap)
+        };
         let Some((_, p, side)) = snapshot.iter().find(|x| x.0 == e) else {
             continue;
         };
@@ -1550,9 +1599,28 @@ fn think(
         .iter()
         .map(|(e, tf)| (e, tf.translation))
         .collect();
+    // Everything lying there to take: artifacts, supplies, weapons.
+    let prizes: Vec<(Entity, Vec3, Prize)> = arts
+        .iter()
+        .map(|(e, p)| (*e, *p, Prize::Artifact))
+        .chain(
+            supplies
+                .iter()
+                .map(|(e, s)| (e, s.base, Prize::Supply(s.kind))),
+        )
+        .chain(weapons.iter().map(|(e, w)| {
+            let g = rival_gun(Some(&w.found().weapon));
+            (
+                e,
+                w.base,
+                Prize::Weapon(crate::tactics::weapon_power(g.damage, g.gap)),
+            )
+        }))
+        .collect();
 
     let mut damage: Vec<(Tgt, f32, Entity)> = Vec::new();
-    let mut taken_artifacts: Vec<Entity> = Vec::new();
+    let mut taken: Vec<Entity> = Vec::new();
+    let mut weapon_drops: Vec<(crate::arsenal::Found, Vec3)> = Vec::new();
     let mut searches = 1usize;
     let mut new_intel = RivalIntel {
         plan: squad.plan,
@@ -1599,6 +1667,20 @@ fn think(
         r.anger = (r.anger - dt).max(0.0);
         r.duck = (r.duck - dt).max(0.0);
         r.lie_low = (r.lie_low - dt).max(0.0);
+        r.jet = (r.jet - dt).max(0.0);
+        let gun = r.weapon.as_ref().map_or(common_gun, |w| w.1);
+        // God mode: its health held out of reach, back as it was when the time is up.
+        if r.god > 0.0 {
+            r.god -= dt;
+            if r.god <= 0.0 {
+                r.god = 0.0;
+                shootable.hp = r.god_hp;
+                r.last_hp = r.god_hp;
+            } else {
+                shootable.hp = GOD_HP;
+                r.last_hp = GOD_HP;
+            }
+        }
         if let Some((_, left)) = &mut r.payback {
             *left -= dt;
         }
@@ -1608,7 +1690,7 @@ fn think(
         let angry = enemy && (r.anger > 0.0 || r.provoked);
         // Health: scaled by the knob, hurt clock, healing.
         let max = HP() * health_k;
-        if (max - r.max_hp).abs() > 0.01 {
+        if r.god <= 0.0 && (max - r.max_hp).abs() > 0.01 {
             shootable.hp *= max / r.max_hp;
             r.max_hp = max;
             r.last_hp = shootable.hp;
@@ -1617,7 +1699,7 @@ fn think(
             r.since_hurt = 0.0;
         }
         r.since_hurt = (r.since_hurt + dt).min(1e6);
-        if r.since_hurt > HEAL_AFTER() {
+        if r.since_hurt > HEAL_AFTER() && r.god <= 0.0 {
             shootable.hp = (shootable.hp + HEAL_RATE() * dt).min(r.max_hp);
         }
         r.last_hp = shootable.hp;
@@ -1845,29 +1927,46 @@ fn think(
                         .filter(|(e, p)| {
                             p.distance(pos) < FRIEND_PICKUP
                                 && p.distance(player.feet()) < crate::escort::HUNT
-                                && !taken_artifacts.contains(e)
+                                && !taken.contains(e)
                         })
                         .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
                 })
                 .flatten()
             {
                 // A friend picks up an artifact near it, not far from the player.
-                Goal::Artifact(*e, on_ground(&level, *p))
+                Goal::Grab(*e, on_ground(&level, *p))
             } else if let Some(&post) = (side == Side::Friend && !player.dead)
                 .then(|| escort.posts.get(&me))
                 .flatten()
             {
                 // Its post round the player, ahead of its moves (`escort`).
                 Goal::Follow(on_ground(&level, post))
+            } else if let Some((e, p)) = (side != Side::Friend)
+                .then(|| {
+                    // What lies near worth taking (`prize_worth`): the nearest by its worth; in a band only
+                    // what is close to it.
+                    let reach = if bands.slots.contains_key(&me) {
+                        40.0
+                    } else {
+                        120.0
+                    };
+                    let hurt = shootable.hp < r.max_hp * 0.7;
+                    let own = crate::tactics::weapon_power(gun.damage, gun.gap);
+                    prizes
+                        .iter()
+                        .filter(|(e, p, _)| p.distance(pos) < reach && !taken.contains(e))
+                        .filter_map(|(e, p, what)| {
+                            prize_worth(*what, hurt, own).map(|w| (*e, *p, p.distance(pos) - w))
+                        })
+                        .min_by(|a, b| a.2.total_cmp(&b.2))
+                        .map(|(e, p, _)| (e, p))
+                })
+                .flatten()
+            {
+                Goal::Grab(e, on_ground(&level, p))
             } else if let Some(&p) = bands.slots.get(&me) {
                 // In a band (`bands`): its place in the column behind the leader.
                 Goal::Follow(on_ground(&level, p))
-            } else if let Some((e, p)) = arts
-                .iter()
-                .filter(|(e, p)| p.distance(pos) < 120.0 && !taken_artifacts.contains(e))
-                .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
-            {
-                Goal::Artifact(*e, on_ground(&level, *p))
             } else {
                 match r.goal {
                     Goal::Wander(p) if p.distance(pos) > 2.0 && r.fails < 3 => Goal::Wander(p),
@@ -1995,7 +2094,18 @@ fn think(
                     && r.rope_roll < 0.5 * rope_k)
                     .then(|| throw_rope(&level, p, to))
                     .flatten();
-                if let Some(m) = rope {
+                // With a jetpack it flies there instead (an arc over what is between).
+                if short && r.jet > 0.0 {
+                    r.path.clear();
+                    r.moving = Some(Move {
+                        from: p,
+                        to,
+                        t: 0.0,
+                        dur: (to.distance(p) / JET_SPEED).max(0.6),
+                        arc: (to.y - p.y).max(0.0) * 0.5 + 4.0,
+                        tie: None,
+                    });
+                } else if let Some(m) = rope {
                     r.path.clear();
                     r.moving = Some(m);
                     commands.spawn((
@@ -2026,15 +2136,46 @@ fn think(
                 r.stuck_from = p;
             }
         }
-        // Collect an artifact within reach.
-        if let Some((e, a)) = arts
-            .iter()
-            .find(|(e, a)| a.distance(p + Vec3::Y * 0.9) < 1.6 && !taken_artifacts.contains(e))
-        {
-            let _ = a;
-            taken_artifacts.push(*e);
-            r.artifacts += 1;
+        // Take what lies within reach: a friend only artifacts; a weapon only a better one (the old one is
+        // dropped there).
+        let hurt = shootable.hp < r.max_hp * 0.7;
+        let own = crate::tactics::weapon_power(gun.damage, gun.gap);
+        if let Some(&(e, at, what)) = prizes.iter().find(|(e, a, what)| {
+            a.distance(p + Vec3::Y * 0.9) < 1.6
+                && !taken.contains(e)
+                && (side != Side::Friend || *what == Prize::Artifact)
+                && (*what == Prize::Artifact || prize_worth(*what, hurt, own).is_some())
+        }) {
+            taken.push(e);
             r.think_in = 0.0;
+            match what {
+                Prize::Artifact => r.artifacts += 1,
+                Prize::Supply(kind) => {
+                    use crate::supplies::Kind;
+                    match kind {
+                        Kind::Health => shootable.hp = r.max_hp,
+                        Kind::Ammo => r.ammo = gun.magazine,
+                        Kind::Jetpack => r.jet = crate::supplies::JETPACK,
+                        Kind::God => {
+                            if r.god <= 0.0 {
+                                r.god_hp = shootable.hp;
+                            }
+                            r.god = crate::supplies::GOD;
+                        }
+                    }
+                }
+                Prize::Weapon(_) => {
+                    if let Ok((_, w)) = weapons.get(e) {
+                        let found = w.found().clone();
+                        let g = rival_gun(Some(&found.weapon));
+                        if let Some((old, _)) = r.weapon.replace((found, g)) {
+                            weapon_drops.push((old, at));
+                        }
+                        r.ammo = g.magazine;
+                        r.reload = None;
+                    }
+                }
+            }
         }
         new_intel.carried += r.artifacts;
 
@@ -2216,9 +2357,10 @@ fn think(
             }
         }
     }
-    for e in taken_artifacts {
-        commands.entity(e).despawn();
+    for e in taken {
+        commands.entity(e).try_despawn();
     }
+    drops.0.append(&mut weapon_drops);
     let feet = player.feet();
     for (_, p, side) in &snapshot {
         match side {
@@ -2359,9 +2501,11 @@ fn effects(
 fn die(
     mut commands: Commands,
     time: Res<Time>,
-    (mut found, mut taken): (ResMut<Found>, ResMut<crate::artifacts::Taken>),
-    mut sound: ResMut<SoundQueue>,
-    player: Single<&Player, Without<Rival>>,
+    (mut artifacts, mut weapons, mut supplies): (
+        ResMut<crate::artifacts::ArtifactDrops>,
+        ResMut<crate::loot::WeaponDrops>,
+        ResMut<crate::supplies::SupplyDrops>,
+    ),
     mut dead: Query<(Entity, &mut Transform, &mut Killed, &mut Rival)>,
 ) {
     for (e, mut tf, mut k, mut r) in &mut dead {
@@ -2369,27 +2513,119 @@ fn die(
             k.from = Some(tf.rotation);
             r.moving = None;
             tf.scale = Vec3::ONE;
+            // Everything it carried falls out round the body (`drop_places`).
+            let d = drops(&mut r);
+            let places = drop_places(tf.translation, d.count(), r.rng.unit());
+            let mut at = places.into_iter();
+            for _ in 0..d.artifacts {
+                artifacts.0.extend(at.next().map(|p| p + Vec3::Y * 0.9));
+            }
+            if let Some(w) = d.weapon {
+                weapons.0.extend(at.next().map(|p| (w, p + Vec3::Y * 0.9)));
+            }
+            for kind in d.supplies {
+                supplies
+                    .0
+                    .extend(at.next().map(|p| (kind, p + Vec3::Y * 0.6)));
+            }
         }
         k.t += time.delta_secs();
         let fall = (k.t / 0.6).min(1.0);
         tf.rotation = k.from.unwrap_or_default()
             * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 * fall * fall);
-        if r.artifacts > 0 && player.feet().distance(tf.translation) < LOOT() && !player.dead {
-            found.0 += r.artifacts;
-            taken.0 += r.artifacts;
-            r.artifacts = 0;
-            sound.play(Sfx::Switch, None, 0.6);
-        }
         if k.t > BODY_TIME() {
             commands.entity(e).despawn();
         }
     }
 }
 
+/// What a fallen player leaves: its artifacts, the weapon it took, its ammo (an ammo box: the sidearm all
+/// players carry is not left, it would only crowd the player's weapons) and the jetpack it still had.
+struct Drops {
+    artifacts: u32,
+    weapon: Option<crate::arsenal::Found>,
+    supplies: Vec<crate::supplies::Kind>,
+}
+
+impl Drops {
+    fn count(&self) -> usize {
+        self.artifacts as usize + usize::from(self.weapon.is_some()) + self.supplies.len()
+    }
+}
+
+/// Takes everything a fallen rival carried.
+fn drops(r: &mut Rival) -> Drops {
+    let mut supplies = vec![crate::supplies::Kind::Ammo];
+    if r.jet > 0.0 {
+        supplies.push(crate::supplies::Kind::Jetpack);
+    }
+    r.jet = 0.0;
+    Drops {
+        artifacts: std::mem::take(&mut r.artifacts),
+        weapon: r.weapon.take().map(|w| w.0),
+        supplies,
+    }
+}
+
+/// `n` places round a body at `at` (feet), evenly on a ring 1.2 m out, turned by `turn` (0..1).
+fn drop_places(at: Vec3, n: usize, turn: f32) -> Vec<Vec3> {
+    (0..n)
+        .map(|i| {
+            let a = (turn + i as f32 / n.max(1) as f32) * std::f32::consts::TAU;
+            at + Vec3::new(a.cos(), 0.0, a.sin()) * 1.2
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::level::test_building;
+
+    /// A fallen player leaves its artifacts, the weapon it took, an ammo box and its jetpack, each at its own
+    /// place round the body; nothing stays with it.
+    #[test]
+    fn the_fallen_drop_everything() {
+        let mut r = new_rival(&mut Rng(3), Vec3::ZERO);
+        r.artifacts = 2;
+        r.jet = 5.0;
+        r.weapon = Some((
+            crate::arsenal::random_weapon(&mut Rng(5), &[]),
+            rival_gun(None),
+        ));
+        let d = drops(&mut r);
+        assert_eq!(d.artifacts, 2);
+        assert!(d.weapon.is_some());
+        assert_eq!(
+            d.supplies,
+            vec![crate::supplies::Kind::Ammo, crate::supplies::Kind::Jetpack]
+        );
+        assert_eq!(d.count(), 5);
+        assert_eq!((r.artifacts, r.weapon.is_none(), r.jet), (0, true, 0.0));
+        let places = drop_places(Vec3::new(10.0, 2.0, 0.0), 5, 0.3);
+        assert_eq!(places.len(), 5);
+        for (i, p) in places.iter().enumerate() {
+            assert!((p.distance(Vec3::new(10.0, 2.0, 0.0)) - 1.2).abs() < 1e-4);
+            for q in &places[i + 1..] {
+                assert!(p.distance(*q) > 1.0, "{p} {q}");
+            }
+        }
+        // A plain one leaves its ammo only.
+        assert_eq!(drops(&mut new_rival(&mut Rng(4), Vec3::ZERO)).count(), 1);
+    }
+
+    /// God mode first, a health pack only when hurt, a weapon only when better, never an ammo box.
+    #[test]
+    fn what_is_worth_taking() {
+        use crate::supplies::Kind;
+        assert!(prize_worth(Prize::Supply(Kind::Health), false, 1.0).is_none());
+        assert!(prize_worth(Prize::Supply(Kind::Health), true, 1.0).is_some());
+        assert!(prize_worth(Prize::Supply(Kind::Ammo), true, 1.0).is_none());
+        assert!(prize_worth(Prize::Weapon(1.0), false, 1.0).is_none());
+        assert!(prize_worth(Prize::Weapon(3.0), false, 1.0).is_some());
+        let god = prize_worth(Prize::Supply(Kind::God), false, 1.0).unwrap();
+        assert!(god > prize_worth(Prize::Artifact, false, 1.0).unwrap());
+    }
 
     /// An artifact goes at a big creature or a crowd, never into a blast that reaches the shooter, nor the
     /// player unless an enemy fires.

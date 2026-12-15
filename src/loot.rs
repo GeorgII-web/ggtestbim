@@ -9,7 +9,8 @@
 //! artifacts' pick distance) takes it (`Arsenal::take_found`): it goes in hand and the watch tells what it is
 //! ("You found a rare keen shotgun: explosive. Key 3."); with `arsenal::MOST_WEAPONS` carried the one in hand
 //! is dropped there instead, taken again only after the player stepped away. Removed with their chunk (a
-//! revisited area is new, with new weapons), on a rebuilt city and on a new world (N). None lie in a scripted
+//! revisited area is new, with new weapons), on a rebuilt city and on a new world (N). The weapon a fallen
+//! player took lies where it fell (`WeaponDrops`); other players take weapons stronger than theirs (`rivals`). None lie in a scripted
 //! run unless the script changed the setting.
 
 use bevy::light::NotShadowCaster;
@@ -25,12 +26,14 @@ pub struct LootPlugin;
 
 impl Plugin for LootPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup_loot).add_systems(
-            Update,
-            (cleanup, spawn_loot, float_and_take)
-                .chain()
-                .after(PlayerSet),
-        );
+        app.init_resource::<WeaponDrops>()
+            .add_systems(Startup, setup_loot)
+            .add_systems(
+                Update,
+                (cleanup, spawn_loot, float_and_take)
+                    .chain()
+                    .after(PlayerSet),
+            );
     }
 }
 
@@ -66,7 +69,16 @@ impl Pickup {
     pub(crate) fn name(&self) -> &str {
         &self.found.weapon.name
     }
+
+    /// The weapon lying here, its rarity and traits (another player takes it, `rivals`).
+    pub(crate) fn found(&self) -> &Found {
+        &self.found
+    }
 }
+
+/// Weapons dropped by fallen players (`rivals::die`), laid where they fell next frame.
+#[derive(Resource, Default)]
+pub(crate) struct WeaponDrops(pub(crate) Vec<(Found, Vec3)>);
 
 #[derive(Resource)]
 struct LootAssets {
@@ -293,10 +305,11 @@ fn float_and_take(
     mut tuning: ResMut<Tuning>,
     mut news: ResMut<crate::watch::News>,
     mut sound: ResMut<SoundQueue>,
-    (assets, mut materials, level): (
+    (assets, mut materials, level, mut drops): (
         Res<LootAssets>,
         ResMut<Assets<StandardMaterial>>,
         Res<Level>,
+        ResMut<WeaponDrops>,
     ),
 ) {
     let t = time.elapsed_secs();
@@ -353,6 +366,14 @@ fn float_and_take(
             &assets,
             &mut materials,
             (found, base, level.epoch, true),
+        );
+    }
+    for (found, base) in drops.0.drain(..) {
+        spawn_pickup(
+            &mut commands,
+            &assets,
+            &mut materials,
+            (found, base, level.epoch, false),
         );
     }
 }

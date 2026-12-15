@@ -40,6 +40,7 @@ mod rules;
 mod script;
 mod sound;
 mod start;
+mod supplies;
 mod tactics;
 mod targets;
 mod teleport;
@@ -130,6 +131,7 @@ fn main() -> AppExit {
             escort::EscortPlugin,
             deeds::DeedsPlugin,
             loot::LootPlugin,
+            supplies::SuppliesPlugin,
             bands::BandsPlugin,
             start::StartPlugin,
             districts::DistrictsPlugin,

@@ -24,7 +24,8 @@ pub(crate) const CARDS: [Card; 24] = [
         ],
         text: "Other players carry pistols and ropes. Red jackets with a red armband are enemies (violet on the \
 radar), blue with a cyan band are friends (cyan on the radar; your bullets pass them), grey with a yellow \
-band neutral (shoot one and those near it turn on you). Friends and enemies shoot their foes, collect artifacts (kill one and walk to its body to take them) and fire them \
+band neutral (shoot one and those near it turn on you). Friends and enemies shoot their foes, collect artifacts, supplies and better weapons (one that falls \
+drops all it carried: artifacts, the weapon it took, an ammo box, a jetpack) and fire artifacts \
 as blasts (one every 8 s, a hit kills) at big creatures or three foes together; an enemy also blasts the \
 wall you hide behind; a friend never fires one near you. Many hide in buildings at night. They weigh the \
 odds: a side that is weaker (three pistols against a well armed player) or has nothing to gain hides in \
@@ -153,7 +154,7 @@ retreat more readily when you carry several. Pits have one way down, so dogs can
         topic: "weapons and health",
         keywords: &[
             "pistol", "shoot", "shot", "weapon", "damage", "health", "heal", "hurt", "ammo",
-            "reload",
+            "reload", "supplies", "jetpack", "god", "medkit", "pack",
         ],
         text: "The weapon in hand shows at the bottom right with its key and rounds; R reloads. The pistol \
 (key 1) does 25 damage a hit: a stranger takes 3 hits, a dog 1 to 7 (night dogs and big ones are tougher); \
@@ -161,7 +162,10 @@ the artifact gun (key 2) uses one carried artifact a shot and kills at once. Sho
 rockets, grenades, beams and blades each hit their own way; a rocket or grenade blasts what is near where it \
 ends and can hurt you too. Each shot is heard as far as its weapon is loud (a pistol 90 m, a silent one not \
 at all). Health regrows slowly after 8 s without damage, a healing gun heals friends. A fall of more than \
-about one storey hurts.",
+about one storey hurts. Supplies lie in buildings, pits and streets (more with the supplies setting): a \
+health pack gives back half your health, an ammo box fills every weapon, a jetpack lets you fly for 25 s \
+(Space up, Ctrl down), god mode keeps all damage off for 15 s; the time left shows at the bottom. Other \
+players go for them too and fight over them.",
     },
     Card {
         topic: "the arsenal",

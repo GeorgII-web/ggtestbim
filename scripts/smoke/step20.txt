@@ -1,0 +1,32 @@
+# Step 20, supplies and the drops of the fallen: with the supplies setting up, health packs, ammo boxes,
+# jetpacks and god mode lie in buildings, pits and streets; walking onto one takes it. An enemy player shot
+# dead leaves an ammo box where it fell.
+say arrange the stage
+agent {"settings": {"supplies_on_map": 4, "rivals": 0, "strangers": 0, "creature_packs": 0, "rival_speed": 0.1, "rival_health": 0.1}, "say": "Stage set."}
+expect Stage set.
+tp 900 0.1 900
+wait 6
+dump
+expect-count supplies >= 10
+tp-to supply
+shot s-supply
+tp-to supply on
+wait 0.5
+expect-count boosts >= 1
+expect-count supplies = 126
+look 0 -6
+agent {"do": [{"spawn": {"what": "players", "count": 1, "side": "enemy"}}], "say": "One enemy."}
+expect One enemy.
+wait 0.5
+look 352 -6
+expect-count rivals = 1
+click
+wait 0.3
+click
+wait 0.3
+click
+wait 1
+expect-count rivals = 0
+expect-count supplies = 127
+tp-to supply
+shot s-drop

@@ -199,8 +199,11 @@ pub struct Player {
     pub(crate) dead: bool,
     /// Seconds since the last (re)spawn or new world (dogs keep away for a while).
     pub(crate) since_spawn: f32,
-    /// God mode (from `Tuning`): no damage.
+    /// God mode (from `Tuning`, or a god mode supply's time): no damage.
     pub(crate) god: bool,
+    /// Seconds left of a god mode supply and of a jetpack (flying) supply (`supplies`).
+    pub(crate) god_for: f32,
+    pub(crate) fly_for: f32,
     /// On a rope.
     pub(crate) rope: Option<Ride>,
     /// The body's size (`Knob::PlayerSize`, 1 as designed) and full health (`Knob::MaxHealth` × 100).
@@ -257,6 +260,8 @@ impl Player {
         self.since_hurt = f32::MAX;
         self.dead = false;
         self.since_spawn = 0.0;
+        self.god_for = 0.0;
+        self.fly_for = 0.0;
         self.rope = None;
     }
 
@@ -406,6 +411,8 @@ fn spawn_player(mut commands: Commands, level: Res<crate::level::Level>) {
             dead: false,
             since_spawn: 0.0,
             god: false,
+            god_for: 0.0,
+            fly_for: 0.0,
             rope: None,
             size: 1.0,
             max_health: MAX_HEALTH,
@@ -495,8 +502,12 @@ fn walk(
         p.vel = Vec3::ZERO;
         p.rope = None;
     }
-    p.god = tuning.on(Knob::God);
     let dt = time.delta_secs().min(1.0 / 30.0);
+    if !p.dead {
+        p.god_for = (p.god_for - dt).max(0.0);
+        p.fly_for = (p.fly_for - dt).max(0.0);
+    }
+    p.god = tuning.on(Knob::God) || p.god_for > 0.0;
     // The body as the settings have it: full health keeps the share of health there is.
     let max = MAX_HEALTH * tuning.get(Knob::MaxHealth);
     if max != p.max_health {
@@ -509,7 +520,7 @@ fn walk(
     p.fall_damage = tuning.on(Knob::FallDamage);
     let was_ghost = p.ghost;
     p.ghost = tuning.on(Knob::Ghost);
-    p.flying = p.ghost || tuning.on(Knob::Fly);
+    p.flying = p.ghost || tuning.on(Knob::Fly) || p.fly_for > 0.0;
     let resized = tuning.get(Knob::PlayerSize) != p.size;
     if resized {
         let k = tuning.get(Knob::PlayerSize) / p.size;
@@ -1040,6 +1051,8 @@ mod tests {
             dead: false,
             since_spawn: 0.0,
             god: false,
+            god_for: 0.0,
+            fly_for: 0.0,
             rope: None,
             size: 1.0,
             max_health: MAX_HEALTH,

@@ -6,8 +6,9 @@
 //! `copies`, the extra ones float around the first) and their colour (`world::WorldLook::artifacts`, violet as
 //! designed: the shared glow material changes in place, the lights follow at once).
 //! Artifacts on call (`calls::Calls`): dropped on the ground in front of the player (`spawn_artifacts`), the
-//! living ones and where they lie noted for the calls and the teleports. `Taken` counts every artifact the
-//! player took (also from a fallen rival), for the rules of a game.
+//! living ones and where they lie noted for the calls and the teleports. Those a fallen player carried fall
+//! out where it lies (`ArtifactDrops`). `Taken` counts every artifact the
+//! player took (also those a fallen player dropped), for the rules of a game.
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
@@ -21,6 +22,7 @@ pub struct ArtifactsPlugin;
 impl Plugin for ArtifactsPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Found(0))
+            .init_resource::<ArtifactDrops>()
             .insert_resource(Taken(0))
             .add_systems(Startup, setup_artifacts)
             .add_systems(
@@ -54,6 +56,10 @@ pub(crate) struct Found(pub(crate) u32);
 /// Every artifact the player took since the start (the rules count a round's from it).
 #[derive(Resource)]
 pub(crate) struct Taken(pub(crate) u32);
+
+/// Artifacts a fallen player carried (`rivals::die`), laid where it fell next frame.
+#[derive(Resource, Default)]
+pub(crate) struct ArtifactDrops(pub(crate) Vec<Vec3>);
 
 #[derive(Component)]
 pub(crate) struct Artifact {
@@ -163,6 +169,7 @@ fn spawn_artifacts(
     tuning: Res<crate::tuning::Tuning>,
     mut calls: ResMut<crate::calls::Calls>,
     camera: Single<(&Transform, &Player)>,
+    mut drops: ResMut<ArtifactDrops>,
 ) {
     let epoch = level.epoch;
     // Called ones on the ground in front of the player, floating at the height of a pit's.
@@ -195,6 +202,7 @@ fn spawn_artifacts(
             }
         })
         .chain(called)
+        .chain(drops.0.drain(..))
         .collect();
     for base in places {
         let phase = (base.x * 1.7 + base.z * 0.9).rem_euclid(std::f32::consts::TAU);

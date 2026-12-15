@@ -337,6 +337,13 @@ pub(crate) struct Gun {
 }
 
 impl Gun {
+    /// An ammo box (`supplies`): every carried weapon full again, magazine and reserve.
+    pub(crate) fn resupply(&mut self, weapons: &[WeaponDef]) {
+        for w in weapons {
+            self.rounds.insert(w.name.clone(), Rounds::full(w));
+        }
+    }
+
     /// Rounds in the magazine of a weapon (a full one when it never fired).
     pub(crate) fn rounds_of(&self, w: &WeaponDef) -> u32 {
         self.rounds
