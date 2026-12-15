@@ -26,9 +26,15 @@ pub(crate) const CARDS: [Card; 24] = [
 radar), blue with a cyan band are friends (cyan on the radar; your bullets pass them), grey with a yellow \
 band neutral (shoot one and those near it turn on you). Friends and enemies shoot their foes, collect artifacts (kill one and walk to its body to take them) and fire them \
 as blasts (one every 8 s, a hit kills) at big creatures or three foes together; an enemy also blasts the \
-wall you hide behind; a friend never fires one near you. Many hide in buildings at night. Enemies that see you tell their squad; a squad spreads round you from cover and closes \
-the ring, and when you are indoors one comes in while the rest hold outside. Neutral and enemy players \
-near each other team up in bands of up to five that walk in a column behind a leader; creature packs of \
+wall you hide behind; a friend never fires one near you. Many hide in buildings at night. They weigh the \
+odds: a side that is weaker (three pistols against a well armed player) or has nothing to gain hides in \
+buildings and behind walls and holds fire unless you come close; hit in the open they run into cover or \
+back, then fire again from cover or on the move. A plain enemy minds its own business and shoots what is \
+worth more (what hit it, one carrying artifacts, what is close); once you hurt it or its band it is angry \
+for a minute and traces you to kill. Angry enemies that see you tell their squad; a squad spreads round \
+you from cover and closes the ring, and when you are indoors one comes in while the rest hold outside. \
+Neutral and enemy players near each other team up in bands of up to eight that walk in a column behind a \
+leader; when one of a band fights, the others go round its target from both sides; creature packs of \
 their side join a band and keep near its leader. A band shares what it knows of you, and neutrals stand by \
 each other. Friendly creature packs near you join your team and hunt the enemies around you. Running, \
 jumping and crouching make you harder to hit; they reload after 15 shots.",

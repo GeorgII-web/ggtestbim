@@ -40,6 +40,7 @@ mod rules;
 mod script;
 mod sound;
 mod start;
+mod tactics;
 mod targets;
 mod teleport;
 mod textures;

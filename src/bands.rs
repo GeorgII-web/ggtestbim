@@ -2,7 +2,8 @@
 //! (`plan_bands`, pure `plan`) neutral and enemy players within `RANGE` m of a leader form a band of up to
 //! `MAX` (a member stays while within `KEEP` m of its leader); creature packs of the same side within
 //! `PACK_JOIN` m of a leader join its band (up to `PACKS`). Members walk in a column behind the leader
-//! (`slot`), share what they know of the player and their grudges (`rivals::share_in_bands`); a pack keeps
+//! (`slot`), share what they know of the player, their anger at it and their grudges, and go round what one
+//! of them fights (`rivals::share_in_bands`); a pack keeps
 //! near its leader when it wanders, and an enemy pack goes where its band saw the player (`dogs`). Friendly
 //! players and creatures team up with the player instead (`escort`, `dogs`).
 
@@ -26,7 +27,7 @@ impl Plugin for BandsPlugin {
 /// A band takes players this near its leader (m), keeps them this near, and has at most `MAX` of them.
 pub(crate) const RANGE: f32 = 40.0;
 pub(crate) const KEEP: f32 = 55.0;
-pub(crate) const MAX: usize = 5;
+pub(crate) const MAX: usize = 8;
 /// A creature pack this near a leader of its side joins the band (m); at most `PACKS` packs a band.
 pub(crate) const PACK_JOIN: f32 = 30.0;
 pub(crate) const PACKS: usize = 2;
@@ -232,7 +233,7 @@ mod tests {
     #[test]
     fn bands_form() {
         let at = |x: f32| Vec3::new(x, 0.0, 0.0);
-        let mut players: Vec<(Entity, Vec3, Side)> = (1..=7)
+        let mut players: Vec<(Entity, Vec3, Side)> = (1..=10)
             .map(|i| (e(i), at(i as f32 * 3.0), Side::Neutral))
             .collect();
         players.push((e(20), at(200.0), Side::Enemy));
@@ -248,20 +249,20 @@ mod tests {
         ];
         let bands = plan(&players, &packs, &HashMap::new());
         assert_eq!(bands.len(), 3, "{bands:?}");
-        assert_eq!(bands[0].members, vec![e(1), e(2), e(3), e(4), e(5)]);
+        assert_eq!(bands[0].members, (1..=8).map(e).collect::<Vec<_>>());
         assert_eq!(bands[0].packs, vec![1]);
-        assert_eq!(bands[1].members, vec![e(6), e(7)]);
+        assert_eq!(bands[1].members, vec![e(9), e(10)]);
         assert_eq!(bands[2].members, vec![e(20), e(21)]);
         assert_eq!(bands[2].packs, vec![2]);
         assert!(bands.iter().all(|b| b.side != Side::Friend));
 
-        // Player 7 followed player 6 before: it stays with it although player 1 leads a band in reach.
+        // Player 8 followed player 9 before: it stays with it although player 1 leads a band in reach.
         let mut was = HashMap::new();
-        was.insert(e(6), e(6));
-        was.insert(e(7), e(6));
+        was.insert(e(9), e(9));
+        was.insert(e(8), e(9));
         let bands = plan(&players, &packs, &was);
-        let six = bands.iter().find(|b| b.members[0] == e(6)).unwrap();
-        assert!(six.members.contains(&e(7)), "{bands:?}");
+        let nine = bands.iter().find(|b| b.members[0] == e(9)).unwrap();
+        assert!(nine.members.contains(&e(8)), "{bands:?}");
 
         // The column: behind the leader, two to a row.
         let h = Vec3::X;

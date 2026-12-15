@@ -1,0 +1,32 @@
+# Step 19, the other players' tactics: an enemy the player shoots is angry at it; enemies in front of a
+# player in god mode avoid the fight (no side beats it) and hide; with god mode off, friends called in fight
+# the enemies, and those hit in the open run into cover.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "rival_speed": 0.1}, "say": "Stage set."}
+expect Stage set.
+wait 1
+look 0 -6
+agent {"do": [{"spawn": {"what": "players", "count": 1, "side": "enemy"}}], "say": "One enemy."}
+expect One enemy.
+wait 0.5
+expect-count tactics:angry = 0
+look 352 -6
+shot r-aim
+click
+wait 0.3
+click
+wait 0.3
+click
+wait 0.3
+expect-count tactics:angry = 1
+agent {"do": [{"spawn": {"what": "players", "count": 2, "side": "enemy"}}], "settings": {"rival_speed": 1}, "say": "Two more."}
+expect Two more.
+wait 14
+dump
+expect-count tactics:avoiding >= 2
+shot r-avoid
+agent {"settings": {"god_mode": false}, "do": [{"spawn": {"what": "players", "count": 3, "side": "friend"}}], "say": "Friends."}
+expect Friends.
+wait 10
+expect-count tactics:ducked >= 1
+shot r-fight

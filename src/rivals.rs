@@ -8,15 +8,24 @@
 //! creatures that hunt the player first. A neutral one shoots only what attacked it (a grudge for `GRUDGE`
 //! s); shot by the player, it and the neutral players within `PROVOKE_NEAR` turn enemies for good (with
 //! `provoke` off they run for cover). Friendly players go for an enemy a friendly stranger calls them to.
+//! Tactics (`tactics`): each weighs its side's power near it against the foes' (`stance`): too weak, or
+//! nothing to gain, it avoids the fight (hides in a building or behind walls, holds fire unless the foe
+//! comes within `HIDE_SHOOT`); hit in the open it ducks into cover (else back and aside) for
+//! `tactics::DUCK_TIME`, then fires again from cover or moving sideways. Whom it shoots first is
+//! `tactics::priority`: what hit it last (`payback`), the player only when angry at it (the player hurt it
+//! or its band: `anger`, `tactics::ANGER` s; a plain enemy minds its own business), one carrying artifacts,
+//! what is close. Only angry enemies hunt the player and form the squad.
 //! What they do (`think`, every `THINK` s, a goal by priority):
 //! - badly hurt with a threat in sight: flee to a spot hidden from it (window, corner), crouch, heal;
+//! - a fight it avoids: hide from the foe;
 //! - in the enemy squad: the squad's order (`plan_squad`: surround the player from evenly spread slots at a
 //!   ring that closes in, siege when the player is indoors (one breaches, the rest hold the ring), regroup
 //!   when the squad is beaten) - they share where the player was last seen;
 //! - a target in sight (hostile creatures, strangers, rivals of the other side, the player for enemies):
 //!   fight it from cover (a spot near by that sees the target), else from where it stands;
 //! - at night (`RivalHide` share): hide in a building at a window, crouched, shooting only what comes close;
-//! - an enemy that knows where the player was: hunt there; a friend far from the player: follow;
+//! - a band mate fights: go round its target (`tactics::flank`);
+//! - an angry enemy that knows where the player was: hunt there; a friend far from the player: follow;
 //! - an artifact within reach: collect it (a rival carries them; the player takes them from its body);
 //! - else wander, now and then to a roof.
 //!   They walk on the level like the dogs (`dogs::step_toward`, paths by `dogs::find_path` with jumps through
@@ -43,6 +52,7 @@ use crate::flashlight::Exposure;
 use crate::level::{Level, Rng, Spot, SpotKind, WorldCut};
 use crate::player::{Motion, Player, PlayerSet};
 use crate::sound::{HEAR_SHOT, Noises, Sfx, SoundQueue};
+use crate::tactics::Stance;
 use crate::targets::{
     Attacker, Blip, Group, Killed, Kind, RALLY_NEAR, RALLY_RANGE, RALLY_TIME, Rally, Reaction,
     Shootable, Side, Sided, effective, foe, hit_by_player,
@@ -350,6 +360,8 @@ enum Goal {
     Slot(Vec3),
     Breach(Vec3),
     Regroup(Vec3),
+    /// Hit in the open: running into cover (or back).
+    Duck(Vec3),
 }
 
 impl Goal {
@@ -364,7 +376,8 @@ impl Goal {
             | Goal::Follow(p)
             | Goal::Slot(p)
             | Goal::Breach(p)
-            | Goal::Regroup(p) => p,
+            | Goal::Regroup(p)
+            | Goal::Duck(p) => p,
         }
     }
     /// Moving carefully (crouched, slow) near danger.
@@ -436,6 +449,20 @@ pub(crate) struct Rival {
     scared: f32,
     /// Seconds it still answers the player's call for help (`targets::Rally`): a friend comes and stays near.
     rally: f32,
+    /// Seconds it stays angry at the player (`tactics::ANGER`): the player hurt it or a band mate; only an
+    /// angry one hunts the player.
+    anger: f32,
+    /// The last one that hit it and the seconds it still pays that back first (`tactics::PAYBACK`).
+    payback: Option<(Tgt, f32)>,
+    /// Seconds left running to cover (`Goal::Duck`).
+    duck: f32,
+    /// It avoids the fight in sight (`tactics::Stance::Avoid`): hides and holds fire unless it comes close;
+    /// seconds it still lies low where it hid once the foe is out of sight (`tactics::LIE_LOW`).
+    avoiding: bool,
+    lie_low: f32,
+    /// What its band fights (`share_in_bands`): the target's place, its place in the band and the band's size
+    /// and centre.
+    focus: Option<(Vec3, usize, usize, Vec3)>,
 }
 
 /// The rope a rival hangs on (a thin box between hands and tie point).
@@ -518,6 +545,13 @@ pub(crate) struct RivalIntel {
     pub(crate) squad: usize,
     pub(crate) plan: Plan,
     pub(crate) hiding: usize,
+    /// Rivals that avoid the fight in sight (too weak, or nothing to gain), that run into cover after a
+    /// hit, and enemies angry at the player.
+    pub(crate) avoiding: usize,
+    pub(crate) ducking: usize,
+    pub(crate) mad: usize,
+    /// How often a rival ran into cover after a hit since the start.
+    pub(crate) ducked: u32,
     pub(crate) carried: u32,
     /// The player made neutral players angry (provoked them) since the watch last told it.
     pub(crate) angry: bool,
@@ -559,6 +593,9 @@ impl RivalIntel {
         }
         if self.hiding > 0 {
             s += &format!(" {} rivals hide in buildings.", self.hiding);
+        }
+        if self.avoiding > 0 {
+            s += &format!(" {} rivals avoid a fight they would lose.", self.avoiding);
         }
         if self.carried > 0 {
             s += &format!(" Rivals carry {} artifacts.", self.carried);
@@ -743,6 +780,12 @@ fn new_rival(rng: &mut Rng, at: Vec3) -> Rival {
         rng: Rng(rng.next() | 1),
         side: Side::Enemy,
         rally: 0.0,
+        anger: 0.0,
+        payback: None,
+        duck: 0.0,
+        avoiding: false,
+        lie_low: 0.0,
+        focus: None,
         provoked: false,
         swayed: None,
         grudge: None,
@@ -843,10 +886,32 @@ fn take_strikes(
     }
 }
 
-/// Band members share (`bands`): an enemy band the newest place it saw the player, a neutral band a grudge
-/// against an outsider (they stand by each other).
+/// Band members share (`bands`): an enemy band the newest place it saw the player and its anger at it, a
+/// neutral band a grudge against an outsider (they stand by each other); every band what the first member
+/// that fights fights (`Rival::focus`: the others go round it, `tactics::flank`).
 fn share_in_bands(bands: Res<crate::bands::Bands>, mut rivals: Query<&mut Rival, Without<Killed>>) {
+    for mut r in &mut rivals {
+        r.focus = None;
+    }
     for band in &bands.bands {
+        let n = band.members.len();
+        let target = band
+            .members
+            .iter()
+            .find_map(|m| rivals.get(*m).ok().and_then(|r| r.target.map(|t| t.1)));
+        let anger = band
+            .members
+            .iter()
+            .filter_map(|m| rivals.get(*m).ok().map(|r| r.anger))
+            .fold(0.0f32, f32::max);
+        for (i, &m) in band.members.iter().enumerate() {
+            if let Ok(mut r) = rivals.get_mut(m) {
+                r.focus = target.map(|t| (t, i, n, band.at));
+                if band.side == Side::Enemy {
+                    r.anger = r.anger.max(anger);
+                }
+            }
+        }
         match band.side {
             Side::Enemy => {
                 let Some(k) = band.knows else { continue };
@@ -1053,6 +1118,7 @@ fn plan_squad(
         .iter()
         .filter(|(_, tf, r, _)| {
             r.side == Side::Enemy
+                && (r.anger > 0.0 || r.provoked)
                 && r.team_roll < team
                 && tf.translation.distance(feet) < SQUAD_RANGE()
         })
@@ -1205,6 +1271,9 @@ struct Seen {
     bonus: f32,
     /// A creature taller than `BIG_BODY`: worth an artifact.
     big: bool,
+    /// Its fighting power (`tactics::power`) and whether it carries artifacts (a prize).
+    power: f32,
+    prize: bool,
 }
 
 /// A creature at least this tall is worth an artifact (m); so are `CROWD` foes within the blast's reach.
@@ -1349,7 +1418,19 @@ fn think(
             enemy_k,
             r.provoked,
         ));
-        match shootable.hurt_by.take() {
+        let hurt_by = shootable.hurt_by.take();
+        // Who hit it last is paid back first; the player's hit makes an enemy (or a provoked one) angry.
+        match hurt_by {
+            Some(Attacker::Player) if side != Side::Friend || friendly_fire => {
+                r.payback = Some((Tgt::Player, crate::tactics::PAYBACK));
+                if side == Side::Enemy || provoke {
+                    r.anger = crate::tactics::ANGER;
+                }
+            }
+            Some(Attacker::Ent(e)) => r.payback = Some((Tgt::Ent(e), crate::tactics::PAYBACK)),
+            _ => {}
+        }
+        match hurt_by {
             Some(Attacker::Player) => match hit_by_player(side, provoke, friendly_fire) {
                 Reaction::Provoked => {
                     angry |= !r.provoked;
@@ -1396,8 +1477,14 @@ fn think(
             side: Side::Friend,
             open: player.since_spawn > GRACE(),
             hunts: false,
-            bonus: 8.0,
+            bonus: 0.0,
             big: false,
+            power: crate::tactics::player_power(
+                player.health / player.max_health().max(1.0),
+                tuning.arsenal.weapons().len(),
+                player.god,
+            ),
+            prize: false,
         });
     }
     for (e, tf, s, b, sided) in &others {
@@ -1418,6 +1505,12 @@ fn think(
             hunts: sided.hunts,
             bonus,
             big: b.0 == Kind::Dog && s.height >= BIG_BODY,
+            power: match b.0 {
+                Kind::Dog if s.height >= BIG_BODY => 1.5,
+                Kind::Dog => 0.5,
+                _ => 0.3,
+            },
+            prize: false,
         });
     }
     // Sides from the shares, live; rivals of the other side are targets too.
@@ -1434,9 +1527,13 @@ fn think(
             (e, tf.translation, side)
         })
         .collect();
-    for (e, p, side) in &snapshot {
+    let gun_power = crate::tactics::weapon_power(gun.damage, gun.gap);
+    for (e, _, r, s, _, _) in &rivals {
+        let Some((_, p, side)) = snapshot.iter().find(|x| x.0 == e) else {
+            continue;
+        };
         seen.push(Seen {
-            tgt: Tgt::Ent(*e),
+            tgt: Tgt::Ent(e),
             at: *p + Vec3::Y * 1.2,
             range: sight,
             group: Group::Player,
@@ -1445,6 +1542,8 @@ fn think(
             hunts: false,
             bonus: 0.0,
             big: false,
+            power: crate::tactics::power(s.hp / r.max_hp.max(1.0), gun_power, r.artifacts),
+            prize: r.artifacts > 0,
         });
     }
     let arts: Vec<(Entity, Vec3)> = artifacts
@@ -1459,6 +1558,7 @@ fn think(
         plan: squad.plan,
         squad: squad.orders.len(),
         angry: intel.angry || angry,
+        ducked: intel.ducked,
         ..default()
     };
 
@@ -1496,6 +1596,16 @@ fn think(
             r.grudge = None;
         }
         r.scared = (r.scared - dt).max(0.0);
+        r.anger = (r.anger - dt).max(0.0);
+        r.duck = (r.duck - dt).max(0.0);
+        r.lie_low = (r.lie_low - dt).max(0.0);
+        if let Some((_, left)) = &mut r.payback {
+            *left -= dt;
+        }
+        if r.payback.is_some_and(|p| p.1 <= 0.0) {
+            r.payback = None;
+        }
+        let angry = enemy && (r.anger > 0.0 || r.provoked);
         // Health: scaled by the knob, hurt clock, healing.
         let max = HP() * health_k;
         if (max - r.max_hp).abs() > 0.01 {
@@ -1514,15 +1624,19 @@ fn think(
 
         let smart = (r.smart * smart_k).min(1.0);
         let my_eye = pos + Vec3::Y * if r.crouch { LOW() - 0.2 } else { EYE() } * size;
-        // Perception: the best visible foe (a friend takes on what hunts the player first; a neutral one only
-        // what attacked it).
+        // Perception: the best visible foe by priority (`tactics::priority`: what hit it last, the player
+        // only when angry at it, a prize, what is close; a friend takes on what hunts the player first; a
+        // neutral one only what attacked it).
         let grudge = r.grudge.map(|g| g.0);
+        let payback = r.payback.map(|p| p.0);
+        let hostile = |s: &Seen| {
+            s.tgt != Tgt::Ent(me)
+                && (Some(s.tgt) == grudge
+                    || (s.open && foe((Group::Player, side), (s.group, s.side))))
+        };
         let foe = seen
             .iter()
-            .filter(|s| s.tgt != Tgt::Ent(me))
-            .filter(|s| {
-                Some(s.tgt) == grudge || (s.open && foe((Group::Player, side), (s.group, s.side)))
-            })
+            .filter(|s| hostile(s))
             .filter_map(|s| {
                 let d = s.at.distance(my_eye);
                 let first = if side == Side::Friend && s.hunts {
@@ -1530,11 +1644,37 @@ fn think(
                 } else {
                     0.0
                 };
-                (d < s.range && d < RANGE() && !level.blocked(my_eye, s.at))
-                    .then_some((s, d - s.bonus - first - if d < 15.0 { 15.0 } else { 0.0 }))
+                let value = crate::tactics::priority(
+                    d,
+                    s.tgt == Tgt::Player,
+                    angry,
+                    Some(s.tgt) == payback,
+                    s.prize,
+                ) - s.bonus
+                    - first;
+                (d < s.range && d < RANGE() && !level.blocked(my_eye, s.at)).then_some((s, value))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(s, _)| (s.tgt, s.at));
+        // The odds near it: its side's power (itself, its side's players, the player for a friend) against
+        // the foes' (`tactics::stance`).
+        let near = crate::tactics::NEAR;
+        let mine: f32 = seen
+            .iter()
+            .filter(|s| s.at.distance(pos) < near)
+            .filter(|s| {
+                s.tgt == Tgt::Ent(me)
+                    || (s.group == Group::Player
+                        && s.side == side
+                        && (s.tgt != Tgt::Player || side == Side::Friend))
+            })
+            .map(|s| s.power)
+            .sum();
+        let theirs: f32 = seen
+            .iter()
+            .filter(|s| s.at.distance(pos) < near && hostile(s))
+            .map(|s| s.power)
+            .sum();
         if enemy
             && seen.first().is_some_and(|s| s.tgt == Tgt::Player)
             && !level.blocked(my_eye, eye)
@@ -1566,6 +1706,25 @@ fn think(
             r.think_in = THINK() * r.rng.range(0.8, 1.2);
             let hiding = night && r.hide_roll < hide_k;
             let hurt = shootable.hp < r.max_hp * FLEE_HP();
+            // Fight, duck or avoid the foe in sight (`tactics::stance`): angry at it, it takes worse odds;
+            // a friend near the player stands by it.
+            let hit = r.since_hurt < THINK() * 1.5;
+            let stance = foe.map(|(t, at)| {
+                let prize = seen.iter().any(|s| s.tgt == t && s.prize);
+                let mad = angry
+                    || Some(t) == payback
+                    || Some(t) == grudge
+                    || (side == Side::Friend
+                        && !player.dead
+                        && player.feet().distance(pos) < crate::tactics::NEAR);
+                // In cover: the foe does not see its lower body (a wall, a parapet, a window sill).
+                let in_cover = level.blocked(at, pos + Vec3::Y * 0.7 * size);
+                crate::tactics::stance(mine, theirs, mad, prize, smart, hit, in_cover)
+            });
+            r.avoiding = stance == Some(Stance::Avoid);
+            if r.avoiding {
+                r.lie_low = crate::tactics::LIE_LOW;
+            }
             let goal = if let (true, Some((_, at))) = (hurt, foe) {
                 hidden_spot(&level, &spots.0, pos, at, 30.0)
                     .map(Goal::Flee)
@@ -1584,6 +1743,20 @@ fn think(
                         Goal::Flee,
                     ),
                 }
+            } else if let (Some(Stance::Avoid), Some((_, at))) = (stance, foe) {
+                // Too weak, or nothing to gain: into a building or behind walls, away from it.
+                match r.goal {
+                    Goal::Hide(p) if level.blocked(at, p + Vec3::Y * 1.2) => Goal::Hide(p),
+                    _ => hidden_spot(&level, &spots.0, pos, at, 40.0).map_or_else(
+                        || {
+                            Goal::Flee(on_ground(
+                                &level,
+                                pos + flat(pos - at).normalize_or(Vec3::X) * 25.0,
+                            ))
+                        },
+                        Goal::Hide,
+                    ),
+                }
             } else if let Some(order) = squad.orders.get(&me) {
                 *order
             } else if rallied && player.feet().distance(pos) > RALLY_NEAR + 2.0 {
@@ -1593,17 +1766,35 @@ fn think(
             } else if let Some((_, at)) = foe
                 && !(hiding && at.distance(pos) > HIDE_SHOOT())
             {
-                // From cover that sees the target, when one is near; else stay.
-                let cover = spots
-                    .0
-                    .iter()
-                    .filter(|s| s.pos.distance(pos) < 12.0 * (0.5 + smart))
-                    .filter(|s| !level.blocked(s.pos + Vec3::Y * EYE(), at))
-                    .min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)))
-                    .map(|s| s.pos);
-                match r.goal {
-                    Goal::Fight(p) if p.distance(pos) < 1.0 || cover == Some(p) => Goal::Fight(p),
-                    _ => Goal::Fight(cover.unwrap_or(pos)),
+                let away = flat(pos - at).normalize_or(Vec3::X);
+                let aside =
+                    Vec3::new(-away.z, 0.0, away.x) * if r.rng.chance(0.5) { 1.0 } else { -1.0 };
+                if let (Goal::Duck(p), true) = (r.goal, r.duck > 0.0) {
+                    Goal::Duck(p)
+                } else if stance == Some(Stance::Duck) {
+                    // Hit in the open: into cover hidden from it, else back and aside.
+                    r.duck = crate::tactics::DUCK_TIME;
+                    new_intel.ducked += 1;
+                    Goal::Duck(
+                        hidden_spot(&level, &spots.0, pos, at, 10.0 + 10.0 * smart)
+                            .unwrap_or_else(|| on_ground(&level, pos + away * 6.0 + aside * 4.0)),
+                    )
+                } else {
+                    // From cover that sees the target, when one is near; else on the move, sideways.
+                    let cover = spots
+                        .0
+                        .iter()
+                        .filter(|s| s.pos.distance(pos) < 12.0 * (0.5 + smart))
+                        .filter(|s| !level.blocked(s.pos + Vec3::Y * EYE(), at))
+                        .min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)))
+                        .map(|s| s.pos);
+                    match cover {
+                        Some(c) => Goal::Fight(c),
+                        None if r.rng.chance(0.3 + 0.6 * smart) => {
+                            Goal::Fight(on_ground(&level, pos + aside * r.rng.range(1.5, 3.5)))
+                        }
+                        None => Goal::Fight(pos),
+                    }
                 }
             } else if hiding {
                 match r.goal {
@@ -1615,10 +1806,20 @@ fn think(
                         .min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)))
                         .map_or(Goal::Wander(pos), |s| Goal::Hide(s.pos)),
                 }
-            } else if let (true, Some((p, t))) = (enemy, r.knows)
+            } else if let (Goal::Hide(p), true) = (r.goal, r.lie_low > 0.0) {
+                // Out of the fight it avoided: lies low where it hid for a while.
+                Goal::Hide(p)
+            } else if let Some(p) = r
+                .focus
+                .and_then(|(t, i, n, c)| crate::tactics::flank(t, c, i, n))
+            {
+                // A band mate fights: round its target, from cover near the place (`tactics::flank`).
+                Goal::Slot(cover_near(&spots.0, p, &[]).unwrap_or_else(|| on_ground(&level, p)))
+            } else if let (true, Some((p, t))) = (angry, r.knows)
                 && now - t < MEMORY()
                 && p.distance(pos) > 2.0
             {
+                // Angry at the player: traces it to kill it; a plain enemy minds its own business.
                 Goal::Hunt(p)
             } else if let Some(p) = called
                 && foe.is_none()
@@ -1704,10 +1905,15 @@ fn think(
         if let Goal::Hide(_) = r.goal {
             new_intel.hiding += 1;
         }
+        new_intel.avoiding += usize::from(r.avoiding || r.lie_low > 0.0);
+        new_intel.ducking += usize::from(matches!(r.goal, Goal::Duck(_)) && r.duck > 0.0);
+        new_intel.mad += usize::from(angry);
         // Hunting the player: an enemy aiming at it or on its way to it.
         sided.hunts = enemy
             && (matches!(foe, Some((Tgt::Player, _)))
-                || matches!(r.goal, Goal::Hunt(_) | Goal::Slot(_) | Goal::Breach(_)));
+                || (angry && matches!(r.goal, Goal::Hunt(_)))
+                || (squad.orders.contains_key(&me)
+                    && matches!(r.goal, Goal::Slot(_) | Goal::Breach(_))));
 
         // Move.
         let dest = r.goal.dest();
@@ -1843,7 +2049,7 @@ fn think(
             && (arrived || r.goal.sneaky())
             && matches!(
                 r.goal,
-                Goal::Hide(_) | Goal::Flee(_) | Goal::Slot(_) | Goal::Fight(_)
+                Goal::Hide(_) | Goal::Flee(_) | Goal::Slot(_) | Goal::Fight(_) | Goal::Duck(_)
             )
             && !shooting_soon;
         shootable.height = if r.crouch { LOW() } else { TALL() } * size;
@@ -1875,7 +2081,7 @@ fn think(
                 worth_artifact(big, crowd).then_some((Some(tgt), at))
             });
             let at_wall = || {
-                let (place, t) = r.knows.filter(|_| enemy && foe.is_none())?;
+                let (place, t) = r.knows.filter(|_| angry && foe.is_none())?;
                 if now - t > WALL_FRESH || place.distance(p) > WALL_RANGE {
                     return None;
                 }
@@ -1918,6 +2124,7 @@ fn think(
         }
         if let Some((tgt, at)) = foe
             && r.seen_for >= r.react
+            && !(r.avoiding && at.distance(p) > HIDE_SHOOT())
             && r.fire_in <= 0.0
             && r.reload.is_none()
             && r.moving.is_none_or(|m| m.tie.is_none())
@@ -2247,6 +2454,10 @@ mod tests {
             squad: 3,
             plan: Plan::Surround,
             hiding: 0,
+            avoiding: 2,
+            ducking: 0,
+            mad: 0,
+            ducked: 0,
             carried: 2,
             angry: false,
         };
@@ -2255,6 +2466,7 @@ mod tests {
         assert!(t.contains("2 neutral players"), "{t}");
         assert!(t.contains("plan surround"), "{t}");
         assert!(t.contains("2 artifacts"), "{t}");
+        assert!(t.contains("2 rivals avoid"), "{t}");
     }
 
     /// The neutral share comes first; the enemy share counts among the rest as it always did; provoked is an
