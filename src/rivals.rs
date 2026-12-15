@@ -1,8 +1,9 @@
 //! Other players ("rivals"): armed people who play the game as the player does. Each has a pistol (a
 //! magazine, reloads), a rope and its own random traits (aim, speed, smartness, health); two side rolls make it
-//! neutral (below the `RivalNeutral` share: minds its own business, grey jacket and yellow armband), else an
-//! enemy (below the `RivalEnemy` share: hunts the player, red) or a friend (fights for the player, blue; the
-//! player's bullets pass it unless friendly fire is on). The sides are read live (`rival_side`), so a changed
+//! neutral (below the `RivalNeutral` share: minds its own business, grey jacket), else an enemy (below the
+//! `RivalEnemy` share: hunts the player, red jacket) or a friend (fights for the player, blue jacket; the
+//! player's bullets pass it unless friendly fire is on). Its side shows on its armband and gloves: green a
+//! friend, yellow neutral, red an enemy. The sides are read live (`rival_side`), so a changed
 //! share turns rivals over. Whom a rival shoots is `targets::foe` (enemies and friends fight each other,
 //! enemy players also shoot creatures and strangers, nobody shoots neutrals); a friend takes on the hostile
 //! creatures that hunt the player first. A neutral one shoots only what attacked it (a grudge for `GRUDGE`
@@ -649,8 +650,8 @@ fn setup_rivals(
         friend,
         neutral,
         enemy_band: glow(Color::srgb(1.0, 0.2, 0.2), LinearRgba::rgb(8.0, 0.6, 0.6)),
-        friend_band: glow(Color::srgb(0.3, 0.9, 1.0), LinearRgba::rgb(0.6, 5.0, 8.0)),
-        neutral_band: glow(Color::srgb(1.0, 0.85, 0.2), LinearRgba::rgb(7.0, 5.5, 0.6)),
+        friend_band: glow(Color::srgb(0.2, 1.0, 0.3), LinearRgba::rgb(0.6, 8.0, 1.0)),
+        neutral_band: glow(Color::srgb(1.0, 0.9, 0.1), LinearRgba::rgb(7.0, 6.0, 0.4)),
         rope,
         tracer: glow(Color::srgb(1.0, 0.9, 0.5), LinearRgba::rgb(20.0, 15.0, 5.0)),
     });
@@ -1101,6 +1102,15 @@ fn spawn_rival(commands: &mut Commands, a: &RivalAssets, at: Vec3, rival: Rival)
                     Vec3::new(x * 0.6, 1.3, -0.3),
                     Vec3::new(0.11, 0.11, 0.45),
                     &a.skin,
+                ));
+                // Gloves in the colour of its side (green friend, yellow neutral, red enemy), like the band.
+                c.spawn((
+                    part(
+                        Vec3::new(x * 0.6, 1.3, -0.52),
+                        Vec3::new(0.14, 0.14, 0.12),
+                        &a.enemy_band,
+                    ),
+                    Band,
                 ));
             }
             c.spawn(part(

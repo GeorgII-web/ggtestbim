@@ -46,7 +46,8 @@
 //! `run_dogs` and taken off at its start (`Dog::posed`), so moving, seeing and the hit boxes' logic work
 //! from where the creature stands; none on a wall or in a leap. Dogs walk on the level boxes: they
 //! follow the ground, climb steps up to `STEP`, steer around walls and drop down ledges up to `DROP`.
-//! Their eyes glow red. A bullet kills one: it falls on its side, lies and sinks away.
+//! Their eyes show their side: red enemies, yellow neutral, green friends and pets (a kind's own eye colour,
+//! when the player gave one, for enemies). A bullet kills one: it falls on its side, lies and sinks away.
 //! The director's `Style` (how the player plays, see `director`) shapes the dogs: Hunters bring one more
 //! pack, one more dog per pack, rush and leap more; Stalkers are silent (no barks until close, soft paws),
 //! sneak in slower from afar and favour siege, hunt and decoy; Lull brings one pack fewer, smaller packs,
@@ -2384,10 +2385,11 @@ fn dress_dogs(
                 Some(c) => materials.add(coat(c)),
                 None => assets.dark.clone(),
             };
-            // Eyes: green for a pet or a friend, amber for a neutral one, else the kind's colour (red as designed).
+            // Eyes show the side: green for a pet or a friend, yellow for a neutral one, red for an enemy (or
+            // the eye colour the player gave its kind).
             let eye = match role {
                 Role::Pet | Role::Friend => Color::srgb(0.2, 1.0, 0.3),
-                Role::Neutral => Color::srgb(1.0, 0.75, 0.2),
+                Role::Neutral => Color::srgb(1.0, 0.9, 0.1),
                 Role::Enemy => look.body.eyes.unwrap_or(Color::srgb(1.0, 0.1, 0.05)),
             };
             let l = eye.to_linear();

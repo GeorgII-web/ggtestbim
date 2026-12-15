@@ -1011,7 +1011,7 @@ fn kept(d: &FieldDef, v: f32) -> Option<f32> {
 }
 
 /// A parametric body: the preset it started from, one value per `BodyField`, and its colours (None: the
-/// preset's natural palette; legs, snout and horns dark; the eye colour of its role).
+/// preset's natural palette; legs, snout and horns dark; the eye colour of its side: green, yellow, red).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Body {
     pub(crate) base: Species,
@@ -1922,8 +1922,10 @@ pub(crate) fn random_kind(rng: &mut Rng, taken: &[Kind]) -> Kind {
             rng.range(0.15, 0.5),
         ));
     }
+    // Eyes show the side (green, yellow, red); the roll for a colour of their own stays, so the draws
+    // after it make the same kinds as before.
     if rng.chance(0.5) {
-        body.eyes = Some(Color::hsl(rng.range(0.0, 360.0), 1.0, 0.55));
+        let _ = rng.range(0.0, 360.0);
     }
     let total: f32 = WILD_SIZES.iter().map(|s| s.2).sum();
     let mut roll = rng.unit() * total;

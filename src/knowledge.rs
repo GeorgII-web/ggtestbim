@@ -22,9 +22,10 @@ pub(crate) const CARDS: [Card; 24] = [
             "player", "players", "rival", "rivals", "enemy", "enemies", "friend", "friends",
             "squad", "team", "surround", "shoot", "shooting", "gunmen", "people", "others",
         ],
-        text: "Other players carry pistols and ropes. Red jackets with a red armband are enemies (violet on the \
-radar), blue with a cyan band are friends (cyan on the radar; your bullets pass them), grey with a yellow \
-band neutral (shoot one and those near it turn on you). Friends and enemies shoot their foes, collect artifacts, supplies and better weapons (one that falls \
+        text: "Other players carry pistols and ropes. Their armband and gloves show their side: red enemies (red \
+jackets, violet on the radar), green friends (blue jackets, cyan on the radar; your bullets pass them), \
+yellow neutral (grey jackets; shoot one and those near it turn on you). Creatures show their side in their \
+eyes the same way: green friends and pets, yellow neutral, red enemies. Friends and enemies shoot their foes, collect artifacts, supplies and better weapons (one that falls \
 drops all it carried: artifacts, the weapon it took, an ammo box, a jetpack) and fire artifacts \
 as blasts (one every 8 s, a hit kills) at big creatures or three foes together; an enemy also blasts the \
 wall you hide behind; a friend never fires one near you. Many hide in buildings at night. They weigh the \
@@ -483,7 +484,7 @@ called; at most 100 creatures live at once. A kind that is not there is not chan
 says there are none, and \"add\" brings it in. \"Kill all creatures\" drops the living ones, pets stay. Pets (\"give me a pet\") and friendly players escort the \
 player at a distance (pets 11-19 m, players 16-28 m), ahead of its moves and sweeping the streets; they hunt \
 every enemy within 45 m in pairs, the most dangerous first, one staying on guard; pets bark only at a close hunter; they have green eyes and green radar dots, bullets pass them, and a \
-killed pet comes back after 15 s. Pets can be of any kind. Tame creatures (amber eyes and dots) never hunt \
+killed pet comes back after 15 s. Pets can be of any kind. Tame creatures (yellow eyes, amber dots) never hunt \
 the player. Deeds change sides: saving neutrals (killing enemies near them) or healing one makes them \
 friends; killing neutrals, friends or ones you provoked makes friends who saw it turn neutral; a beaten enemy \
 pack (two thirds dead) or a badly hurt enemy player alone gives up, turns neutral and runs. The watch tells \

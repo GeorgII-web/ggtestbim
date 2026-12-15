@@ -8,24 +8,27 @@ wait 1
 look 0 -6
 agent {"do": [{"spawn": {"what": "players", "count": 1, "side": "enemy"}}], "say": "One enemy."}
 expect One enemy.
-wait 0.5
 expect-count tactics:angry = 0
 look 352 -6
 shot r-aim
 click
-wait 0.3
+wait 0.2
 click
-wait 0.3
+wait 0.2
+click
+wait 0.2
+click
+wait 0.2
 click
 wait 0.3
 expect-count tactics:angry = 1
-agent {"do": [{"spawn": {"what": "players", "count": 2, "side": "enemy"}}], "settings": {"rival_speed": 1}, "say": "Two more."}
+agent {"do": [{"spawn": {"what": "players", "count": 2, "side": "enemy"}}], "say": "Two more."}
 expect Two more.
-wait 14
+wait 12.5
 dump
 expect-count tactics:avoiding >= 2
 shot r-avoid
-agent {"settings": {"god_mode": false}, "do": [{"spawn": {"what": "players", "count": 3, "side": "friend"}}], "say": "Friends."}
+agent {"settings": {"god_mode": false, "rival_speed": 1}, "do": [{"spawn": {"what": "players", "count": 3, "side": "friend"}}], "say": "Friends."}
 expect Friends.
 wait 10
 expect-count tactics:ducked >= 1
