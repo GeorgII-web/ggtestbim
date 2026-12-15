@@ -602,6 +602,9 @@ pub(crate) struct RivalIntel {
     /// it), and how many buildings squads brought down since the start.
     pub(crate) demolish: bool,
     pub(crate) demolished: u32,
+    /// The squad's doctrine changed (`coach`, until the watch told it), and the coach in words for the facts.
+    pub(crate) doctrine_news: Option<String>,
+    pub(crate) coach: String,
 }
 
 impl Rival {
@@ -646,6 +649,9 @@ impl RivalIntel {
         }
         if self.carried > 0 {
             s += &format!(" Rivals carry {} artifacts.", self.carried);
+        }
+        if self.squad >= 2 || self.mad > 0 {
+            s += &self.coach;
         }
         s
     }
@@ -1169,6 +1175,7 @@ fn plan_squad(
     spots: Res<RivalSpots>,
     mut squad: ResMut<Squad>,
     (mut havoc, mut intel): (ResMut<crate::destruction::Havoc>, ResMut<RivalIntel>),
+    coach: Res<crate::coach::Coach>,
     player: Single<&Player, Without<Rival>>,
     rivals: Query<(Entity, &Transform, &Rival, &Shootable), Without<Killed>>,
 ) {
@@ -1206,13 +1213,13 @@ fn plan_squad(
     squad.orders.clear();
     if members.len() < 2 || player.dead {
         squad.plan = Plan::None;
-        squad.ring = RING().0;
+        squad.ring = RING().0 * coach.orders().ring;
         (squad.siege_for, squad.demolition) = (0.0, None);
         return;
     }
     let Some((seen, _)) = squad.seen else {
         squad.plan = Plan::None;
-        squad.ring = RING().0;
+        squad.ring = RING().0 * coach.orders().ring;
         (squad.siege_for, squad.demolition) = (0.0, None);
         return;
     };
@@ -1228,6 +1235,8 @@ fn plan_squad(
     } else {
         Plan::Surround
     };
+    // The doctrine the coach picked against the player's style (`coach`).
+    let o = coach.orders();
     // Storming takes too long: a gang big enough brings the building down instead.
     squad.siege_for = if plan == Plan::Siege {
         squad.siege_for + 1.0
@@ -1239,9 +1248,10 @@ fn plan_squad(
         && tuning.on(Knob::Destructible)
         && crate::tactics::demolish(
             squad.siege_for,
-            DEMOLISH_AFTER(),
+            DEMOLISH_AFTER() * o.demolish_after,
             members.len(),
-            DEMOLISH_SQUAD(),
+            o.demolish_squad
+                .map_or(DEMOLISH_SQUAD(), |m| m.min(DEMOLISH_SQUAD())),
             squad.demolish_gap,
         )
         && let Some(building) = crate::destruction::building_at(&level.standing(), seen)
@@ -1260,11 +1270,12 @@ fn plan_squad(
     {
         return;
     }
+    let (far, near) = (RING().0 * o.ring, RING().1 * o.ring);
     if plan != squad.plan {
-        squad.ring = RING().0;
+        squad.ring = far;
     }
     squad.plan = plan;
-    squad.ring = (squad.ring - CLOSE_IN()).max(RING().1);
+    squad.ring = (squad.ring - CLOSE_IN() * o.close_in).clamp(near.min(far), far);
     match plan {
         Plan::Regroup => {
             // Back together 35 m from the player, away from it.
@@ -1295,6 +1306,12 @@ fn plan_squad(
             } else {
                 squad.ring
             };
+            // A runner is cut off: the ring is set where it runs to.
+            let centre = if plan == Plan::Siege {
+                seen
+            } else {
+                seen + coach.velocity.with_y(0.0) * o.lead
+            };
             let mut taken: Vec<Vec3> = Vec::new();
             for (i, (e, _)) in by_angle.iter().enumerate() {
                 if breacher.flatten() == Some(*e) {
@@ -1302,7 +1319,7 @@ fn plan_squad(
                     continue;
                 }
                 let a = start + i as f32 * std::f32::consts::TAU / n as f32;
-                let slot = seen + Vec3::new(a.cos(), 0.0, a.sin()) * ring;
+                let slot = centre + Vec3::new(a.cos(), 0.0, a.sin()) * ring;
                 let p =
                     cover_near(&spots.0, slot, &taken).unwrap_or_else(|| on_ground(&level, slot));
                 taken.push(p);
@@ -1766,6 +1783,8 @@ fn think(
         ducked: intel.ducked,
         demolish: intel.demolish,
         demolished: intel.demolished,
+        doctrine_news: intel.doctrine_news.take(),
+        coach: std::mem::take(&mut intel.coach),
         ..default()
     };
 
@@ -2817,6 +2836,8 @@ mod tests {
             angry: false,
             demolish: false,
             demolished: 0,
+            doctrine_news: None,
+            coach: String::new(),
         };
         let t = i.text();
         assert!(t.contains("3 enemies"), "{t}");

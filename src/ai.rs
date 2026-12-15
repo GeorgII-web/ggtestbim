@@ -410,8 +410,9 @@ fn agent() -> ureq::Agent {
     )
 }
 
-/// One streamed chat completion from the proxy with `model`; `on_text` gets the cleaned answer so far.
-fn complete(
+/// One streamed chat completion from the proxy with `model`; `on_text` gets the cleaned answer so far (also
+/// used by `coach` on a thread of its own).
+pub(crate) fn complete(
     model: &str,
     system: &str,
     user: &str,

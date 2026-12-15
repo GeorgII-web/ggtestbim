@@ -1508,6 +1508,12 @@ fn alerts(
         w.follow_ai = false;
         return;
     }
+    // The enemy squad changed its doctrine (`coach`).
+    if let Some(news) = rivals.doctrine_news.take() {
+        w.message = news;
+        w.follow_ai = false;
+        return;
+    }
     // A neutral group the player provoked: told when it happens.
     let angry = std::mem::take(&mut intel.angry);
     let players = std::mem::take(&mut rivals.angry);

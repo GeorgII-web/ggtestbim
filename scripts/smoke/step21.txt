@@ -1,4 +1,4 @@
-# Step 21, the other players bring a building down on the player: an angry enemy gang lays siege to the
+# Step 21, the other players bring a building down on the player (the coach reads a hider and lays siege): an angry enemy gang lays siege to the
 # building the player holds out in, the watch warns that they clear out, they leave it, and the building
 # comes down.
 say arrange the stage
@@ -25,6 +25,10 @@ agent {"settings": {"rival_speed": 1}, "say": "Run."}
 expect Run.
 # They lay siege, then clear out and warn; the charge goes off once all are out (10 s at most).
 expect The enemies are leaving your building
+# The coach reads a player holding out indoors as a hider and answers with a siege.
+expect-count coach:hider = 1
+expect-count coach:siege = 1
+expect The enemies change tactics: you hold out indoors, so they besiege you
 shot d-leaving
 wait 12
 expect-count tactics:demolished = 1

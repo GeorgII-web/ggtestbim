@@ -17,7 +17,7 @@ pub(crate) struct Def {
     pub(crate) meaning: &'static str,
 }
 
-pub(crate) const COUNT: usize = 250;
+pub(crate) const COUNT: usize = 254;
 
 pub(crate) static DEFS: [Def; COUNT] = [
     Def {
@@ -2020,6 +2020,38 @@ pub(crate) static DEFS: [Def; COUNT] = [
         whole: false,
         meaning: "Seconds after a demolition before the squad brings down another building.",
     },
+    Def {
+        id: "coach_window",
+        default: 60.0,
+        lo: 10.0,
+        hi: 240.0,
+        whole: false,
+        meaning: "The enemies' coach remembers the player's fighting for about this many seconds (values decay by e).",
+    },
+    Def {
+        id: "coach_rules_every",
+        default: 5.0,
+        lo: 1.0,
+        hi: 20.0,
+        whole: false,
+        meaning: "How often (s) the coach's rules pick the enemy squad's doctrine from the player's play style, when no AI choice holds.",
+    },
+    Def {
+        id: "coach_review",
+        default: 60.0,
+        lo: 15.0,
+        hi: 240.0,
+        whole: false,
+        meaning: "How often (s) the real AI reviews the player's play style and the enemy squad's doctrine while enemies fight the player; its choice holds this long.",
+    },
+    Def {
+        id: "coach_ai_wait",
+        default: 30.0,
+        lo: 5.0,
+        hi: 80.0,
+        whole: false,
+        meaning: "How long (s) the coach waits for the AI's review before it drops it.",
+    },
 ];
 
 pub(crate) const DOGS_GRACE: usize = 0;
@@ -2272,6 +2304,10 @@ pub(crate) const PLAYER_SIDE_RAMP: usize = 246;
 pub(crate) const RIVALS_DEMOLISH_AFTER: usize = 247;
 pub(crate) const RIVALS_DEMOLISH_SQUAD: usize = 248;
 pub(crate) const RIVALS_DEMOLISH_GAP: usize = 249;
+pub(crate) const COACH_WINDOW: usize = 250;
+pub(crate) const COACH_RULES_EVERY: usize = 251;
+pub(crate) const COACH_REVIEW: usize = 252;
+pub(crate) const COACH_AI_WAIT: usize = 253;
 
 static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(30.0)),
@@ -2524,6 +2560,10 @@ static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(15.0)),
     AtomicU32::new(f32::to_bits(3.0)),
     AtomicU32::new(f32::to_bits(120.0)),
+    AtomicU32::new(f32::to_bits(60.0)),
+    AtomicU32::new(f32::to_bits(5.0)),
+    AtomicU32::new(f32::to_bits(60.0)),
+    AtomicU32::new(f32::to_bits(30.0)),
 ];
 
 /// The value of parameter `i`.

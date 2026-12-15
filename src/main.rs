@@ -8,6 +8,7 @@ mod bands;
 mod calls;
 mod carve;
 mod clouds;
+mod coach;
 mod commands;
 mod creatures;
 mod daylight;
@@ -133,6 +134,7 @@ fn main() -> AppExit {
             bands::BandsPlugin,
             start::StartPlugin,
             districts::DistrictsPlugin,
+            coach::CoachPlugin,
         ))
         // Shadows only near the player (one cascade to 40 m, 1024 map): every cascade draws the world again.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })
