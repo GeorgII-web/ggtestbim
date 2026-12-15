@@ -32,6 +32,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
 use crate::carve;
+use crate::districts::Climate;
 use crate::form::{Choice, CityForm, Roof, Style};
 use crate::look::{self, Group, Natural};
 use crate::player::Player;
@@ -124,6 +125,11 @@ pub struct Level {
     seed: u64,
     /// How often each chunk was generated in this world so far (a revisited area is new).
     visits: HashMap<IVec2, u32>,
+    /// Where the player starts in this world and comes back to (`home`): a random street crossing, new on N;
+    /// `player::SPAWN` in a scripted run.
+    pub(crate) home: Vec3,
+    /// The seed of the districts' map (`districts::area_at`), new on N.
+    area_seed: u64,
 }
 
 /// The seed of a chunk: a pure function of the world seed, the chunk, the city's epoch and how often the chunk
@@ -224,6 +230,12 @@ pub(crate) struct City {
     wings: f32,
     hills: f32,
     form: CityForm,
+    /// The size of the districts (`Knob::Districts`, `districts::area_at`; 0: one plain city).
+    pub(crate) districts: f32,
+    /// The most pits a chunk has (1; more in a district of holes).
+    most_pits: usize,
+    /// The chunk theme every chunk builds (`generate`; None as designed: each rolls its own).
+    theme: Option<u32>,
 }
 
 impl Default for City {
@@ -238,7 +250,19 @@ impl Default for City {
             wings: 1.0,
             hills: 1.0,
             form: CityForm::default(),
+            districts: designed_districts(),
+            most_pits: 1,
+            theme: None,
         }
+    }
+}
+
+/// The districts' size as designed: none in a scripted run (its city stays the one its checks know).
+fn designed_districts() -> f32 {
+    if crate::script::on() {
+        0.0
+    } else {
+        Knob::Districts.default_value()
     }
 }
 
@@ -255,6 +279,28 @@ impl City {
             wings: t.get(Knob::Wings),
             hills: t.get(Knob::Hills),
             form: t.form,
+            districts: match t.get(Knob::Districts) {
+                v if v == Knob::Districts.default_value() => designed_districts(),
+                v => v,
+            },
+            most_pits: 1,
+            theme: None,
+        }
+    }
+
+    /// The settings a district of this kind builds with: its factors on the player's (`districts::Mods`).
+    pub(crate) fn in_area(&self, area: crate::districts::Area) -> City {
+        let m = area.mods();
+        City {
+            height: self.height * m.height,
+            density: self.density * m.density,
+            towers: self.towers * m.towers,
+            pits: self.pits * m.pits,
+            hills: self.hills * m.hills,
+            form: self.form.in_area(&m),
+            most_pits: m.most_pits,
+            theme: m.theme,
+            ..*self
         }
     }
 
@@ -350,6 +396,8 @@ struct Chunk {
     buildings: Vec<(Style, Roof, Vec3, Vec2)>,
     /// Each building's sections as built (`sections`, by `buildings` index).
     bases: Vec<Vec<f32>>,
+    /// How its outdoors looks (its district's, `districts::Climate`).
+    climate: Climate,
 }
 
 impl Chunk {
@@ -368,6 +416,7 @@ impl Chunk {
             props: Vec::new(),
             buildings: Vec::new(),
             bases: Vec::new(),
+            climate: Climate::Normal,
         };
         c.sync();
         c
@@ -1020,7 +1069,14 @@ impl Level {
             repair: false,
             seed,
             visits: HashMap::new(),
+            home: home_of(&mut Rng(seed ^ 0x40E5)),
+            area_seed: seed ^ 0xA7EA,
         }
+    }
+
+    /// The kind of district a point lies in.
+    pub(crate) fn area_at(&self, p: Vec3) -> crate::districts::Area {
+        crate::districts::area_at(self.area_seed, chunk_of(p), self.city.districts)
     }
 
     /// Collision boxes of the chunk under `p` and its eight neighbours, and of the falling bodies.
@@ -2174,7 +2230,7 @@ fn chunk_of(p: Vec3) -> IVec2 {
 }
 
 #[derive(Component)]
-struct LevelPart;
+pub(crate) struct LevelPart;
 
 /// Block size and pitch (block + street); streets run along x, z = k * PITCH, so (0, 0) is a crossing.
 pub(crate) const BLOCK: f32 = 22.0;
@@ -2263,9 +2319,20 @@ pub(crate) struct Palette {
     cube: Handle<Mesh>,
     /// Odd colors a prop can turn into behind the player's back.
     crazy: Vec<Handle<StandardMaterial>>,
+    /// The outdoor materials of each other climate (`Climate::OTHERS` order): a tinted copy where the climate
+    /// tints the material (`climate_color`), else the shared one.
+    climates: Vec<Vec<Handle<StandardMaterial>>>,
 }
 
 impl Palette {
+    /// The outdoor materials of a climate, by material index.
+    fn outdoor(&self, climate: Climate) -> &[Handle<StandardMaterial>] {
+        match climate.index() {
+            Some(i) => &self.climates[i],
+            None => &self.mats,
+        }
+    }
+
     /// The shared material of a material index (a carved piece's, for its debris); out of range: stone.
     pub(crate) fn material(&self, i: usize) -> Handle<StandardMaterial> {
         self.mats
@@ -2368,6 +2435,25 @@ fn setup_palette(
             materials.add(mat)
         })
         .collect();
+    // Each other climate's outdoor materials: tinted copies of those it tints.
+    let climates = Climate::OTHERS
+        .iter()
+        .map(|&climate| {
+            mats.iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let mut mat = materials.get(m).expect("material just added").clone();
+                    match climate_color(i, mat.base_color, climate) {
+                        Some(c) => {
+                            mat.base_color = c;
+                            materials.add(mat)
+                        }
+                        None => m.clone(),
+                    }
+                })
+                .collect()
+        })
+        .collect();
     let crazy = [
         (0.85, 0.2, 0.15),
         (0.55, 0.25, 0.75),
@@ -2394,7 +2480,45 @@ fn setup_palette(
         scales,
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         crazy,
+        climates,
     });
+}
+
+/// A material's colour in a climate (None: the climate leaves it as it is): mixed toward the climate's colour
+/// by its share for the material's kind (`districts::Tint`); the crowns toward their own.
+fn climate_color(i: usize, color: Color, climate: Climate) -> Option<Color> {
+    let t = climate.tint();
+    let (to, share) = match i {
+        0 => (t.color, t.streets),
+        1 => (t.color, t.paving),
+        2 => (t.color, t.grass),
+        3 => (t.color, t.stairs),
+        5 => t.leaves,
+        7 => (t.color, t.stone),
+        i if (FIXED..FIXED + FLOORS as usize).contains(&i) => (t.color, t.floors),
+        _ => return None,
+    };
+    if share <= 0.0 {
+        return None;
+    }
+    let c = color.to_srgba();
+    let mix = |a: f32, b: f32| a + (b - a) * share;
+    Some(Color::srgba(
+        mix(c.red, to[0]),
+        mix(c.green, to[1]),
+        mix(c.blue, to[2]),
+        c.alpha,
+    ))
+}
+
+/// A random street crossing within 2.4 km of the origin, to start a world at (`player::SPAWN` in a scripted
+/// run).
+fn home_of(rng: &mut Rng) -> Vec3 {
+    if crate::script::on() {
+        return crate::player::SPAWN;
+    }
+    let mut at = || (rng.below(161) as f32 - 80.0) * PITCH;
+    Vec3::new(at(), crate::player::SPAWN.y, at())
 }
 
 fn initial_load(
@@ -2403,12 +2527,13 @@ fn initial_load(
     mut meshes: ResMut<Assets<Mesh>>,
     mut level: ResMut<Level>,
 ) {
+    let home = level.home;
     stream(
         &mut level,
         &mut commands,
         &mut meshes,
         &palette,
-        Vec3::ZERO,
+        home,
         usize::MAX,
     );
 }
@@ -2464,7 +2589,9 @@ fn stream(
         let visit = level.visits.entry(c).or_default();
         let seed = chunk_seed(level.seed, c, level.epoch, *visit);
         *visit += 1;
-        let city = level.city;
+        // The district's settings and look (`districts`).
+        let area = crate::districts::area_at(level.area_seed, c, level.city.districts);
+        let city = level.city.in_area(area);
         let Made {
             parts,
             ground,
@@ -2486,8 +2613,10 @@ fn stream(
             })
             .collect();
         let mut chunk = Chunk::of(parts, rooms, voids);
+        chunk.climate = area.climate();
         chunk.set_buildings(buildings);
         mesh_chunk(&mut chunk, ALL_MATS, commands, meshes, palette);
+        let mats = palette.outdoor(chunk.climate);
         for prop in props {
             let children: Vec<Entity> = prop
                 .parts
@@ -2496,7 +2625,7 @@ fn stream(
                     commands
                         .spawn((
                             Mesh3d(palette.cube.clone()),
-                            MeshMaterial3d(palette.mats[mat.index()].clone()),
+                            MeshMaterial3d(mats[mat.index()].clone()),
                             Transform::from_translation((b.min + b.max) / 2.0)
                                 .with_scale(b.max - b.min),
                         ))
@@ -2527,6 +2656,7 @@ fn stream(
                         boxes,
                         children: children.clone(),
                         reach,
+                        leaves: mats[Mat::Leaves.index()].clone(),
                     },
                     LevelPart,
                 ))
@@ -2588,9 +2718,9 @@ fn rebuild_city(
 /// Chunks a rebuild generates in its own frame: the player's chunk and the 8 around it.
 const REBUILD_AT_ONCE: usize = 9;
 
-/// N drops the whole world; it is generated anew around the spawn point, where the player module puts
-/// the player back.
-fn regenerate(
+/// N drops the whole world; it is generated anew around a new random start place (`Level::home`, with a new
+/// districts' map; not in a scripted run), where the player module puts the player.
+pub(crate) fn regenerate(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
     parts: Query<Entity, With<LevelPart>>,
@@ -2605,12 +2735,17 @@ fn regenerate(
         commands.entity(e).despawn();
     }
     level.clear();
+    if !crate::script::on() {
+        level.home = home_of(&mut level.rng);
+        level.area_seed = level.rng.next();
+    }
+    let home = level.home;
     stream(
         &mut level,
         &mut commands,
         &mut meshes,
         &palette,
-        Vec3::ZERO,
+        home,
         usize::MAX,
     );
 }
@@ -2644,9 +2779,12 @@ fn mesh_chunk(
             continue;
         }
         let scale = palette.scales[i];
-        for (k, (inside, mats)) in [(false, &palette.mats), (true, &palette.indoor)]
-            .into_iter()
-            .enumerate()
+        for (k, (inside, mats)) in [
+            (false, palette.outdoor(chunk.climate)),
+            (true, &palette.indoor[..]),
+        ]
+        .into_iter()
+        .enumerate()
         {
             if let Some(old) = chunk.meshes[i][k].take() {
                 commands.entity(old).despawn();
@@ -2756,6 +2894,8 @@ pub(crate) struct PropState {
     children: Vec<Entity>,
     /// How far its boxes reach from its origin on the ground plan, before its transform.
     reach: f32,
+    /// Its crown's own material (its district's leaves), which a crown goes back to.
+    leaves: Handle<StandardMaterial>,
 }
 
 impl PropState {
@@ -2853,12 +2993,12 @@ fn tree_look(
     } else {
         return;
     };
-    let mat = handle.unwrap_or(leaves);
     for prop in targets {
         if let Some(c) = crown(prop)
             && let Ok(mut m) = materials.get_mut(c)
         {
-            m.0 = mat.clone();
+            // Back to its district's leaves when no colour is set.
+            m.0 = handle.clone().unwrap_or_else(|| prop.leaves.clone());
         }
     }
     look.dirty = false;
@@ -2974,11 +3114,22 @@ fn paint_city(
                 None
             }
         };
-        for (inside, handle) in [(false, &palette.mats[i]), (true, &palette.indoor[i])] {
+        // The shared outdoor and indoor materials, and the climates' tinted copies.
+        let mut targets = vec![
+            (false, palette.mats[i].clone(), s.color),
+            (true, palette.indoor[i].clone(), s.color),
+        ];
+        for (k, climate) in Climate::OTHERS.iter().enumerate() {
+            if let Some(c) = climate_color(i, s.color, *climate) {
+                targets.push((false, palette.climates[k][i].clone(), c));
+            }
+        }
+        for (inside, handle, color) in &targets {
+            let (inside, color) = (*inside, *color);
             let Some(mut m) = materials.get_mut(handle) else {
                 continue;
             };
-            m.base_color = s.color;
+            m.base_color = color;
             if let Some(t) = &texture {
                 m.base_color_texture = Some(t.clone());
             }
@@ -2986,7 +3137,7 @@ fn paint_city(
             m.metallic = s.metallic;
             // Indoors the faint glow of every room, and the look's glow on top.
             let faint = if inside {
-                s.color.to_linear() * INDOOR_GLOW
+                color.to_linear() * INDOOR_GLOW
             } else {
                 LinearRgba::BLACK
             };
@@ -3334,7 +3485,8 @@ fn generate(seed: u64, chunk: IVec2, city: &City) -> Made {
     let mut b = Builder::new(*city, seed);
     let origin = chunk.as_vec2() * CHUNK_SIZE;
     b.road_marks(origin);
-    let theme = match b.rng.below(4) {
+    let rolled = b.rng.below(4);
+    let theme = match city.theme.unwrap_or(rolled) {
         // Downtown: towers close together, many passages.
         0 => Theme {
             building: 0.85,
@@ -3699,9 +3851,11 @@ impl Builder {
                     .fold(0.0, f32::max)
                     .round();
                 let roll = self.rng.unit();
-                let pit = !blocks
+                let pit = blocks
                     .iter()
-                    .any(|b: &Block| matches!(b.kind, Kind::Pit(_)))
+                    .filter(|b: &&Block| matches!(b.kind, Kind::Pit(_)))
+                    .count()
+                    < self.city.most_pits
                     && self.rng.chance(theme.pit);
                 let kind = if pit {
                     Kind::Pit(self.pit_plan(x0, z0))
@@ -5051,7 +5205,8 @@ impl Builder {
             Mat::Paving,
         );
         let (cx, cz) = ((x0 + x1) / 2.0, (z0 + z1) / 2.0);
-        match self.rng.below(3) {
+        let look = self.rng.below(3);
+        match look {
             0 => {
                 let r = 3.0;
                 for v in [cz - r, cz + r] {
@@ -5129,7 +5284,8 @@ impl Builder {
                 );
             }
         }
-        // Low walls of different heights: two that cross never share a top face.
+        // Low walls of different heights: two that cross never share a top face. In a pillar hall a wall
+        // whose side would lie on a pillar's side moves 3 cm off it.
         for h in [0.75, 0.9, 1.05] {
             let len = self.rng.range(3.0, 6.0);
             let along_x = self.rng.chance(0.5);
@@ -5138,11 +5294,23 @@ impl Builder {
             } else {
                 self.rng.range(z0, z1 - len)
             };
-            let v = if along_x {
+            let mut v = if along_x {
                 self.rng.range(z0 + 0.5, z0 + 3.0)
             } else {
                 self.rng.range(x1 - 3.0, x1 - 0.5)
             };
+            if look >= 2 {
+                let c = if along_x { cz } else { cx };
+                let on_pillar = (0..5).any(|k| {
+                    let row = c - 8.0 + k as f32 * 4.0;
+                    [-0.55, -0.15, 0.15, 0.55]
+                        .iter()
+                        .any(|d| (v - row - d).abs() < 0.01)
+                });
+                if on_pillar {
+                    v += 0.03;
+                }
+            }
             self.wall(along_x, u, u + len, v, p, h, 0.4, &[], Mat::Stone);
         }
     }
@@ -5391,6 +5559,7 @@ pub(crate) fn test_terrace(e: f32) -> (Vec<Aabb>, Vec<Aabb>) {
 #[cfg(test)]
 pub(crate) fn test_level(boxes: &[Aabb]) -> Level {
     let mut level = Level::new(3);
+    level.home = crate::player::SPAWN;
     let parts = boxes
         .iter()
         .map(|&b| Part {
@@ -5429,6 +5598,8 @@ pub(crate) fn test_tower_chunk(seed: u64) -> Vec<Aabb> {
 #[cfg(test)]
 pub(crate) fn test_world(seed: u64, n: i32, city: &City) -> Level {
     let mut level = Level::new(seed);
+    // Test worlds start at the origin, as a scripted run does.
+    level.home = crate::player::SPAWN;
     for x in -n..=n {
         for z in -n..=n {
             let c = IVec2::new(x, z);
@@ -5543,6 +5714,77 @@ mod tests {
 
     /// The building settings shape the city: taller buildings reach higher, no pits means no artifacts, more
     /// pits more of them, and a flat city has no terraces.
+    #[test]
+    fn districts_build_their_own_city() {
+        use crate::districts::Area;
+        // Over the same 40 chunk seeds: the trees, the holes (artifacts lie in pits), the highest top and the
+        // ruins each kind of district makes.
+        let count = |area: Area| {
+            let city = City::default().in_area(area);
+            let (mut trees, mut pits, mut top, mut ruins) = (0, 0, 0.0f32, 0);
+            for s in 0..40u64 {
+                let m = generate(s * 13 + 5, IVec2::new(s as i32, -3), &city);
+                trees += m.props.iter().filter(|p| p.parts.len() == 2).count();
+                pits += m.voids.len();
+                top = top.max(m.parts.iter().map(|(b, _)| b.max.y).fold(0.0, f32::max));
+                ruins += m.buildings.iter().filter(|b| b.0 == Style::Ruin).count();
+            }
+            (trees, pits, top, ruins)
+        };
+        let city = count(Area::City);
+        let forest = count(Area::Forest);
+        let downtown = count(Area::Downtown);
+        let suburbs = count(Area::Suburbs);
+        let desert = count(Area::Desert);
+        let craters = count(Area::Craters);
+        assert!(
+            forest.0 > city.0 * 2,
+            "forest trees {} vs {}",
+            forest.0,
+            city.0
+        );
+        assert!(
+            desert.0 * 3 < city.0,
+            "desert trees {} vs {}",
+            desert.0,
+            city.0
+        );
+        assert!(
+            downtown.2 > suburbs.2 * 2.0,
+            "{} vs {}",
+            downtown.2,
+            suburbs.2
+        );
+        assert!(
+            craters.1 > city.1 * 2,
+            "craters {} vs {}",
+            craters.1,
+            city.1
+        );
+        assert!(
+            craters.3 > 0 && city.3 == 0,
+            "ruins {} {}",
+            craters.3,
+            city.3
+        );
+        // The plain city builds as the city does; every kind's chunks keep their faces apart and stand.
+        assert_eq!(City::default().in_area(Area::City), City::default());
+        for area in Area::ALL {
+            let city = City::default().in_area(area);
+            faces_apart(&city, 12, area.id());
+            for s in 0..12u64 {
+                let made = generate(s * 7919 + 1, IVec2::new(s as i32, 0), &city);
+                let boxes: Vec<Aabb> = made.parts.iter().map(|(a, _)| *a).collect();
+                let groups = carve::falling(&boxes, &made.ground, 1, &[]);
+                assert!(
+                    groups.is_empty(),
+                    "{area:?} seed {s}: {} loose",
+                    groups.len()
+                );
+            }
+        }
+    }
+
     #[test]
     fn city_settings_take_effect() {
         let top = |city: &City| {

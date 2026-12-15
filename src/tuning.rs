@@ -102,6 +102,7 @@ pub(crate) enum Knob {
     Wind,
     Weathers,
     RandomStart,
+    Districts,
     StrangerSize,
     StrangerSpeed,
     StrangerHealth,
@@ -147,7 +148,7 @@ pub(crate) enum Unit {
 }
 
 impl Knob {
-    pub(crate) const COUNT: usize = 91;
+    pub(crate) const COUNT: usize = 92;
     pub(crate) const ALL: [Knob; Knob::COUNT] = [
         Knob::Dogs,
         Knob::PackSize,
@@ -213,6 +214,7 @@ impl Knob {
         Knob::Wind,
         Knob::Weathers,
         Knob::RandomStart,
+        Knob::Districts,
         Knob::StrangerSize,
         Knob::StrangerSpeed,
         Knob::StrangerHealth,
@@ -309,6 +311,7 @@ impl Knob {
             Knob::Wind => "wind",
             Knob::Weathers => "changing_weather",
             Knob::RandomStart => "random_start",
+            Knob::Districts => "districts",
             Knob::StrangerSize => "stranger_size",
             Knob::StrangerSpeed => "stranger_speed",
             Knob::StrangerHealth => "stranger_health",
@@ -406,6 +409,7 @@ impl Knob {
             Knob::Wind => "the wind",
             Knob::Weathers => "changing weather",
             Knob::RandomStart => "the random start of a new game",
+            Knob::Districts => "the size of the districts",
             Knob::StrangerSize => "stranger size",
             Knob::StrangerSpeed => "stranger speed",
             Knob::StrangerHealth => "stranger health",
@@ -508,6 +512,10 @@ impl Knob {
             Knob::CloudHeight => "how high the clouds float",
             Knob::Wind => "how fast the wind drives clouds, rain and snow",
             Knob::Weathers => "weather changes by itself",
+            Knob::Districts => {
+                "how big the city's districts are (downtown, forest, suburbs, desert, winter, craters, autumn, \
+                 hills); 0 = one plain city"
+            }
             Knob::RandomStart => {
                 "a new game (the start, N) rolls the weather, creatures, pets, other players, strangers and weapons"
             }
@@ -719,6 +727,7 @@ impl Knob {
             Knob::CloudHeight => (0.3, 3.0),
             Knob::Wind => (0.0, 5.0),
             Knob::Weathers | Knob::RandomStart | Knob::Quakes => (0.0, 1.0),
+            Knob::Districts => (0.0, 4.0),
             Knob::StrangerSpeed => (0.3, 3.0),
             Knob::StrangerHealth => (0.1, 10.0),
             Knob::FlashBright | Knob::StickBright => (0.1, 5.0),
@@ -782,7 +791,8 @@ pub(crate) fn about_destruction(line: &str) -> bool {
 
 /// Words of a wish about the rest of the world (clouds and weather, strangers, other players, lights,
 /// artifacts, sound, the screen, the dogs' director): a word of the line that starts with one of these.
-const WORLD_WORDS: [&str; 44] = [
+const WORLD_WORDS: [&str; 45] = [
+    "district",
     "cloud",
     "weather",
     "rain",

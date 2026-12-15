@@ -129,6 +129,7 @@ fn health(
     mut dead_text: Single<&mut Text, With<DeadText>>,
     mut sound: ResMut<SoundQueue>,
     tuning: Res<crate::tuning::Tuning>,
+    level: Res<crate::level::Level>,
     mut state: Local<(f32, f32, Option<f32>)>,
     mut nibbles: Local<(f32, f32)>,
 ) {
@@ -144,7 +145,7 @@ fn health(
         overlay.0 = Color::srgba(0.25, 0.0, 0.0, 0.85);
         dead_text.0 = "You died".into();
         if *t > DEAD_TIME() {
-            player.respawn();
+            player.respawn(level.home);
             *dead = None;
             *last = player.health;
             dead_text.0 = String::new();

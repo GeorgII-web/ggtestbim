@@ -10,7 +10,7 @@
 use bevy::prelude::*;
 
 use crate::level::{Aabb, Level, PITCH};
-use crate::player::{SPAWN, hits};
+use crate::player::hits;
 
 /// Where a teleport goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -308,9 +308,10 @@ pub(crate) fn target(
             Ok((feet, format!("You are {}.", height_words(feet.y))))
         }
         Place::Home => {
-            let feet = stand_from(level, SPAWN.x, SPAWN.z, SPAWN.y + 3.0, r, h)
-                .or_else(|| street(level, SPAWN, r, h))
-                .unwrap_or(SPAWN);
+            let home = level.home;
+            let feet = stand_from(level, home.x, home.z, home.y + 3.0, r, h)
+                .or_else(|| street(level, home, r, h))
+                .unwrap_or(home);
             Ok((feet, "You are back at the start.".into()))
         }
     }

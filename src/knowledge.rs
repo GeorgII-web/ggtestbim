@@ -15,7 +15,7 @@ pub(crate) struct Card {
     pub(crate) text: &'static str,
 }
 
-pub(crate) const CARDS: [Card; 23] = [
+pub(crate) const CARDS: [Card; 24] = [
     Card {
         topic: "other players",
         keywords: &[
@@ -540,12 +540,35 @@ packs hunters\", \"give me a break\", \"let the dogs decide again\".",
 \"save game as lava world\" stores every change under that name, \"save the game\" saves again under the same \
 name. \"load game lava world\" or \"open lava world\" brings a saved game back (the name may be said loosely; going back to it by its exact name works too), \
 \"list games\" or \"which games do I have\" names them, \"delete game lava world\" removes one, and \"new game\" \
-puts everything back to the design. N or \"new random game\" starts a new world with a random game: the \
+puts everything back to the design. N or \"new random game\" starts a new world, at a random street crossing, \
+with a random game: the \
 weather, the creatures (kinds nobody designed, with random bodies), how many pets and of which kind, the other \
 players and the strangers and their sides, and the weapons carried (the pistol, the artifact gun and one to \
 three random ones); the hour is random too, and the watch tells what came out. The start of the game rolls one \
 too, unless the game saved or loaded last comes back (it does at the next start). \"random start off\" keeps \
 everything on N. The watch's title shows the game's name, with a star while changes are unsaved.",
+    },
+    Card {
+        topic: "districts and the start place",
+        keywords: &[
+            "district",
+            "districts",
+            "quarter",
+            "quarters",
+            "suburbs",
+            "downtown",
+            "craters",
+            "area",
+            "areas",
+            "place",
+        ],
+        text: "The city has districts of a few blocks each, of one kind: the plain city, downtown (towers close \
+together), a forest (big trees, few houses), the suburbs (low houses among small trees), the desert (sand, low \
+houses, wide craters), a winter quarter (snow on the ground, the roofs and the trees), the craters (holes and \
+ruins under ash), an autumn quarter (orange trees and fallen leaves) and the hills (high terraces and stairs). \
+The watch tells you when you enter one. \"bigger districts\" or \"smaller districts\" change their size, \
+\"no districts\" makes one plain city and \"normal districts\" brings them back. Every new world (N or \
+\"new random game\") starts at a random street crossing with a new map of districts.",
     },
     Card {
         topic: "your body, flying and teleports",
@@ -719,6 +742,10 @@ mod tests {
         assert_eq!(topics("what does an earthquake do")[0], "destruction");
         assert_eq!(topics("can I fly?")[0], "your body, flying and teleports");
         assert_eq!(
+            topics("what are the districts?")[0],
+            "districts and the start place"
+        );
+        assert_eq!(
             topics("how do I win a round")[0],
             "goals and rules of a game"
         );
@@ -876,6 +903,25 @@ mod tests {
                     "{topic}: \"{line}\" is no command: {reading:?}"
                 );
             }
+        }
+    }
+
+    /// What the card on districts quotes is read whole by the rules.
+    #[test]
+    fn districts_card_quotes_commands() {
+        let tuning = crate::tuning::Tuning::default();
+        let card = CARDS
+            .iter()
+            .find(|c| c.topic == "districts and the start place")
+            .expect("the card");
+        let quotes: Vec<&str> = card.text.split('"').skip(1).step_by(2).collect();
+        assert_eq!(quotes.len(), 5, "{quotes:?}");
+        for line in quotes {
+            let reading = crate::commands::read(line, &tuning);
+            assert!(
+                reading.whole && !reading.commands.is_empty(),
+                "\"{line}\" is no command: {reading:?}"
+            );
         }
     }
 

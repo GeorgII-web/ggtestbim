@@ -1,0 +1,68 @@
+# Step 15, districts: a scripted run has none as designed; with their size set (0.5: about two chunks) the city
+# is built anew with a map of districts, each with its own buildings, holes, trees and look (snow, sand,
+# autumn, ash, lush), and the watch tells the player entering one. The places are street crossings inside the
+# districts of the scripted seed's map, each seen flying 30 m above; "no districts" gives the plain city back.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "fly": true}, "say": "Stage set."}
+expect-count flying = 1
+expect-count area:city = 1
+agent {"settings": {"districts": 0.5}, "say": "Districts."}
+expect-doc /settings/districts 0.5
+expect-count rebuilds >= 1
+expect-count area:suburbs = 1
+expect You enter the suburbs
+tp 60 30 60
+wait 3
+look 45 -30
+shot suburbs
+dump
+tp 90 30 150
+expect-count area:winter = 1
+expect You enter a winter quarter
+wait 3
+look 270 -30
+shot winter
+dump
+tp 300 30 -180
+expect-count area:desert = 1
+expect You enter the desert
+wait 3
+look 315 -30
+shot desert
+dump
+tp -180 30 -240
+expect-count area:forest = 1
+expect You enter a forest
+wait 3
+look 45 -30
+shot forest
+dump
+tp 420 30 60
+expect-count area:craters = 1
+expect You enter the craters
+wait 3
+look 45 -30
+shot craters
+dump
+tp 150 30 90
+expect-count area:autumn = 1
+expect You enter an autumn quarter
+wait 3
+look 0 -30
+shot autumn
+tp -240 30 420
+expect-count area:downtown = 1
+expect You enter downtown
+wait 3
+look 45 -30
+shot downtown
+dump
+tp 540 30 540
+expect-count area:hills = 1
+expect You enter the hills
+wait 3
+look 45 -30
+shot hills
+say no districts
+expect-doc /settings/districts 0
+expect-count area:city = 1

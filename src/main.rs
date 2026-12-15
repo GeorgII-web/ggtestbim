@@ -14,6 +14,7 @@ mod daylight;
 mod deeds;
 mod destruction;
 mod director;
+mod districts;
 mod dogs;
 mod escort;
 mod flashlight;
@@ -128,6 +129,7 @@ fn main() -> AppExit {
             loot::LootPlugin,
             bands::BandsPlugin,
             start::StartPlugin,
+            districts::DistrictsPlugin,
         ))
         // Shadows only near the player (one cascade to 40 m, 1024 map): every cascade draws the world again.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })

@@ -437,6 +437,20 @@ impl CityForm {
         self.nums[10]
     }
 
+    /// The form a district builds with (`districts::Mods`): its factors on the trees per park, their size and
+    /// the plazas' weight, kept in their ranges, and ruins given that share of all the styles' weights.
+    pub(crate) fn in_area(&self, m: &crate::districts::Mods) -> CityForm {
+        let mut f = *self;
+        for (i, k) in [(6, m.trees), (7, m.tree_size), (10, m.plazas)] {
+            f.nums[i] = (f.nums[i] * k).clamp(NUMBERS[i].5, NUMBERS[i].6);
+        }
+        if m.ruins > 0.0 {
+            let total: f32 = f.styles.iter().sum();
+            f.styles[Style::Ruin as usize] += total * m.ruins;
+        }
+        f
+    }
+
     /// Everything as designed.
     pub(crate) fn designed(&self) -> bool {
         *self == CityForm::default()

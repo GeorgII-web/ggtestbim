@@ -169,7 +169,8 @@ impl Plugin for PlayerPlugin {
             (cursor_toggle, look, walk)
                 .chain()
                 .in_set(PlayerSet)
-                .after(crate::level::prop_boxes),
+                .after(crate::level::prop_boxes)
+                .after(crate::level::regenerate),
         );
     }
 }
@@ -247,9 +248,9 @@ impl Player {
         self.since_hurt = 0.0;
     }
 
-    /// Back to the spawn point with full health.
-    pub(crate) fn respawn(&mut self) {
-        self.pos = SPAWN;
+    /// Back to the world's start place (`Level::home`) with full health.
+    pub(crate) fn respawn(&mut self, home: Vec3) {
+        self.pos = home;
         self.vel = Vec3::ZERO;
         self.health = self.max_health;
         self.since_hurt = f32::MAX;
@@ -368,7 +369,8 @@ impl Player {
     }
 }
 
-fn spawn_player(mut commands: Commands) {
+fn spawn_player(mut commands: Commands, level: Res<crate::level::Level>) {
+    let home = level.home;
     commands.spawn((
         Camera3d::default(),
         // No MSAA and the cheapest shadow filter: the target is an integrated laptop GPU (Iris Xe).
@@ -386,9 +388,9 @@ fn spawn_player(mut commands: Commands) {
             },
             ..default()
         },
-        Transform::from_translation(SPAWN + Vec3::Y * (STAND() - EYE_DROP())),
+        Transform::from_translation(home + Vec3::Y * (STAND() - EYE_DROP())),
         Player {
-            pos: SPAWN,
+            pos: home,
             vel: Vec3::ZERO,
             yaw: 0.0,
             pitch: 0.0,
@@ -523,7 +525,8 @@ fn walk(
     }
     p.since_spawn += dt;
     if keys.just_pressed(KeyCode::KeyN) || (!p.flying && p.pos.y < crate::level::BEDROCK - 30.0) {
-        p.pos = SPAWN;
+        // The world's start place (a new random one after N, `level::regenerate`).
+        p.pos = level.home;
         p.vel = Vec3::ZERO;
         p.since_spawn = 0.0;
         p.rope = None;

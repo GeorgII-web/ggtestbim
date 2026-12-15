@@ -579,7 +579,8 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
     if !mentions(&w, t.kinds()).is_empty() {
         return None;
     }
-    let readers: [Reader; 14] = [
+    let readers: [Reader; 15] = [
+        districts_part,
         teleport_part,
         call_part,
         clear_part,
@@ -621,6 +622,34 @@ fn start_part(p: &mut Words) -> Option<Vec<Command>> {
     ]);
     let mut patch = Patch::default();
     patch.knob(Knob::RandomStart, if off { 0.0 } else { 1.0 });
+    Some(patch.commands())
+}
+
+/// The size of the districts (`Knob::Districts`): "bigger districts", "huge districts", "smaller districts",
+/// "no districts" (one plain city), "normal districts", "districts twice as big".
+fn districts_part(p: &mut Words) -> Option<Vec<Command>> {
+    if !p.has(&["district", "districts"]) {
+        return None;
+    }
+    p.take_all(&[
+        "district",
+        "districts",
+        "the",
+        "of",
+        "city",
+        "make",
+        "in",
+        "areas",
+        "all",
+        "a",
+    ]);
+    let v = match size_of(p, Knob::Districts, 2.0, 0.5) {
+        Some(v) => v,
+        None => amount(p, Knob::Districts)?,
+    };
+    p.take_all(&["again", "back", "are", "be", "please"]);
+    let mut patch = Patch::default();
+    patch.knob(Knob::Districts, v);
     Some(patch.commands())
 }
 
@@ -2169,6 +2198,10 @@ mod tests {
         for (line, place, want) in [
             ("more clouds", "/settings/clouds", json!(68)),
             ("random start off", "/settings/random_start", json!(false)),
+            ("no districts", "/settings/districts", json!(0)),
+            ("bigger districts", "/settings/districts", json!(1.5)),
+            ("smaller districts", "/settings/districts", json!(0.6666667)),
+            ("huge districts", "/settings/districts", json!(2.5)),
             ("no random start", "/settings/random_start", json!(false)),
             (
                 "turn off the random start of new games",
@@ -2308,6 +2341,7 @@ mod tests {
             ("make the packs hunters", "let the dogs decide again"),
             ("giant red strangers", "normal strangers"),
             ("random start off", "turn on the random start"),
+            ("no districts", "normal districts"),
         ] {
             // The parameters are shared by every test of a run, so other tests may have changed some.
             let (mut doc, _) = after(&[first, back]);
