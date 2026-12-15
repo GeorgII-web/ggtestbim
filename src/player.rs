@@ -5,7 +5,8 @@
 //! (also in the air, to climb onto a window sill), snap-down on the way down and a landing dip. Props
 //! (trees, benches) collide too.
 //! On a rope (`Ride`, thrown by the ropes module) the player hangs `HANG` below it: W / S move
-//! along it toward / away from where the view points, Space lets go; at the rope's far end the player climbs
+//! along it toward / away from where the view points, Space jumps off it (`leap`: a full jump, a little forward
+//! along the view); at the rope's far end the player climbs
 //! onto the surface it is tied to when there is room (over a parapet or a ledge too), else lets go.
 //! Click grabs the mouse, Esc releases it.
 //! The body follows the player's settings (`Knob::PlayerSize`: eye height, width, crouch, step-up and jump
@@ -576,7 +577,8 @@ fn walk(
     }
 
     if let Some(ride) = p.rope.take() {
-        ride_rope(&mut p, ride, &keys, &level, &near, dt);
+        let jump = (tuning.get(Knob::Jump) * tuning.get(Knob::Gravity) * p.size).sqrt() * JUMP();
+        ride_rope(&mut p, ride, &keys, &level, &near, dt, jump);
         tf.translation = p.pos + Vec3::Y * (p.eye - p.dip);
         tf.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.0);
         return;
@@ -769,8 +771,8 @@ fn fly(p: &mut Player, keys: &ButtonInput<KeyCode>, tuning: &Tuning, near: &[&[A
 }
 
 /// Along the rope by W / S (the direction the view points along it), stopped by anything in the way; Space
-/// lets go; at the far end climbs onto the surface (or lets go when there is no room), at the thrown-from
-/// end lets go.
+/// jumps off it (`leap`, at the jump speed `jump`); at the far end climbs onto the surface (or lets go when
+/// there is no room), at the thrown-from end lets go.
 fn ride_rope(
     p: &mut Player,
     mut ride: Ride,
@@ -778,11 +780,13 @@ fn ride_rope(
     level: &Level,
     near: &[&[Aabb]],
     dt: f32,
+    jump: f32,
 ) {
     p.vel = Vec3::ZERO;
     p.grounded = false;
     p.height = p.stand();
     if keys.just_pressed(KeyCode::Space) {
+        leap(p, jump);
         return;
     }
     let ab = ride.b - ride.a;
@@ -815,6 +819,19 @@ fn ride_rope(
         return;
     }
     p.rope = Some(ride);
+}
+
+/// The forward speed of a jump off a rope, m/s (times the player's size).
+const LEAP_FORWARD: f32 = 3.0;
+
+/// A jump off a rope: up at the jump speed and a little forward along the view, as a jump from the ground (the
+/// same Space press jumps no more; a tuck still raises it).
+fn leap(p: &mut Player, jump: f32) {
+    let flat = Vec3::new(-p.yaw.sin(), 0.0, -p.yaw.cos());
+    p.vel = flat * LEAP_FORWARD * p.size + Vec3::Y * jump;
+    p.air_time = JUMP_GRACE() + 1.0;
+    p.jump_pressed = f32::MAX;
+    p.tuck = true;
 }
 
 /// Where to stand at a rope's end `b` on a surface with normal `n`: on it (a floor or roof), over the edge
@@ -1264,6 +1281,31 @@ mod tests {
         assert!(v.x > 0.0 && v.x < RUN() * 0.2, "{v}");
         let stop = ground_speed(Vec2::new(RUN(), 0.0), Vec2::ZERO, axes, dt);
         assert!((stop.x - (RUN() - BRAKE() * dt)).abs() < 1e-4);
+    }
+
+    /// Space on a rope is a real jump: up at the jump speed, a little forward along the view, and the player
+    /// rises above where they hung before falling.
+    #[test]
+    fn a_rope_jump_rises() {
+        let boxes = [Aabb {
+            min: Vec3::new(-50.0, -1.0, -50.0),
+            max: Vec3::new(50.0, 0.0, 50.0),
+        }];
+        let near = [&boxes[..]];
+        let mut p = player_at(Vec3::new(0.0, 10.0, 0.0));
+        p.yaw = std::f32::consts::FRAC_PI_2;
+        leap(&mut p, JUMP());
+        assert_eq!(p.vel.y, JUMP());
+        assert!(p.vel.x < -2.9 && p.vel.z.abs() < 1e-3, "{}", p.vel);
+        let mut top: f32 = 0.0;
+        for _ in 0..30 {
+            p.vel.y -= GRAVITY() * 0.02;
+            for _ in 0..2 {
+                substep(&mut p, &near, 0.01);
+            }
+            top = top.max(p.pos.y);
+        }
+        assert!(top > 10.5, "top {top}");
     }
 
     /// Tucking in while a jump rises reaches the crouched jump's apex, early or late in the rise.

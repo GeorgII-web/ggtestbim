@@ -293,7 +293,7 @@ is never saved and undo does not bring it back; a rebuild, a new game or a new p
             "street",
         ],
         text: "E throws a rope at a roof or wall to cross the street above the dogs; it vanishes when you let \
-go. Key 4 takes light sticks in hand; a click throws one that lights 18 m for 5 minutes. F is the flashlight: you see farther, but \
+go, and Space jumps off it. Key 4 takes light sticks in hand; a click throws one that lights 18 m for 5 minutes. F is the flashlight: you see farther, but \
 strangers notice you from 70 m. Crouching (Ctrl) quiets your steps and fits you through windows. Crouch before you jump, or press Ctrl while the \
 jump still rises, and you jump higher: onto a 1.5 m ledge.",
     },
