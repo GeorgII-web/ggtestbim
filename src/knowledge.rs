@@ -206,8 +206,9 @@ silent\", \"make my gun shoot rockets\", \"make my gun kill with one shot\", \"m
 gun that makes creatures friendly\", \"shrink ray\", \"create a gun called shredder: a minigun with \
 explosive bullets and three barrels\", \"rename the pistol to old faithful\", \"reset the pistol\"; \
 \"switch to\" a weapon draws it, \"remove\" drops it. Other players carry the pistol unless given another: \
-\"give the other players shotguns\". A weapon on key 4 takes the light stick's key; infinite ammo keeps \
-every magazine full. Random weapons lie in the streets, each under a beam of light (white common, blue \
+\"give the other players shotguns\". Keys: 1 the pistol, 2 the artifact gun, 3 the bombs, 4 the light \
+sticks, 5 to 0 the other weapons; Q takes the next one, and pressing a key again takes the next weapon on it. \
+Infinite ammo keeps every magazine full. Random weapons lie in the streets, each under a beam of light (white common, blue \
 rare, violet epic, gold legendary) and on the radar: walk into one to take it in hand. Each is one of a \
 kind, stronger the rarer it is, with traits such as explosive, homing, automatic or endless ammo. With 12 \
 weapons the one in your hand is left there instead. \"More weapons on the map\" or \"no weapons on the \
@@ -230,7 +231,8 @@ map\" changes how many lie around.",
             "dynamite",
             "grenade",
         ],
-        text: "B throws a bomb that blasts 1.5 s later and cuts a 3 m hole in whatever it lies on. The \
+        text: "Key 3 takes bombs in hand; a click throws one that blasts 1.5 s later and cuts a 3 m hole in \
+whatever it lies on. The \
 artifact gun's shot (key 2, one artifact each) blasts a 2.5 m hole where it hits, so you can open a wall or \
 a floor anywhere. A blast hurts and throws back everything near it, less with the distance and not behind \
 solid cover; your own blasts hurt you too unless self damage is off, and spare friends and pets unless \
@@ -291,7 +293,7 @@ is never saved and undo does not bring it back; a rebuild, a new game or a new p
             "street",
         ],
         text: "E throws a rope at a roof or wall to cross the street above the dogs; it vanishes when you let \
-go. Key 4 throws a light stick that lights 18 m for 5 minutes. F is the flashlight: you see farther, but \
+go. Key 4 takes light sticks in hand; a click throws one that lights 18 m for 5 minutes. F is the flashlight: you see farther, but \
 strangers notice you from 70 m. Crouching (Ctrl) quiets your steps and fits you through windows. Crouch before you jump, or press Ctrl while the \
 jump still rises, and you jump higher: onto a 1.5 m ledge.",
     },

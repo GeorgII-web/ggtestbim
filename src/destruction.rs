@@ -29,7 +29,8 @@
 //! top), creatures and people die. Standing on one, the player rides it down.
 //! Creatures at least `smash_size` big carve what their body runs into while they move (at most one carve a
 //! creature every `SMASH_EVERY` s, `SMASHES_PER_FRAME` in all), so a colossal dragon walks through buildings.
-//! B throws a bomb (`BOMB_FUSE` s fuse, a blast of `BOMB_RADIUS` m) where the player looks.
+//! A click with the bombs in hand (key 3, `weapon::Throw`) throws a bomb (`BOMB_FUSE` s fuse, a blast of
+//! `BOMB_RADIUS` m) where the player looks.
 //! Not saved: damage itself is never part of the game document; a rebuild of the city or an unloaded chunk
 //! repairs it.
 //! Havoc on the player's word (`Havoc`, carried out by `watch::carry_out`, run by the `havoc` system first in
@@ -1543,13 +1544,14 @@ fn havoc(
     });
 }
 
-/// B throws a bomb along the view: a small glowing box that flies, bounces and rests like debris, and after
-/// `BOMB_FUSE` s is a blast of `BOMB_RADIUS` m (times the blast size setting), the player's.
+/// A click with the bombs in hand (key 3, `weapon::Throw`) throws a bomb along the view: a small glowing box
+/// that flies, bounces and rests like debris, and after `BOMB_FUSE` s is a blast of `BOMB_RADIUS` m (times the
+/// blast size setting), the player's.
 #[allow(clippy::too_many_arguments)]
 fn bomb(
     mut commands: Commands,
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut throws: MessageReader<crate::weapon::Throw>,
     camera: Single<(&Transform, &Player)>,
     (level, tuning, palette, look): (Res<Level>, Res<Tuning>, Res<Palette>, Res<Look>),
     mut debris: ResMut<Debris>,
@@ -1558,7 +1560,14 @@ fn bomb(
     mut boxes: Local<Vec<Aabb>>,
 ) {
     let (eye, player) = *camera;
-    if keys.just_pressed(KeyCode::KeyB) && !player.dead {
+    let bombs = throws
+        .read()
+        .filter(|t| t.0 == crate::weapon::Hand::Bombs)
+        .count();
+    for _ in 0..bombs {
+        if player.dead {
+            break;
+        }
         let dir = eye.forward().as_vec3();
         let pos = eye.translation + dir * 0.6;
         let piece = Piece::new(

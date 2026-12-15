@@ -1,0 +1,56 @@
+# Step 16, what the hand holds by key: 1 the pistol, 2 the artifact gun (bigger than the pistol), 3 the bombs (a click
+# throws one; B throws none any more), 4 the light sticks (a click throws one), 5 to 0 the other weapons; Q takes
+# the next in key order and goes around; another weapon taken by voice puts the bombs away.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+tp 60 0.5 30
+look 0 -10
+expect-count equipped:pistol = 1
+wait 0.5
+shot k-pistol
+key Digit2
+expect-count equipped:artifact-gun = 1
+wait 0.5
+shot k-artifact-gun
+key KeyB
+wait 2
+expect-count blasts = 0
+key Digit3
+expect-count equipped:bombs = 1
+expect-count equipped:pistol = 0
+wait 0.5
+shot k-bombs
+click
+wait 2.5
+expect-count blasts >= 1
+key Digit4
+expect-count equipped:light-sticks = 1
+wait 0.5
+shot k-sticks
+click
+wait 1
+expect-count sticks = 1
+key KeyQ
+expect-count equipped:pistol = 1
+agent {"weapons": [{"name": "shotgun"}, {"name": "sword"}], "say": "Armed."}
+expect Armed.
+expect-count weapons = 4
+key Digit5
+expect-count equipped:shotgun = 1
+key Digit0
+expect-count equipped:sword = 1
+key KeyQ
+expect-count equipped:pistol = 1
+key KeyQ
+expect-count equipped:artifact-gun = 1
+key KeyQ
+expect-count equipped:bombs = 1
+key KeyQ
+expect-count equipped:light-sticks = 1
+key KeyQ
+expect-count equipped:shotgun = 1
+key Digit3
+expect-count equipped:bombs = 1
+say switch to the sword
+expect-count equipped:sword = 1

@@ -1,6 +1,10 @@
 //! The weapon in hand, driven by its definition (`arsenal::WeaponDef`, the one `Tuning::arsenal` holds as
-//! equipped). Keys 1-9 draw the weapon on that slot (two on one key cycle; key 4 throws a light stick while no
-//! weapon is on slot 4); as designed 1 is the pistol and 2 the artifact gun, exactly as they were.
+//! equipped). The hand holds a weapon, the bombs or the light sticks (`Gun::hand`): keys 1-9 and 0 (slot 10)
+//! take what is on that key (two on one key cycle; on 3 the bombs and on 4 the light sticks come first), Q the
+//! next in key order (`next_holding`); not during a reload. As designed 1 is the pistol, 2 the artifact gun (its
+//! detailed model `ARTIFACT_GUN_SIZE` times the pistol's), 5-0 the other presets. With the bombs or the light
+//! sticks in hand a left click throws one (`Throw`: `destruction` throws the bomb, `lightsticks` the stick) and
+//! the hand swings; the model is a bomb or a glowing stick in the sticks' colour.
 //! Firing (`fire`): a pull of the left mouse button (with the mouse grabbed; in a scripted run any click) fires
 //! a burst of the weapon's `burst` shots one gap (1 / rate) apart, an automatic weapon fires while held
 //! (`arsenal::Trigger`). Each carried weapon keeps its own rounds while the game runs (`arsenal::Rounds`:
@@ -42,8 +46,8 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 use crate::arsenal::{
-    ARTIFACT_GUN, Ammo, Effect, Flight, PISTOL, Rounds, Shot, Trigger, WField, WeaponDef, blast_of,
-    fly, hit_damage, steer, struck as struck_bodies,
+    ARTIFACT_GUN, Ammo, Arsenal, Effect, Flight, PISTOL, Rounds, Shot, Trigger, WField, WeaponDef,
+    blast_of, fly, hit_damage, key_of, steer, struck as struck_bodies,
 };
 use crate::artifacts::Found;
 use crate::destruction::{Blast, Blasts, Thrown};
@@ -78,7 +82,9 @@ impl Plugin for WeaponPlugin {
             sparks: 0,
             projectiles: 0,
             rng: Rng(0x5EED_F1E1),
+            hand: Hand::Weapon,
         })
+        .add_message::<Throw>()
         .add_systems(PostStartup, setup_weapon)
         .add_systems(
             Update,
@@ -205,8 +211,13 @@ const VIEW_KICK: f32 = 0.012;
 /// Pistol rest position in camera space (x right, y up, -z forward) and its muzzle, local to the pistol.
 const REST: Vec3 = Vec3::new(0.17, -0.16, -0.33);
 const MUZZLE: Vec3 = Vec3::new(0.0, 0.03, -0.11);
-/// The digit keys and their slots.
-const SLOT_KEYS: [KeyCode; 9] = [
+/// The artifact gun's detailed model, times the pistol's.
+const ARTIFACT_GUN_SIZE: f32 = 1.6;
+/// The keys of the bombs and the light sticks.
+const BOMB_KEY: u32 = 3;
+const STICK_KEY: u32 = 4;
+/// The number keys and their slots (0 is slot 10).
+const SLOT_KEYS: [KeyCode; 10] = [
     KeyCode::Digit1,
     KeyCode::Digit2,
     KeyCode::Digit3,
@@ -216,7 +227,78 @@ const SLOT_KEYS: [KeyCode; 9] = [
     KeyCode::Digit7,
     KeyCode::Digit8,
     KeyCode::Digit9,
+    KeyCode::Digit0,
 ];
+
+/// What the hand holds: the weapon in hand (`Arsenal::equipped`), the bombs (key 3) or the light sticks
+/// (key 4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Hand {
+    #[default]
+    Weapon,
+    Bombs,
+    Sticks,
+}
+
+/// A throw of what the hand holds (the bombs or the light sticks), by a left click.
+#[derive(Message, Clone, Copy)]
+pub(crate) struct Throw(pub(crate) Hand);
+
+/// One thing the hand can hold.
+#[derive(Clone, Debug, PartialEq)]
+enum Holding {
+    Weapon(String),
+    Bombs,
+    Sticks,
+}
+
+/// Everything the hand can hold, in key order (1-9, then 0 as slot 10) with its slot: the bombs first on key
+/// 3, the light sticks first on key 4, each carried weapon on its slot (in the arsenal's order on one key).
+fn holdings(a: &Arsenal) -> Vec<(u32, Holding)> {
+    let mut all: Vec<(u32, Holding)> = a
+        .weapons()
+        .iter()
+        .map(|w| (w.count(WField::Slot), Holding::Weapon(w.name.clone())))
+        .collect();
+    all.push((BOMB_KEY, Holding::Bombs));
+    all.push((STICK_KEY, Holding::Sticks));
+    all.sort_by_key(|(slot, h)| (*slot, matches!(h, Holding::Weapon(_))));
+    all
+}
+
+/// The next thing to hold: on a key, the first thing on it, or the one after the held one when that is on
+/// the key already (two on one key cycle); on Q (no key), the one after the held one in key order, from the
+/// last back to the first. None: nothing on that key.
+fn next_holding(all: &[(u32, Holding)], now: &Holding, key: Option<u32>) -> Option<Holding> {
+    let on: Vec<&Holding> = all
+        .iter()
+        .filter(|(slot, _)| key.is_none_or(|k| *slot == k))
+        .map(|(_, h)| h)
+        .collect();
+    let next = match on.iter().position(|h| *h == now) {
+        Some(i) => on.get((i + 1) % on.len()),
+        None => on.first(),
+    };
+    next.map(|h| (*h).clone())
+}
+
+/// What the hand holds now.
+fn holding(hand: Hand, a: &Arsenal) -> Holding {
+    match hand {
+        Hand::Weapon => Holding::Weapon(a.equipped_name().to_string()),
+        Hand::Bombs => Holding::Bombs,
+        Hand::Sticks => Holding::Sticks,
+    }
+}
+
+/// The name of what the hand holds: the weapon's, "bombs" or "light sticks" (the script's counters).
+pub(crate) fn in_hand(gun: &Gun, a: &Arsenal) -> String {
+    match holding(gun.hand, a) {
+        Holding::Weapon(name) => name,
+        Holding::Bombs => "bombs".into(),
+        Holding::Sticks => "light sticks".into(),
+    }
+}
 
 /// The weapon state while the game runs: the trigger, each carried weapon's rounds, the arsenal last seen
 /// (to keep the rounds when a weapon changes), recoil, the reload, the flash, the shot series, the model in
@@ -250,6 +332,8 @@ pub(crate) struct Gun {
     sparks: usize,
     projectiles: usize,
     rng: Rng,
+    /// What the hand holds: the weapon, the bombs or the light sticks.
+    pub(crate) hand: Hand,
 }
 
 impl Gun {
@@ -362,9 +446,11 @@ fn MIN_GAP() -> f32 {
 struct AmmoText;
 
 /// What a model is built from: the pistol's detailed model (its preset) or the boxes of any other weapon by
-/// kind, colours, length, thickness, barrels, ring, scope, magazine and flash.
+/// kind, colours, length, thickness, barrels, ring, scope, magazine and flash; or a bomb or a light stick (in
+/// the sticks' colour, `glow`) when the hand holds them.
 #[derive(Clone, Debug, PartialEq)]
 struct ModelKey {
+    hand: Hand,
     pistol: Option<usize>,
     shot: Shot,
     color: Color,
@@ -372,14 +458,15 @@ struct ModelKey {
     nums: [f32; 7],
 }
 
-/// The model key of a weapon.
-fn model_key(w: &WeaponDef) -> ModelKey {
+/// The model key of a weapon, or of the bombs or the light sticks (glowing in `stick`) in hand.
+fn model_key(w: &WeaponDef, hand: Hand, stick: Color) -> ModelKey {
     let pistol = (w.looks_designed() && [PISTOL, ARTIFACT_GUN].contains(&w.base)).then_some(w.base);
     ModelKey {
+        hand,
         pistol,
         shot: w.shot,
         color: w.color,
-        glow: w.glow,
+        glow: if hand == Hand::Sticks { stick } else { w.glow },
         nums: [
             w.get(WField::Length),
             w.get(WField::Thickness),
@@ -489,9 +576,10 @@ fn glowing(color: Color, strength: f32) -> StandardMaterial {
     }
 }
 
-/// Builds the model of a weapon (the root, at rest in camera space); returns the root and its muzzle in the
-/// root's space. The designed pistol and artifact gun are the detailed pistol; any other weapon is made of
-/// boxes by its numbers.
+/// Builds the model of a weapon (the root, at rest in camera space); returns the root and its muzzle relative
+/// to the root's place. The designed pistol and artifact gun are the detailed pistol (the artifact gun
+/// `ARTIFACT_GUN_SIZE` times bigger); any other weapon is made of boxes by its numbers; the bombs and the light
+/// sticks in hand are one bomb or one stick.
 fn build_model(
     commands: &mut Commands,
     a: &WeaponAssets,
@@ -510,13 +598,55 @@ fn build_model(
     };
     let flash_size = w.get(WField::Flash);
     let flame = materials.add(glowing(w.glow, 40.0));
+    let size = if key.pistol == Some(ARTIFACT_GUN) {
+        ARTIFACT_GUN_SIZE
+    } else {
+        1.0
+    };
     let root = commands
         .spawn((
-            Transform::from_translation(REST),
+            Transform::from_translation(REST).with_scale(Vec3::splat(size)),
             Visibility::default(),
             Held,
         ))
         .id();
+    match key.hand {
+        Hand::Weapon => {}
+        Hand::Bombs => {
+            // A dark bomb with a dim red glow, a short fuse and a burning tip.
+            let body = materials.add(StandardMaterial {
+                base_color: Color::srgb(0.08, 0.08, 0.08),
+                emissive: LinearRgba::rgb(0.5, 0.03, 0.02),
+                ..default()
+            });
+            let tip = materials.add(glowing(Color::srgb(1.0, 0.6, 0.15), 30.0));
+            commands.entity(root).with_children(|c| {
+                c.spawn(part(Vec3::new(0.0, -0.01, -0.02), Vec3::splat(0.05), &body));
+                c.spawn(part(
+                    Vec3::new(0.0, 0.025, -0.02),
+                    Vec3::new(0.005, 0.02, 0.005),
+                    &a.grip,
+                ));
+                c.spawn(part(Vec3::new(0.0, 0.037, -0.02), Vec3::splat(0.008), &tip));
+            });
+            return (root, Vec3::new(0.0, 0.0, -0.06));
+        }
+        Hand::Sticks => {
+            // A glowing stick, tilted forward in the hand.
+            let glow = materials.add(glowing(key.glow, 8.0));
+            commands.entity(root).with_children(|c| {
+                c.spawn((
+                    Mesh3d(a.cube.clone()),
+                    MeshMaterial3d(glow),
+                    Transform::from_xyz(0.0, 0.0, -0.03)
+                        .with_rotation(Quat::from_rotation_x(0.9) * Quat::from_rotation_y(0.3))
+                        .with_scale(Vec3::new(0.014, 0.014, 0.12)),
+                    NotShadowCaster,
+                ));
+            });
+            return (root, Vec3::new(0.0, 0.0, -0.1));
+        }
+    }
     let muzzle = if let Some(base) = key.pistol {
         // The pistol as it always was: slide on top, frame under it, grip tilted back, trigger guard,
         // front sight, magazine in the grip; the artifact gun's steel glows violet.
@@ -702,12 +832,13 @@ fn build_model(
             FlashLight,
         ));
     });
-    (root, muzzle)
+    (root, muzzle * size)
 }
 
-/// Keys 1-9 draw the weapon on that slot (not during a reload); the rounds follow the arsenal (a new weapon
-/// full, a changed one kept within its numbers, all full in a loaded or new game); the model is rebuilt when
-/// the look of the weapon in hand changed; the optic takes the weapon's scope.
+/// Keys 1-9 and 0 take what is on that key in hand, Q the next thing (not during a reload; `next_holding`);
+/// another weapon in hand (by key, voice or a find) puts the bombs or sticks away. The rounds follow the
+/// arsenal (a new weapon full, a changed one kept within its numbers, all full in a loaded or new game); the
+/// model is rebuilt when what is in hand or its look changed; the optic takes the weapon's scope.
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
@@ -722,15 +853,29 @@ fn draw(
     camera: Single<Entity, With<Player>>,
     held: Query<Entity, With<Held>>,
     mut beam: Single<&mut MeshMaterial3d<StandardMaterial>, With<BeamRay>>,
+    mut shown: Local<Hand>,
 ) {
     if gun.reload.is_none() {
-        for (i, key) in SLOT_KEYS.iter().enumerate() {
-            if !keys.just_pressed(*key) {
-                continue;
-            }
-            let next = tuning.arsenal.on_slot(i as u32 + 1).map(str::to_string);
-            if let Some(name) = next.filter(|n| n != tuning.arsenal.equipped_name()) {
-                tuning.arsenal.equip(&name);
+        let key = if keys.just_pressed(KeyCode::KeyQ) {
+            Some(None)
+        } else {
+            SLOT_KEYS
+                .iter()
+                .position(|k| keys.just_pressed(*k))
+                .map(|i| Some(i as u32 + 1))
+        };
+        if let Some(key) = key {
+            let now = holding(gun.hand, &tuning.arsenal);
+            match next_holding(&holdings(&tuning.arsenal), &now, key) {
+                Some(Holding::Weapon(name)) => {
+                    if name != tuning.arsenal.equipped_name() {
+                        tuning.arsenal.equip(&name);
+                    }
+                    gun.hand = Hand::Weapon;
+                }
+                Some(Holding::Bombs) => gun.hand = Hand::Bombs,
+                Some(Holding::Sticks) => gun.hand = Hand::Sticks,
+                None => {}
             }
         }
     }
@@ -759,16 +904,29 @@ fn draw(
         gun.seen = weapons.to_vec();
     }
     let def = tuning.arsenal.equipped();
-    if def.name != gun.held {
+    let switched = def.name != gun.held;
+    if switched {
         if !gun.held.is_empty() {
             sound.play(Sfx::Switch, None, 0.4);
         }
         gun.held.clone_from(&def.name);
         gun.trigger.draw();
         gun.reload = None;
+        gun.hand = Hand::Weapon;
     }
-    optic.scope = def.get(WField::Scope);
-    let key = model_key(def);
+    if gun.hand != *shown {
+        if !switched {
+            sound.play(Sfx::Switch, None, 0.4);
+        }
+        *shown = gun.hand;
+    }
+    optic.scope = if gun.hand == Hand::Weapon {
+        def.get(WField::Scope)
+    } else {
+        0.0
+    };
+    let stick = crate::lightsticks::glow_of(tuning.world.sticks).0;
+    let key = model_key(def, gun.hand, stick);
     if gun.model.as_ref() != Some(&key) {
         for e in &held {
             commands.entity(e).despawn();
@@ -978,7 +1136,7 @@ fn fire(
     mut gun: ResMut<Gun>,
     (mut found, mut profile, tuning): (ResMut<Found>, ResMut<Profile>, Res<Tuning>),
     (mut sound, mut noises, mut blasts): (ResMut<SoundQueue>, ResMut<Noises>, ResMut<Blasts>),
-    mut struck: MessageWriter<Struck>,
+    (mut struck, mut throws): (MessageWriter<Struck>, MessageWriter<Throw>),
     mut beam: Single<
         (&mut Transform, &mut Visibility),
         (With<BeamRay>, Without<Player>, Without<Shootable>),
@@ -1008,14 +1166,24 @@ fn fire(
         g.rounds.insert(def.name.clone(), rounds);
         return;
     }
+    // The click that grabs the mouse doesn't shoot (a scripted run never grabs it: there every click shoots).
+    let grabbed = cursor.grab_mode != CursorGrabMode::None || crate::script::on();
+    // The bombs or the light sticks in hand: a click throws one and the hand swings.
+    if g.hand != Hand::Weapon {
+        g.trigger.stop();
+        if grabbed && mouse.just_pressed(MouseButton::Left) {
+            throws.write(Throw(g.hand));
+            g.recoil = 1.0;
+        }
+        g.rounds.insert(def.name.clone(), rounds);
+        return;
+    }
     if keys.just_pressed(KeyCode::KeyR) && g.reload.is_none() && rounds.can_reload(&def) {
         g.reload = Some(0.0);
         g.started_empty = rounds.mag == 0;
         g.trigger.stop();
         sound.play(Sfx::Reload, None, 0.6);
     }
-    // The click that grabs the mouse doesn't shoot (a scripted run never grabs it: there every click shoots).
-    let grabbed = cursor.grab_mode != CursorGrabMode::None || crate::script::on();
     let ready = g.reload.is_none();
     let pressed = grabbed && ready && mouse.just_pressed(MouseButton::Left);
     let held = grabbed && ready && mouse.pressed(MouseButton::Left);
@@ -1649,12 +1817,10 @@ fn animate(
     let cant = p
         .map(|p| ease(p, 0.0, 0.15) - ease(p, 0.88, 1.0))
         .unwrap_or(0.0);
-    let swing = if def.shot == Shot::Melee { r } else { 0.0 };
-    let rk = if def.shot == Shot::Melee {
-        0.0
-    } else {
-        r * kick
-    };
+    // A melee strike and a throw swing the hand; a shot kicks it back.
+    let swung = def.shot == Shot::Melee || gun.hand != Hand::Weapon;
+    let swing = if swung { r } else { 0.0 };
+    let rk = if swung { 0.0 } else { r * kick };
     for (mut tf, mut vis) in &mut held {
         tf.translation = REST
             + Vec3::new(
@@ -1820,7 +1986,7 @@ fn ui(
     };
     let (w, h) = (window.width(), window.height());
     let (radius, _) = spread(player.motion(), gun.streak);
-    let radius = if matches!(def.shot, Shot::Beam | Shot::Melee) {
+    let radius = if gun.hand != Hand::Weapon || matches!(def.shot, Shot::Beam | Shot::Melee) {
         0.0
     } else {
         radius * def.get(WField::Spread)
@@ -1851,19 +2017,21 @@ fn ui(
         node.width = Val::Px(width);
         node.height = Val::Px(height);
     }
-    let slot = def.count(WField::Slot);
+    let slot = key_of(def.count(WField::Slot));
     let rounds = gun
         .rounds
         .get(&def.name)
         .copied()
         .unwrap_or_else(|| Rounds::full(def));
     let text = rounds.text(def, found.0);
-    ammo.0 = match gun.reload {
-        Some(_) => format!("{slot} {}  reloading", def.name),
-        None if !rounds.ready(def, found.0) && rounds.can_reload(def) => {
+    ammo.0 = match (gun.hand, gun.reload) {
+        (Hand::Bombs, _) => format!("{BOMB_KEY} bombs"),
+        (Hand::Sticks, _) => format!("{STICK_KEY} light sticks"),
+        (_, Some(_)) => format!("{slot} {}  reloading", def.name),
+        (_, None) if !rounds.ready(def, found.0) && rounds.can_reload(def) => {
             format!("{slot} {}  {text}  R reload", def.name)
         }
-        None => format!("{slot} {}  {text}", def.name),
+        (_, None) => format!("{slot} {}  {text}", def.name),
     };
 }
 
@@ -1871,6 +2039,118 @@ fn ui(
 mod tests {
     use super::*;
     use crate::targets::Group;
+
+    /// What the hand can hold goes in key order: 1 the pistol, 2 the artifact gun, 3 the bombs, 4 the light
+    /// sticks, 5-0 the other presets (a weapon put on key 3 shares it with the bombs); a key takes the first
+    /// thing on it or the next one there, Q the next in key order around; an empty key takes nothing.
+    #[test]
+    fn keys_and_q_take_things_in_key_order() {
+        let preset = |name: &str| {
+            let i = (0..crate::arsenal::preset_count())
+                .find(|&i| crate::arsenal::preset_name(i) == name)
+                .expect("a preset");
+            WeaponDef::preset(i)
+        };
+        let design = Arsenal::default();
+        let names = |a: &Arsenal| {
+            holdings(a)
+                .into_iter()
+                .map(|(slot, h)| {
+                    let name = match h {
+                        Holding::Weapon(n) => n,
+                        Holding::Bombs => "bombs".into(),
+                        Holding::Sticks => "sticks".into(),
+                    };
+                    format!("{} {name}", key_of(slot))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&design),
+            ["1 pistol", "2 artifact gun", "3 bombs", "4 sticks"]
+        );
+        let mut a = design.clone();
+        for name in ["sword", "shotgun", "laser", "revolver"] {
+            a.take_found(preset(name));
+        }
+        let mut laser = preset("laser");
+        laser.name = "laser 2".into();
+        laser.set(WField::Slot, 3.0);
+        a.take_found(laser);
+        assert_eq!(
+            names(&a),
+            [
+                "1 pistol",
+                "2 artifact gun",
+                "3 bombs",
+                "3 laser 2",
+                "4 sticks",
+                "5 shotgun",
+                "5 revolver",
+                "9 laser",
+                "0 sword"
+            ]
+        );
+        let all = holdings(&a);
+        let w = |n: &str| Holding::Weapon(n.into());
+        let pistol = w("pistol");
+        assert_eq!(next_holding(&all, &pistol, Some(3)), Some(Holding::Bombs));
+        assert_eq!(
+            next_holding(&all, &Holding::Bombs, Some(3)),
+            Some(w("laser 2"))
+        );
+        assert_eq!(
+            next_holding(&all, &w("laser 2"), Some(3)),
+            Some(Holding::Bombs)
+        );
+        assert_eq!(next_holding(&all, &pistol, Some(4)), Some(Holding::Sticks));
+        assert_eq!(
+            next_holding(&all, &Holding::Sticks, Some(4)),
+            Some(Holding::Sticks)
+        );
+        assert_eq!(next_holding(&all, &pistol, Some(10)), Some(w("sword")));
+        assert_eq!(
+            next_holding(&all, &w("shotgun"), Some(5)),
+            Some(w("revolver"))
+        );
+        assert_eq!(next_holding(&all, &pistol, Some(7)), None);
+        assert_eq!(next_holding(&all, &pistol, None), Some(w("artifact gun")));
+        assert_eq!(
+            next_holding(&all, &w("artifact gun"), None),
+            Some(Holding::Bombs)
+        );
+        assert_eq!(
+            next_holding(&all, &Holding::Sticks, None),
+            Some(w("shotgun"))
+        );
+        assert_eq!(next_holding(&all, &w("sword"), None), Some(pistol));
+        // What the hand holds by name.
+        let mut gun = Gun {
+            trigger: Trigger::default(),
+            rounds: HashMap::new(),
+            seen: Vec::new(),
+            fresh: 0,
+            recoil: 0.0,
+            reload: None,
+            flash: 0.0,
+            streak: 0.0,
+            started_empty: false,
+            held: String::new(),
+            model: None,
+            muzzle: Vec3::ZERO,
+            fx: Handle::default(),
+            shots: 0,
+            sparks: 0,
+            projectiles: 0,
+            rng: Rng(1),
+            hand: Hand::Weapon,
+        };
+        assert_eq!(in_hand(&gun, &design), "pistol");
+        gun.hand = Hand::Sticks;
+        assert_eq!(in_hand(&gun, &design), "light sticks");
+        gun.hand = Hand::Bombs;
+        assert_eq!(in_hand(&gun, &design), "bombs");
+    }
 
     /// A rocket starts at the eye when a wall stands between the eye and the muzzle or the aim is nearer
     /// than the muzzle, else at the muzzle.

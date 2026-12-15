@@ -302,10 +302,10 @@ pub(crate) const FIELDS: [WeaponFieldDef; WField::COUNT] = [
         "slot",
         "the slot",
         &["slot", "key"],
-        "number key 1-9 that draws it",
+        "number key that draws it, 1-9 (10: key 0)",
         Form::Whole,
         1.0,
-        9.0,
+        10.0,
     ),
     row(
         "damage",
@@ -678,6 +678,16 @@ const BASE: [f32; WField::COUNT] = [
 const STEEL: [f32; 3] = [0.12, 0.12, 0.13];
 const FLAME: [f32; 3] = [1.0, 0.75, 0.3];
 
+/// The number key of a slot: 1-9, and 0 for slot 10.
+pub(crate) fn key_of(slot: u32) -> u32 {
+    slot % 10
+}
+
+/// The slot a number key names: 0 is slot 10.
+pub(crate) fn slot_of_key(key: f32) -> f32 {
+    if key == 0.0 { 10.0 } else { key }
+}
+
 /// Index of the pistol and the artifact gun in `PRESETS`.
 pub(crate) const PISTOL: usize = 0;
 pub(crate) const ARTIFACT_GUN: usize = 1;
@@ -721,7 +731,7 @@ const PRESETS: [Preset; 30] = [
         color: [0.25, 0.16, 0.1],
         glow: FLAME,
         nums: &[
-            (F::Slot, 3.0),
+            (F::Slot, 5.0),
             (F::Damage, 12.0),
             (F::Rate, 1.2),
             (F::Magazine, 6.0),
@@ -852,6 +862,7 @@ const PRESETS: [Preset; 30] = [
         color: [0.45, 0.45, 0.47],
         glow: FLAME,
         nums: &[
+            (F::Slot, 5.0),
             (F::Damage, 60.0),
             (F::Rate, 2.0),
             (F::Magazine, 6.0),
@@ -1108,7 +1119,7 @@ const PRESETS: [Preset; 30] = [
         color: [0.3, 0.3, 0.35],
         glow: [0.6, 0.85, 1.0],
         nums: &[
-            (F::Slot, 3.0),
+            (F::Slot, 9.0),
             (F::Damage, 0.0),
             (F::Rate, 2.0),
             (F::Magazine, 0.0),
@@ -1132,7 +1143,7 @@ const PRESETS: [Preset; 30] = [
         color: [0.75, 0.77, 0.8],
         glow: [1.0, 1.0, 1.0],
         nums: &[
-            (F::Slot, 1.0),
+            (F::Slot, 10.0),
             (F::Damage, 50.0),
             (F::Rate, 2.5),
             (F::Magazine, 0.0),
@@ -1154,7 +1165,7 @@ const PRESETS: [Preset; 30] = [
         color: [0.4, 0.26, 0.14],
         glow: [1.0, 1.0, 1.0],
         nums: &[
-            (F::Slot, 1.0),
+            (F::Slot, 10.0),
             (F::Damage, 40.0),
             (F::Rate, 1.6),
             (F::Magazine, 0.0),
@@ -1395,7 +1406,7 @@ const PRESETS: [Preset; 30] = [
         color: [0.55, 0.55, 0.58],
         glow: [1.0, 1.0, 1.0],
         nums: &[
-            (F::Slot, 1.0),
+            (F::Slot, 10.0),
             (F::Damage, 85.0),
             (F::Rate, 1.1),
             (F::Magazine, 0.0),
@@ -1418,7 +1429,7 @@ const PRESETS: [Preset; 30] = [
         color: [0.3, 0.3, 0.32],
         glow: [1.0, 1.0, 1.0],
         nums: &[
-            (F::Slot, 1.0),
+            (F::Slot, 10.0),
             (F::Damage, 70.0),
             (F::Rate, 0.8),
             (F::Magazine, 0.0),
@@ -1727,13 +1738,13 @@ pub(crate) struct Found {
 }
 
 impl Found {
-    /// What the watch says when it is taken: "You found a rare keen shotgun: explosive. Key 3."
+    /// What the watch says when it is taken: "You found a rare keen shotgun: explosive. Key 5."
     pub(crate) fn told(&self, name: &str, dropped: Option<&str>) -> String {
         let mut out = format!("You found {} {name}", a_name(self.rarity.name()));
         if !self.traits.is_empty() {
             out += &format!(": {}", self.traits.join(", "));
         }
-        out += &format!(". Key {}.", self.weapon.count(F::Slot));
+        out += &format!(". Key {}.", key_of(self.weapon.count(F::Slot)));
         if let Some(d) = dropped {
             out += &format!(" You dropped the {d}.");
         }
@@ -2116,7 +2127,7 @@ impl Arsenal {
     pub(crate) fn text(&self) -> String {
         self.weapons
             .iter()
-            .map(|w| format!("{} on {}", w.name, w.count(F::Slot)))
+            .map(|w| format!("{} on {}", w.name, key_of(w.count(F::Slot))))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -2197,7 +2208,7 @@ fn said(f: WField, now: f32, shot: Shot) -> String {
     let n = crate::game::plain(now);
     let on = now > 0.5;
     match f {
-        F::Slot => format!("is on key {n}"),
+        F::Slot => format!("is on key {}", key_of(now.round() as u32)),
         F::Damage if shot == Shot::Beam => format!("does {n} damage a second"),
         F::Damage => format!("does {n} damage a hit"),
         F::Rate => format!("fires {n} shots a second"),
@@ -2714,13 +2725,13 @@ fn weapons_patch(a: &mut Arsenal, items: &[Value], replace: bool, report: &mut R
             report.changed.push(format!(
                 "you have {} on key {}",
                 a_name(&w.name),
-                w.count(F::Slot)
+                key_of(w.count(F::Slot))
             ));
         } else if fresh {
             report.changed.push(format!(
                 "new weapon: {}, on key {}",
                 w.name,
-                w.count(F::Slot)
+                key_of(w.count(F::Slot))
             ));
         }
         if fresh && let Some((_, said)) = fresh_said.iter().find(|(n, _)| *n == w.name) {
@@ -3389,7 +3400,7 @@ mod tests {
         };
         assert_eq!(
             f.told("keen shotgun 2", Some("pistol")),
-            "You found a rare keen shotgun 2: explosive, fires fast. Key 3. You dropped the pistol."
+            "You found a rare keen shotgun 2: explosive, fires fast. Key 5. You dropped the pistol."
         );
     }
 
@@ -3466,10 +3477,19 @@ mod tests {
         assert_eq!(blast_of(p, 0.0, 2.5), None);
         assert_eq!(blast_of(p, 1.0, 2.5), Some((1.0, BULLET_POWER)));
         assert_eq!(blast_of(g, 0.0, 2.5), Some((2.5, ARTIFACT_POWER)));
-        // Keys: 1 the pistol, 2 the artifact gun.
+        // Keys: 1 the pistol, 2 the artifact gun; 3 and 4 are the bombs' and the light sticks' (`weapon`);
+        // the other presets are on 5 to 0 (slot 10), which the key 0 names.
         assert_eq!(a.on_slot(1), Some("pistol"));
         assert_eq!(a.on_slot(2), Some("artifact gun"));
         assert_eq!(a.on_slot(3), None);
+        for i in 2..preset_count() {
+            let slot = WeaponDef::preset(i).count(F::Slot);
+            assert!((5..=10).contains(&slot), "{} on {slot}", preset_name(i));
+        }
+        assert_eq!(
+            (key_of(10), key_of(5), slot_of_key(0.0), slot_of_key(7.0)),
+            (0, 5, 10.0, 7.0)
+        );
         assert!(a.rival_weapon().is_none());
     }
 

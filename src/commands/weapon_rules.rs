@@ -446,7 +446,10 @@ fn mods(w: &[String], used: &mut [bool], beam: bool, shots_at: &[usize]) -> Vec<
             if i > 0 && word(i - 1) == "on" {
                 used[i - 1] = true;
             }
-            out.push((Mod::Num(WField::Slot, Val::Set(v)), true));
+            out.push((
+                Mod::Num(WField::Slot, Val::Set(crate::arsenal::slot_of_key(v))),
+                true,
+            ));
         }
     }
     // Killing with one hit.
@@ -1380,7 +1383,7 @@ fn weapon_part(part: &str, t: &Tuning, it: Option<&str>) -> Option<(Reading, Opt
                 || ["to", "my", "number", "the"].contains(&x)
         })
     {
-        let reading = match a.on_slot(slot.max(0.0) as u32) {
+        let reading = match a.on_slot(crate::arsenal::slot_of_key(slot).max(0.0) as u32) {
             Some(name) => patched(json!({ "equipped": name })),
             None => Reading {
                 commands: vec![Command::Say(format!(
@@ -1760,7 +1763,7 @@ fn carry(
             let d = a.find(n)?;
             Some(told(Command::Say(format!(
                 "You have the {n} already, on key {}.",
-                d.count(WField::Slot)
+                crate::arsenal::key_of(d.count(WField::Slot))
             ))))
         }
         (Act::Get, Aim::Preset(b)) => {
@@ -1790,7 +1793,7 @@ fn carry(
             match a.find(name) {
                 Some(d) if rest.is_empty() => Some(told(Command::Say(format!(
                     "You have the {name} already, on key {}.",
-                    d.count(WField::Slot)
+                    crate::arsenal::key_of(d.count(WField::Slot))
                 )))),
                 Some(d) => Some(patched(
                     json!({ "weapons": [Value::Object(item(name, Some(d), base, &rest))] }),

@@ -57,13 +57,17 @@ shot s-red-flashlight
 key KeyF
 look 0 -20
 key Digit4
+expect-count equipped:light-sticks = 1
+click
 wait 0.5
 look 120 -20
-key Digit4
+click
 wait 0.5
 look 200 -20
-key Digit4
+click
 wait 2
+expect-count sticks = 3
+key Digit1
 look 120 -30
 shot s-blue-sticks
 

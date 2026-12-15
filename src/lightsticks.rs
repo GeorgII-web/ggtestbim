@@ -1,6 +1,6 @@
-//! Light sticks: 4 throws a glowing stick along the view (a little upward); it flies under gravity, bounces
-//! off walls, comes to rest on the first floor it hits and lights the area around it in green for
-//! `LIFE` seconds (fading over the last `FADE`). At most `MAX` lie around; the oldest goes first. Only the
+//! Light sticks: a click with the light sticks in hand (key 4, `weapon::Throw`) throws a glowing stick along
+//! the view (a little upward); it flies under gravity, bounces off walls, comes to rest on the first floor it
+//! hits and lights the area around it in green for `LIFE` seconds (fading over the last `FADE`). At most `MAX` lie around; the oldest goes first. Only the
 //! `LIT` nearest the player cast light; the others only glow (every light costs every pixel it reaches).
 //! The settings: how many may lie (`Knob::StickCount`, 10 as designed, times `MAX` / 10), how bright they
 //! glow (`Knob::StickBright`) and their colour (`world::WorldLook::sticks`, green as designed): the glow
@@ -76,7 +76,7 @@ const GREEN: (Color, LinearRgba, Color) = (
 );
 
 /// The stick's colour, emission and light colour for a colour set by the player (None: the designed green).
-fn glow_of(c: Option<Color>) -> (Color, LinearRgba, Color) {
+pub(crate) fn glow_of(c: Option<Color>) -> (Color, LinearRgba, Color) {
     let Some(c) = c else {
         return GREEN;
     };
@@ -128,7 +128,7 @@ fn setup_sticks(
 
 fn throw(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut throws: MessageReader<crate::weapon::Throw>,
     assets: Res<StickAssets>,
     camera: Single<(&Transform, &Player)>,
     sticks: Query<(Entity, &Stick)>,
@@ -136,8 +136,11 @@ fn throw(
     tuning: Res<crate::tuning::Tuning>,
 ) {
     let (camera, player) = *camera;
-    // A weapon put on slot 4 takes the key.
-    if !keys.just_pressed(KeyCode::Digit4) || player.dead || tuning.arsenal.on_slot(4).is_some() {
+    let thrown = throws
+        .read()
+        .filter(|t| t.0 == crate::weapon::Hand::Sticks)
+        .count();
+    if thrown == 0 || player.dead {
         return;
     }
     // Over the limit: the oldest goes.

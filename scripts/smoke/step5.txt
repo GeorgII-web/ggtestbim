@@ -50,7 +50,7 @@ expect-count weapons = 10
 expect-doc /weapons/weapons/2/name "minigun"
 
 # The shotgun: one shot, many pellets, many marks.
-key Digit3
+key Digit5
 expect-count equipped:shotgun = 1
 wait 0.5
 shot w-shotgun
@@ -111,9 +111,8 @@ hold 1
 shot w-shrink-ray
 say kill all creatures
 
-# The sword (key 1 again after the pistol).
-key Digit1
-key Digit1
+# The sword (key 0).
+key Digit0
 expect-count equipped:sword = 1
 wait 0.5
 click
