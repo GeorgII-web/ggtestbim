@@ -34,7 +34,9 @@ buildings and behind walls and holds fire unless you come close; hit in the open
 back, then fire again from cover or on the move. A plain enemy minds its own business and shoots what is \
 worth more (what hit it, one carrying artifacts, what is close); once you hurt it or its band it is angry \
 for a minute and traces you to kill. Angry enemies that see you tell their squad; a squad spreads round \
-you from cover and closes the ring, and when you are indoors one comes in while the rest hold outside. \
+you from cover and closes the ring, and when you are indoors one comes in while the rest hold outside; a \
+gang of three or more that cannot get you out within 15 s leaves the building and blows it up (the watch \
+warns you: get out, or be buried in the rubble). \
 Neutral and enemy players near each other team up in bands of up to eight that walk in a column behind a \
 leader; when one of a band fights, the others go round its target from both sides; creature packs of \
 their side join a band and keep near its leader. A band shares what it knows of you, and neutrals stand by \

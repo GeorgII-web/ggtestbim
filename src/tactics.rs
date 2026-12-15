@@ -1,7 +1,9 @@
 //! Tactics of the other players (`rivals`), as pure rules: how much fighting power a body has (`power`,
 //! `player_power`), whether a fight is worth it (`stance`: fight, duck into cover when hit in the open, or
-//! avoid a fight it would lose or that brings nothing), whom to shoot first (`priority`) and where band mates
-//! go round the target one of them fights (`flank`: one shoots, the others surround it).
+//! avoid a fight it would lose or that brings nothing), whom to shoot first (`priority`), where band mates
+//! go round the target one of them fights (`flank`: one shoots, the others surround it), and when a gang that
+//! cannot get the player out of a building brings the building down on it (`demolish`, `clear_of`,
+//! `wait_out`).
 
 use bevy::prelude::*;
 
@@ -17,6 +19,14 @@ pub(crate) const DUCK_TIME: f32 = 2.5;
 pub(crate) const LIE_LOW: f32 = 10.0;
 /// Band mates surround the target from this far (m).
 pub(crate) const FLANK: f32 = 14.0;
+/// A squad that brings a building down waits this far (m) outside its walls, and counts a member clear of it
+/// at half of that.
+pub(crate) const DEMOLISH_CLEAR: f32 = 14.0;
+/// Seconds the squad takes at most to clear out; then the charge goes off whoever is still inside.
+pub(crate) const DEMOLISH_CLEAR_TIME: f32 = 10.0;
+/// The charge's fuse (s) once the squad is out, and how long the squad keeps away after it went off.
+pub(crate) const DEMOLISH_FUSE: f32 = 3.0;
+pub(crate) const DEMOLISH_AWAY: f32 = 8.0;
 
 /// The power ratio (own side to the other) a rival needs to take a fight: angry at the foe (only a hopeless
 /// fight is avoided: it fights from cover and ducks when hit), for a prize (the foe carries artifacts), for
@@ -126,6 +136,36 @@ pub(crate) fn flank(target: Vec3, band_at: Vec3, index: usize, count: usize) -> 
     Some(target + Vec3::new(a.cos(), 0.0, a.sin()) * FLANK)
 }
 
+/// Whether a squad gives up storming the building the player holds out in and brings it down: it laid
+/// siege for `after` s at least, is a gang of `least` members or more, and its last demolition is over
+/// (`gap_left` s to wait).
+pub(crate) fn demolish(
+    siege_for: f32,
+    after: f32,
+    members: usize,
+    least: usize,
+    gap_left: f32,
+) -> bool {
+    siege_for >= after && members >= least.max(2) && gap_left <= 0.0
+}
+
+/// Whether `p` is at least `margin` m outside the ground plan from `min` to `max`.
+pub(crate) fn clear_of(min: Vec3, max: Vec3, p: Vec3, margin: f32) -> bool {
+    p.x < min.x - margin || p.x > max.x + margin || p.z < min.z - margin || p.z > max.z + margin
+}
+
+/// Where a member waits while the building from `min` to `max` comes down: straight out from its middle
+/// through the member's place `from`, `margin` m beyond its walls (at the member's height).
+pub(crate) fn wait_out(min: Vec3, max: Vec3, from: Vec3, margin: f32) -> Vec3 {
+    let mid = (min + max) / 2.0;
+    let half = (max - min) / 2.0;
+    let dir = Vec3::new(from.x - mid.x, 0.0, from.z - mid.z).normalize_or(Vec3::X);
+    // How far the ray from the middle runs inside the plan.
+    let inside = (half.x / dir.x.abs().max(1e-4)).min(half.z / dir.z.abs().max(1e-4));
+    let p = mid + dir * (inside + margin);
+    Vec3::new(p.x, from.y, p.z)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +255,32 @@ mod tests {
         assert!(a.z > 5.0 && b.z < -5.0, "{a} {b}");
         let c = flank(t, band, 3, 4).unwrap();
         assert!(c.x < a.x, "farther round: {c}");
+    }
+
+    /// A big enough gang that laid siege long enough brings the building down, not more often than its gap
+    /// allows; its members wait outside the walls.
+    #[test]
+    fn gangs_bring_buildings_down() {
+        assert!(demolish(16.0, 15.0, 3, 3, 0.0));
+        assert!(!demolish(10.0, 15.0, 3, 3, 0.0), "not yet");
+        assert!(!demolish(16.0, 15.0, 2, 3, 0.0), "too few");
+        assert!(!demolish(16.0, 15.0, 1, 0, 0.0), "never alone");
+        assert!(!demolish(16.0, 15.0, 4, 3, 30.0), "too soon after the last");
+        let (min, max) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 30.0, 10.0));
+        assert!(!clear_of(min, max, Vec3::new(10.0, 0.0, 5.0), 7.0));
+        assert!(!clear_of(min, max, Vec3::new(24.0, 0.0, 5.0), 7.0));
+        assert!(clear_of(min, max, Vec3::new(28.0, 0.0, 5.0), 7.0));
+        let p = wait_out(min, max, Vec3::new(15.0, 4.0, 5.0), DEMOLISH_CLEAR);
+        assert!(
+            (p - Vec3::new(20.0 + DEMOLISH_CLEAR, 4.0, 5.0)).length() < 1e-3,
+            "{p}"
+        );
+        let q = wait_out(min, max, Vec3::new(10.0, 0.0, -3.0), DEMOLISH_CLEAR);
+        assert!(
+            (q - Vec3::new(10.0, 0.0, -DEMOLISH_CLEAR)).length() < 1e-3,
+            "{q}"
+        );
+        assert!(clear_of(min, max, q, DEMOLISH_CLEAR / 2.0));
     }
 
     /// Weapon power against the pistol, players stronger with more weapons.

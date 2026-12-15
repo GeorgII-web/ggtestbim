@@ -70,11 +70,12 @@ pub(crate) const SECTIONS: [(&str, &[(&str, &str)]); 4] = [
 ];
 
 /// Tips under the controls.
-pub(crate) const TIPS: [&str; 6] = [
+pub(crate) const TIPS: [&str; 7] = [
     "Say or type commands: \"more dogs\", \"low gravity\", \"god mode\", \"make it night\", \"reset everything\".",
     "Day and night pass in 20 minutes; dogs hunt in bigger packs at night.",
     "Radar: red enemies, amber neutral, green friends; other players violet.",
-    "Dogs and other players hear your steps and shots: crouch to sneak.",
+    "Hold out in a building and an angry gang may blow it up: when the watch warns, get out.",
+    "Dogs hear your steps and shots: crouch to sneak.",
     "Deep pits hide glowing artifacts: walk into one to take it.",
     "Supplies (health, ammo, jetpack, god mode) lie in buildings, pits and streets; the fallen drop all they carried.",
 ];

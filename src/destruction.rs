@@ -362,6 +362,12 @@ impl Havoc {
         true
     }
 
+    /// A building others bring down (an enemy squad's demolition, `rivals`): its job after `fuse` s, not the
+    /// player's, so its blasts hurt the player.
+    pub(crate) fn demolish(&mut self, s: &Standing, tuning: &Tuning, fuse: f32) {
+        self.jobs.push(job(s, tuning, fuse, false));
+    }
+
     /// Every building of the loaded chunks comes down, the nearest first, one every `LEVEL_GAP` s. How many.
     pub(crate) fn level_city(&mut self, level: &Level, tuning: &Tuning) -> usize {
         let at = self.eye.map_or(Vec3::ZERO, |e| e.translation);

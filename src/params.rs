@@ -17,7 +17,7 @@ pub(crate) struct Def {
     pub(crate) meaning: &'static str,
 }
 
-pub(crate) const COUNT: usize = 247;
+pub(crate) const COUNT: usize = 250;
 
 pub(crate) static DEFS: [Def; COUNT] = [
     Def {
@@ -1996,6 +1996,30 @@ pub(crate) static DEFS: [Def; COUNT] = [
         whole: false,
         meaning: "Seconds a held left / right key takes to reach the full sideways speed from standing still: a short tap moves and glides a little, a longer press more (0: at once).",
     },
+    Def {
+        id: "rivals_demolish_after",
+        default: 15.0,
+        lo: 0.0,
+        hi: 60.0,
+        whole: false,
+        meaning: "Seconds an enemy squad lays siege to the building the player holds out in before it clears out and brings the building down.",
+    },
+    Def {
+        id: "rivals_demolish_squad",
+        default: 3.0,
+        lo: 2.0,
+        hi: 12.0,
+        whole: true,
+        meaning: "The fewest members of an enemy squad that bring a building down on the player.",
+    },
+    Def {
+        id: "rivals_demolish_gap",
+        default: 120.0,
+        lo: 0.0,
+        hi: 480.0,
+        whole: false,
+        meaning: "Seconds after a demolition before the squad brings down another building.",
+    },
 ];
 
 pub(crate) const DOGS_GRACE: usize = 0;
@@ -2245,6 +2269,9 @@ pub(crate) const DOGS_MINI_HEALTH: usize = 243;
 pub(crate) const DOGS_MINI_SWARM: usize = 244;
 pub(crate) const DOGS_MINI_KILL: usize = 245;
 pub(crate) const PLAYER_SIDE_RAMP: usize = 246;
+pub(crate) const RIVALS_DEMOLISH_AFTER: usize = 247;
+pub(crate) const RIVALS_DEMOLISH_SQUAD: usize = 248;
+pub(crate) const RIVALS_DEMOLISH_GAP: usize = 249;
 
 static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(30.0)),
@@ -2494,6 +2521,9 @@ static VALUES: [AtomicU32; COUNT] = [
     AtomicU32::new(f32::to_bits(30.0)),
     AtomicU32::new(f32::to_bits(60.0)),
     AtomicU32::new(f32::to_bits(0.2)),
+    AtomicU32::new(f32::to_bits(15.0)),
+    AtomicU32::new(f32::to_bits(3.0)),
+    AtomicU32::new(f32::to_bits(120.0)),
 ];
 
 /// The value of parameter `i`.

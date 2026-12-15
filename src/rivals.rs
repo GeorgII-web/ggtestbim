@@ -21,7 +21,11 @@
 //! - a fight it avoids: hide from the foe;
 //! - in the enemy squad: the squad's order (`plan_squad`: surround the player from evenly spread slots at a
 //!   ring that closes in, siege when the player is indoors (one breaches, the rest hold the ring), regroup
-//!   when the squad is beaten) - they share where the player was last seen;
+//!   when the squad is beaten; a gang of `RIVALS_DEMOLISH_SQUAD` or more that laid siege for
+//!   `RIVALS_DEMOLISH_AFTER` s brings the building down instead: the watch warns the player, the squad
+//!   clears out `tactics::DEMOLISH_CLEAR` m beyond the walls and the charge goes off when all are out
+//!   (`tactics::DEMOLISH_CLEAR_TIME` s at most), at most once in `RIVALS_DEMOLISH_GAP` s; it is called off
+//!   when the player gets out first) - they share where the player was last seen;
 //! - a target in sight (hostile creatures, rivals of the other side, the player for enemies):
 //!   fight it from cover (a spot near by that sees the target), else from where it stands;
 //! - at night (`RivalHide` share): hide in a building at a window, crouched, shooting only what comes close;
@@ -319,6 +323,23 @@ fn MEMORY() -> f32 {
 fn BREACH_ROOF() -> f32 {
     crate::params::get(crate::params::RIVALS_BREACH_ROOF)
 }
+/// A squad of at least `DEMOLISH_SQUAD` that laid siege `DEMOLISH_AFTER` s brings the building down, at most
+/// once in `DEMOLISH_GAP` s.
+#[allow(non_snake_case)]
+#[inline]
+fn DEMOLISH_AFTER() -> f32 {
+    crate::params::get(crate::params::RIVALS_DEMOLISH_AFTER)
+}
+#[allow(non_snake_case)]
+#[inline]
+fn DEMOLISH_SQUAD() -> usize {
+    crate::params::get(crate::params::RIVALS_DEMOLISH_SQUAD) as usize
+}
+#[allow(non_snake_case)]
+#[inline]
+fn DEMOLISH_GAP() -> f32 {
+    crate::params::get(crate::params::RIVALS_DEMOLISH_GAP)
+}
 /// A cover spot this near a wanted place is used instead of it.
 #[allow(non_snake_case)]
 #[inline]
@@ -519,6 +540,7 @@ pub(crate) enum Plan {
     Surround,
     Siege,
     Regroup,
+    Demolish,
 }
 
 impl Plan {
@@ -528,6 +550,7 @@ impl Plan {
             Plan::Surround => "surround",
             Plan::Siege => "siege",
             Plan::Regroup => "regroup",
+            Plan::Demolish => "demolish",
         }
     }
 }
@@ -540,6 +563,20 @@ struct Squad {
     ring: f32,
     seen: Option<(Vec3, f32)>,
     decide_in: f32,
+    /// Seconds the squad has laid siege to the player's building without a break.
+    siege_for: f32,
+    /// The building it brings down now, and the seconds since it decided to (and since the charge went off).
+    demolition: Option<Demolition>,
+    /// Seconds before it may bring another building down.
+    demolish_gap: f32,
+}
+
+/// A building the squad brings down on the player.
+#[derive(Clone, Copy)]
+struct Demolition {
+    building: crate::level::Standing,
+    since: f32,
+    fired: Option<f32>,
 }
 
 /// What the watch tells about rivals.
@@ -561,6 +598,10 @@ pub(crate) struct RivalIntel {
     pub(crate) carried: u32,
     /// The player made neutral players angry (provoked them) since the watch last told it.
     pub(crate) angry: bool,
+    /// An enemy squad started to clear out of the player's building to bring it down (until the watch told
+    /// it), and how many buildings squads brought down since the start.
+    pub(crate) demolish: bool,
+    pub(crate) demolished: u32,
 }
 
 impl Rival {
@@ -1127,6 +1168,7 @@ fn plan_squad(
     level: Res<Level>,
     spots: Res<RivalSpots>,
     mut squad: ResMut<Squad>,
+    (mut havoc, mut intel): (ResMut<crate::destruction::Havoc>, ResMut<RivalIntel>),
     player: Single<&Player, Without<Rival>>,
     rivals: Query<(Entity, &Transform, &Rival, &Shootable), Without<Killed>>,
 ) {
@@ -1155,6 +1197,7 @@ fn plan_squad(
     if squad.seen.is_some_and(|s| now - s.1 > MEMORY()) {
         squad.seen = None;
     }
+    squad.demolish_gap = (squad.demolish_gap - time.delta_secs()).max(0.0);
     squad.decide_in -= time.delta_secs();
     if squad.decide_in > 0.0 {
         return;
@@ -1164,11 +1207,13 @@ fn plan_squad(
     if members.len() < 2 || player.dead {
         squad.plan = Plan::None;
         squad.ring = RING().0;
+        (squad.siege_for, squad.demolition) = (0.0, None);
         return;
     }
     let Some((seen, _)) = squad.seen else {
         squad.plan = Plan::None;
         squad.ring = RING().0;
+        (squad.siege_for, squad.demolition) = (0.0, None);
         return;
     };
     let health = members.iter().map(|m| m.2).sum::<f32>() / members.len() as f32;
@@ -1183,6 +1228,38 @@ fn plan_squad(
     } else {
         Plan::Surround
     };
+    // Storming takes too long: a gang big enough brings the building down instead.
+    squad.siege_for = if plan == Plan::Siege {
+        squad.siege_for + 1.0
+    } else {
+        0.0
+    };
+    if squad.demolition.is_none()
+        && plan == Plan::Siege
+        && tuning.on(Knob::Destructible)
+        && crate::tactics::demolish(
+            squad.siege_for,
+            DEMOLISH_AFTER(),
+            members.len(),
+            DEMOLISH_SQUAD(),
+            squad.demolish_gap,
+        )
+        && let Some(building) = crate::destruction::building_at(&level.standing(), seen)
+    {
+        squad.demolition = Some(Demolition {
+            building,
+            since: 0.0,
+            fired: None,
+        });
+        intel.demolish = true;
+    }
+    if let Some(d) = squad.demolition
+        && demolition_step(
+            d, indoors, seen, &members, &level, &tuning, &mut squad, &mut havoc, &mut intel,
+        )
+    {
+        return;
+    }
     if plan != squad.plan {
         squad.ring = RING().0;
     }
@@ -1233,6 +1310,61 @@ fn plan_squad(
             }
         }
     }
+}
+
+/// A second of a demolition: the squad clears out beyond the walls; once all are out (or the time to clear out
+/// is over) the charge is set off, and the squad keeps away until the building is down. Called off when the
+/// player is no more inside before the charge. Whether the squad still follows it.
+#[allow(clippy::too_many_arguments)]
+fn demolition_step(
+    mut d: Demolition,
+    indoors: bool,
+    seen: Vec3,
+    members: &[(Entity, Vec3, f32)],
+    level: &Level,
+    tuning: &Tuning,
+    squad: &mut Squad,
+    havoc: &mut crate::destruction::Havoc,
+    intel: &mut RivalIntel,
+) -> bool {
+    use crate::tactics::{
+        DEMOLISH_AWAY, DEMOLISH_CLEAR, DEMOLISH_CLEAR_TIME, DEMOLISH_FUSE, clear_of, wait_out,
+    };
+    let b = d.building;
+    let (min, max) = (b.bound.min, b.bound.max);
+    d.since += 1.0;
+    let inside = indoors && crate::destruction::building_at(&[b], seen).is_some();
+    if d.fired.is_none() && !inside {
+        (squad.demolition, squad.siege_for) = (None, 0.0);
+        return false;
+    }
+    if d.fired.is_none() {
+        let out = members
+            .iter()
+            .all(|m| clear_of(min, max, m.1, DEMOLISH_CLEAR / 2.0));
+        if out || d.since >= DEMOLISH_CLEAR_TIME {
+            havoc.demolish(&b, tuning, DEMOLISH_FUSE);
+            intel.demolished += 1;
+            squad.demolish_gap = DEMOLISH_GAP();
+            d.fired = Some(d.since);
+        }
+    }
+    if d.fired
+        .is_some_and(|f| d.since - f >= DEMOLISH_FUSE + DEMOLISH_AWAY)
+    {
+        (squad.demolition, squad.siege_for) = (None, 0.0);
+        return false;
+    }
+    squad.demolition = Some(d);
+    squad.plan = Plan::Demolish;
+    for (e, p, _) in members {
+        let street = Vec3::new(p.x, b.block.y + 0.5, p.z);
+        let wait = wait_out(min, max, street, DEMOLISH_CLEAR);
+        squad
+            .orders
+            .insert(*e, Goal::Regroup(on_ground(level, wait)));
+    }
+    true
 }
 
 /// A spot near `p` (within `COVER_NEAR`), windows and corners first, not taken by another squad member.
@@ -1632,6 +1764,8 @@ fn think(
         squad: squad.orders.len(),
         angry: intel.angry || angry,
         ducked: intel.ducked,
+        demolish: intel.demolish,
+        demolished: intel.demolished,
         ..default()
     };
 
@@ -2681,6 +2815,8 @@ mod tests {
             ducked: 0,
             carried: 2,
             angry: false,
+            demolish: false,
+            demolished: 0,
         };
         let t = i.text();
         assert!(t.contains("3 enemies"), "{t}");

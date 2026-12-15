@@ -1,0 +1,33 @@
+# Step 21, the other players bring a building down on the player: an angry enemy gang lays siege to the
+# building the player holds out in, the watch warns that they clear out, they leave it, and the building
+# comes down.
+say arrange the stage
+agent {"params": {"rivals_demolish_after": 3}, "settings": {"god_mode": false, "max_health": 1000, "rivals": 0, "creature_packs": 0, "rival_teamwork": 1, "rival_speed": 0.1}, "say": "Stage set."}
+expect Stage set.
+say give me full health
+tp 60 0.5 30
+wait 3
+tp-to style:blocks
+expect-count covered = 1
+agent {"do": [{"spawn": {"what": "players", "count": 4, "side": "enemy"}}], "say": "A gang."}
+expect A gang.
+wait 0.5
+shot d-gang
+click
+wait 0.2
+click
+wait 0.2
+click
+wait 0.5
+expect-count tactics:angry >= 3
+expect-count tactics:demolished = 0
+agent {"settings": {"rival_speed": 1}, "say": "Run."}
+expect Run.
+# They lay siege, then clear out and warn; the charge goes off once all are out (10 s at most).
+expect The enemies are leaving your building
+shot d-leaving
+wait 12
+expect-count tactics:demolished = 1
+wait 5
+shot d-down
+dump

@@ -1501,6 +1501,13 @@ fn alerts(
     let new_squad = squad && !*squad_was;
     *squad_was = squad;
 
+    // An enemy squad clears out of the player's building to bring it down: told at once.
+    if std::mem::take(&mut rivals.demolish) {
+        w.message =
+            "The enemies are leaving your building: they are going to blow it up. Get out!".into();
+        w.follow_ai = false;
+        return;
+    }
     // A neutral group the player provoked: told when it happens.
     let angry = std::mem::take(&mut intel.angry);
     let players = std::mem::take(&mut rivals.angry);
