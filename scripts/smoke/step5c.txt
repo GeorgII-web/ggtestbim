@@ -4,7 +4,7 @@
 # a line and by the agent, the other players' weapon, undo, save / new game / load. Lines about other things
 # keep their meaning.
 say arrange the stage
-agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet streets."}
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Quiet streets."}
 expect Quiet streets.
 tp 60 0.5 30
 look 90 -10

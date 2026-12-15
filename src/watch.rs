@@ -5,8 +5,8 @@
 //! Esc cancels; game keys are blocked while typing); holding Tab records the player's voice, which speech
 //! recognition turns into the question. Every prompt carries the facts (time and how long until dawn or dusk,
 //! health, artifacts, dogs within `NEAR`, what each chasing pack is doing, when the dogs last saw the player,
-//! strangers that noticed, a rope) and the knowledge cards the question is about, so the player can ask how the
-//! dogs, strangers, night, artifacts and tools work, plus the player's pets and every setting changed from
+//! a rope) and the knowledge cards the question is about, so the player can ask how the
+//! dogs, night, artifacts and tools work, plus the player's pets and every setting changed from
 //! the design. A line that is a command changes the game and is confirmed instead: a simple one by the rules
 //! at once (`commands::read`, which knows the game's kinds of creatures: "make the trees red", "turn the dogs
 //! into spiders", "add giant spiders", "give the spiders ten legs", "spawn five spiders", "neon city"), any other or
@@ -22,14 +22,12 @@
 //! Every message is read aloud (`Voice`): an AI answer once it is complete, a fixed sentence once no AI takes
 //! the alert over; a typed question is not.
 //! The watch also speaks up by itself (at most every `ALERT_GAP` s): at nightfall, when the player is badly hurt
-//! with dogs near, when several dogs search nearby while the player hides, when a stranger notices the player,
-//! and when the director changes the dogs' style. The AI words alerts when it is free, else a fixed sentence.
+//! with dogs near, when several dogs search nearby while the player hides, and when the director changes the dogs' style. The AI words alerts when it is free, else a fixed sentence.
 //! It also advises from what it sees (`observe` every `OBSERVE_EVERY` s into `Notes`, `advice`): a pet under
 //! attack and an earthquake coming (`QUAKE_WARN` s ahead) at once, then low health with nobody hunting, a
 //! building with too little support around the player, a neutral being attacked near (save it to win it) and
 //! friends to team up with when outnumbered, each once while it lasts and after a message stood `HOLD` s.
 //! With nothing to warn of for `CALM_GAP` s and the AI free, the AI says one useful or interesting thing.
-//! The first time a friendly stranger whistles the hunters away it says "A stranger is drawing them off." once.
 //! A question waits up to `ASK_WAIT` s while the AI is busy.
 //! A scripted run (`script`) drives the watch without a keyboard and with the AI off: `Watch::send` is a typed
 //! and sent line, `Watch::agent_says` an answer of the AI agent, `Watch::take_reply` the watch's answer to
@@ -62,7 +60,6 @@ use crate::rivals::RivalIntel;
 use crate::targets::{Blip, Killed, Kind, Shootable, Side, Sided, Sides};
 use crate::tuning::{Knob, Tuning};
 use crate::voice::Voice;
-use crate::watchers::StrangerHelp;
 use crate::weapon::Gun;
 
 pub struct WatchPlugin;
@@ -113,7 +110,7 @@ const QUAKE_TELL: f32 = 60.0;
 const HOLD: f32 = 8.0;
 const CALM_GAP: f32 = 150.0;
 const SYSTEM: &str = "You are the smartwatch of a player in a survival game: a dark endless city, packs of \
-stray dogs, silent strangers. Apply the game facts to this very moment: pick what matters now, never list \
+stray dogs, other players. Apply the game facts to this very moment: pick what matters now, never list \
 everything. Be specific and vary your words. Reply with one or two short sentences, plain text, no lists, no \
 emojis.";
 
@@ -144,7 +141,6 @@ pub(crate) struct Watch {
     /// What it told of what it notices (`advice`).
     told: Told,
     was_night: Option<bool>,
-    noticed: bool,
     hurt: bool,
     searched: bool,
     /// The last message read aloud.
@@ -379,7 +375,6 @@ fn side_lists(tuning: &Tuning, living: &[String]) -> [Vec<String>; 3] {
             put(kind.plural(), kind.sides);
         }
     }
-    put("strangers".into(), tuning.strangers());
     put("other players".into(), tuning.players());
     lists
 }
@@ -467,10 +462,6 @@ fn facts(
     } else {
         format!(" Settings changed from normal: {changes}.")
     };
-    let watching = blips
-        .iter()
-        .filter(|(b, _)| b.0 == Kind::Stranger && b.1)
-        .count();
     let minutes = (day.hour * 60.0) as u32;
     let night = if sun_height(day.hour) < 0.0 {
         "night"
@@ -514,8 +505,7 @@ fn facts(
     };
     format!(
         "Time {:02}:{:02} ({night}, {next} in {until:.0} min). Health {:.0} of {:.0}. Artifacts \
-         carried: {}. Hostile {} within {NEAR:.0} m: {dogs}{by_kind}. {packs}{seen} Strangers that noticed \
-         me: {watching}.{pets}{}{sides}{}{}{settings} {} {}",
+         carried: {}. Hostile {} within {NEAR:.0} m: {dogs}{by_kind}. {packs}{seen}{pets}{}{sides}{}{}{settings} {} {}",
         minutes / 60,
         minutes % 60,
         player.health,
@@ -1039,7 +1029,6 @@ fn keys(
             artifacts: game.found.0,
             hurt: player.health < HURT * 2.0,
             on_rope: player.rope.is_some(),
-            noticed: blips.iter().any(|(b, _)| b.0 == Kind::Stranger && b.1),
         };
         let card = tip_card(&moment, rng);
         let tone = TONES[rng.below(TONES.len() as u32) as usize];
@@ -1274,7 +1263,6 @@ fn observe(
     let eye = player.translation;
     let name = |blip: &Blip, dog: Option<&Dog>| match (blip.0, dog) {
         (Kind::Rival, _) => "other player".to_string(),
-        (Kind::Stranger, _) => "stranger".to_string(),
         (_, Some(d)) => d.kind().to_string(),
         (_, None) => "creature".to_string(),
     };
@@ -1463,7 +1451,7 @@ fn advice(notes: &Notes, low: bool, hunted: usize, ready: bool, told: &mut Told)
 }
 
 /// The watch speaks up by itself: nightfall, badly hurt with dogs near, dogs searching while the player hides,
-/// noticed by a stranger, a new dog style; once a friendly stranger drawing the hunters off; what it notices
+/// a new dog style; what it notices
 /// (`advice`: a pet under attack, an earthquake coming, low health, a building about to fall, a neutral one
 /// to save, friends to team up with, a rare weapon lying near), once the shown message stood `HOLD` s; and with the AI free and
 /// nothing said for `CALM_GAP` s, something useful or interesting the AI picks from the facts.
@@ -1479,7 +1467,7 @@ fn alerts(
     player: Single<(&Player, &Transform)>,
     blips: Query<(&Blip, &GlobalTransform), Without<Killed>>,
     mut squad_was: Local<bool>,
-    (mut help, mut told_help, mut news): (ResMut<StrangerHelp>, Local<bool>, ResMut<News>),
+    mut news: ResMut<News>,
     (notes, ai, mut shown): (Res<Notes>, Res<Ai>, Local<(String, f32)>),
 ) {
     let w = &mut *watch;
@@ -1501,28 +1489,18 @@ fn alerts(
             .filter(|(b, tf)| b.0 == Kind::Dog && !b.1 && tf.translation().distance(eye) < r)
             .count()
     };
-    let noticed = blips.iter().any(|(b, _)| b.0 == Kind::Stranger && b.1);
     let hurt = !player.dead && player.health < HURT && dogs_within(NEAR) > 0;
     let hiding = player.crouched() || level.raycast(eye, Vec3::Y, 8.0).is_some();
     let searched = hiding && dogs_within(SEARCH_NEAR) >= SEARCHERS;
     // Each condition alerts once when it starts.
-    let new_noticed = noticed && !w.noticed;
     let new_hurt = hurt && !w.hurt;
     let new_searched = searched && !w.searched;
-    (w.noticed, w.hurt, w.searched) = (noticed, hurt, searched);
+    (w.hurt, w.searched) = (hurt, searched);
     // An enemy squad starts to close in on the player.
     let squad = rivals.squad >= 2 && rivals.plan != crate::rivals::Plan::None;
     let new_squad = squad && !*squad_was;
     *squad_was = squad;
 
-    // A friendly stranger draws the hunters off: told once.
-    if std::mem::take(&mut help.news) && !*told_help {
-        *told_help = true;
-        w.message = "A stranger is drawing them off.".into();
-        w.follow_ai = false;
-        w.cooldown = ALERT_GAP;
-        return;
-    }
     // A neutral group the player provoked: told when it happens.
     let angry = std::mem::take(&mut intel.angry);
     let players = std::mem::take(&mut rivals.angry);
@@ -1599,8 +1577,6 @@ fn alerts(
         "I am badly hurt and dogs are near."
     } else if new_squad {
         "An enemy squad has found me and is spreading out to surround me."
-    } else if new_noticed {
-        "A stranger has noticed me; the dogs will learn where I am."
     } else if new_searched {
         "Several dogs are searching close by but have not found me yet."
     } else if nightfall {
@@ -1906,15 +1882,13 @@ mod tests {
         let design = sides_answer(&t, &DogIntel::default(), &RivalIntel::default());
         assert_eq!(
             design,
-            "On your side: 40 % of the other players. Against you: the dogs, the strangers and 60 % of the \
-             other players."
+            "On your side: 40 % of the other players. Against you: the dogs and 60 % of the other players."
         );
         let mut spider = crate::creatures::Kind::named("spider", crate::creatures::Species::Spider);
         spider.sides = Sides::new(1.0, 0.0, 1.0).unwrap();
         let mut dog = crate::creatures::Kind::named("dog", crate::creatures::Species::Dog);
         dog.sides = Sides::pure(Side::Neutral);
         t.set_kinds(vec![dog, spider]);
-        t.set_strangers(Sides::pure(Side::Friend));
         t.set_players(Sides::pure(Side::Friend));
         t.set(Knob::Pets, 2.0);
         let intel = DogIntel {
@@ -1927,7 +1901,7 @@ mod tests {
         };
         assert_eq!(
             sides_answer(&t, &intel, &rivals),
-            "On your side: your pets, half of the spiders, the strangers and the other players. Neutral: \
+            "On your side: your pets, half of the spiders and the other players. Neutral: \
              the dogs. Against you: half of the spiders. Friends near you: 3 spiders, 1 player."
         );
         // Kinds that come only when called and have nobody living on the kind's side are on no side; bears
@@ -1945,12 +1919,12 @@ mod tests {
         };
         assert_eq!(
             sides_answer(&t, &intel, &RivalIntel::default()),
-            "Against you: the strangers and the other players. Friends near you: 4 bears."
+            "Against you: the other players. Friends near you: 4 bears."
         );
         intel.living = vec!["wolf".into()];
         assert!(
             sides_answer(&t, &intel, &RivalIntel::default())
-                .starts_with("Against you: the wolves, the strangers")
+                .starts_with("Against you: the wolves and the other players")
         );
         // Enemies near are named, also those called as enemies; a kind whose packs are off and that has
         // nobody living is on no side.
@@ -1967,8 +1941,8 @@ mod tests {
         };
         assert_eq!(
             sides_answer(&t, &intel, &rivals),
-            "On your side: 40 % of the other players. Against you: the strangers and 60 % of the other \
-             players. Friends near you: 3 wolves. Enemies near you: 3 rats, 1 player."
+            "On your side: 40 % of the other players. Against you: 60 % of the other players. Friends near \
+             you: 3 wolves. Enemies near you: 3 rats, 1 player."
         );
     }
 }

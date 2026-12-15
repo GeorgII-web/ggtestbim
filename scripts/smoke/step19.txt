@@ -2,7 +2,7 @@
 # player in god mode avoid the fight (no side beats it) and hide; with god mode off, friends called in fight
 # the enemies, and those hit in the open run into cover.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "rival_speed": 0.1}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "rival_speed": 0.1}, "say": "Stage set."}
 expect Stage set.
 wait 1
 look 0 -6

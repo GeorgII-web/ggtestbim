@@ -1,7 +1,7 @@
 # Step 6 (everything else), part 3b: the player by typed lines the rules read (no AI): the body, flying and
 # ghost mode, every teleport, things called and cleared; undo of a setting, and what undo cannot take back.
 say arrange
-agent {"settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0}, "say": "Quiet."}
+agent {"settings": {"god_mode": true, "creature_packs": 0, "rivals": 0}, "say": "Quiet."}
 expect Quiet.
 tp 0 0 15
 look 0 0
@@ -104,10 +104,10 @@ say bring two friendly soldiers
 expect-count friends:players >= 2
 say kill all players
 expect-count rivals = 0
-say spawn a stranger
-expect-count strangers >= 1
-say remove the strangers
-expect-count strangers = 0
+say spawn a rival
+expect-count rivals >= 1
+say remove the soldiers
+expect-count rivals = 0
 say drop five artifacts here
 expect Five artifacts are in front of you
 expect-count artifacts >= 5

@@ -20,8 +20,8 @@ Two wishes fit in one line ("make the dogs purple and the spiders green"); "turn
 spiders" and "reset the spiders" change the mix. A question ("how do I add spiders?") or a remark ("the dogs are
 too fast") never changes the game.
 
-Sides: creatures, strangers and other players are friends, neutral or enemies. "Make the spiders friendly", "make
-the dogs neutral", "half of the spiders are friendly", "make the strangers friendly", "everyone is my friend", "world
+Sides: creatures and other players are friends, neutral or enemies. "Make the spiders friendly", "make
+the dogs neutral", "half of the spiders are friendly", "make the players neutral", "everyone is my friend", "world
 peace", "war", "spawn five friendly bears", "spawn four bears on my side", "give me a friendly dragon", "add friendly
 cats", "make the bears friendly and everyone else neutral", "friendly fire on"; "kill the enemies" kills only the
 hostile ones. "Friends, to me", "come here", "protect me" or "everybody help me" calls the friends within 150 m to you; "who is on my side?" tells you. "Undo" (or "cancel that")
@@ -69,8 +69,8 @@ the pistol" and "normal weapons" bring the design back; "give the other players 
 pistols again" takes it back. A weapon you do not carry is answered ("You carry no shotgun.").
 
 The world by words: "make it rain", "heavy rain", "let it snow", "a thunderstorm", "clear weather", "sunny", "more
-clouds", "no clouds", "low clouds", "more wind"; "giant strangers", "red strangers",
-"strangers with blue eyes", "faster strangers", "small players"; "a red flashlight", "a brighter flashlight", "blue
+clouds", "no clouds", "low clouds", "more wind"; "giant players",
+"small players"; "a red flashlight", "a brighter flashlight", "blue
 light sticks", "more light sticks at once", "green artifacts", "more artifacts in the pits"; "louder", "half
 volume", "mute the game", "stop talking", "speak slower", "hide the radar", "bigger radar range", "no crosshair",
 "hide the hud", "show everything", "field of view 100"; "make the packs hunters", "give me a break", "let the dogs
@@ -80,7 +80,7 @@ You by words: "make me a giant", "make me tiny", "normal size", "give me 500 hea
 damage", "let me fly" (Space up, Ctrl down), "fly faster", "land", "ghost mode", "put me on top of that building",
 "take me to the highest tower", "put me on the street", "take me to a pit", "take me to the nearest artifact",
 "move me 100 meters north", "take me home"; "spawn three enemy players", "bring two friendly soldiers", "spawn a
-stranger", "drop five artifacts here", "remove the strangers", "kill all
+rival", "drop five artifacts here", "remove the soldiers", "kill all
 players". A teleport or what came or went cannot be undone.
 
 A game of your own: "the goal is to collect ten artifacts", "win by killing twenty spiders", "survive for five

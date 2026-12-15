@@ -2,7 +2,7 @@
 # the grass is too green" paints the grass red), a body word said of the fog changes no creature, and a setting's
 # factor is said as it is set.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 expect Stage set.
 say paint the grass red, the grass is too green
 expect Done. The grass is red.

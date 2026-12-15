@@ -6,7 +6,7 @@
 //! weapon", "it" after a part about a weapon), a new one ("a gun that makes creatures friendly"), all of them
 //! ("my weapons", "every weapon"), or the carried weapons that shoot rockets or grenades ("faster rockets",
 //! "bouncing grenades"); a part with no subject is the weapon in hand only when it is nothing but a wish only
-//! a weapon has ("no recoil", "burst of three", "fire twice as fast"). Creatures, players or strangers named
+//! a weapon has ("no recoil", "burst of three", "fire twice as fast"). Creatures or players named
 //! before the weapon make the part theirs ("give the dogs a sword" is not read here); the other players with a
 //! weapon choose theirs ("give the other players shotguns", "players use pistols again").
 //! What a part does (`Act`): get ("give me a rocket launcher", "I want a shotgun", "add a sniper rifle", "give
@@ -24,9 +24,9 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    ARTICLES, COLORS, Command, FILL, LEAD, NEGATIONS, OPENERS, RIVAL, Reading, SHADES, STRANGER,
-    carry_on, color_text, content, cuts, look_color, mentions, one_number, read_rules, says_how,
-    segments, strong, words,
+    ARTICLES, COLORS, Command, FILL, LEAD, NEGATIONS, OPENERS, RIVAL, Reading, SHADES, carry_on,
+    color_text, content, cuts, look_color, mentions, one_number, read_rules, says_how, segments,
+    strong, words,
 };
 use crate::arsenal::{self, Arsenal, EXPLOSIVE, Effect, Shot, WField};
 use crate::game::Parts;
@@ -551,9 +551,7 @@ fn mods(w: &[String], used: &mut [bool], beam: bool, shots_at: &[usize]) -> Vec<
         }
         let from = i + if home { 2 } else { 1 };
         let to = (from..n.min(from + 3)).find(|j| {
-            TARGETS.contains(&word(*j))
-                || super::creature_word(word(*j))
-                || ["players", "strangers"].contains(&word(*j))
+            TARGETS.contains(&word(*j)) || super::creature_word(word(*j)) || word(*j) == "players"
         });
         if let Some(to) = to {
             used[i..=to].fill(true);
@@ -1282,18 +1280,17 @@ fn weapon_part(part: &str, t: &Tuning, it: Option<&str>) -> Option<(Reading, Opt
     let a = &t.arsenal;
     let mut used = vec![false; w.len()];
     let found = aims(&w, &mut used, a);
-    // Creatures, players or strangers named before the weapon make the part theirs; players with a weapon
+    // Creatures or players named before the weapon make the part theirs; players with a weapon
     // choose their weapon.
     let first = found.first().map_or(w.len(), |f| f.0);
     let creature = mentions(&w, t.kinds())
         .iter()
         .any(|m| m.0 < first && !found.iter().any(|f| (f.0..f.0 + f.1).contains(&m.0)));
     let rival = (0..first).find(|i| RIVAL.contains(&w[*i].as_str()));
-    let stranger = (0..first).any(|i| STRANGER.contains(&w[i].as_str()));
     if let Some(r) = rival {
         return (!found.is_empty()).then(|| rival_part(&w, &mut used, r, &found));
     }
-    if creature || stranger {
+    if creature {
         return None;
     }
     let mut aim = found.first().map(|f| f.2.clone());

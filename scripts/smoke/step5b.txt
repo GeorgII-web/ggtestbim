@@ -3,7 +3,7 @@
 # reloads, a rocket blows a hole in a building, a grenade bounces down the street, the laser's beam is seen
 # while it fires. The street of step5.txt: a building wall to the north-east.
 say arrange the stage
-agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 expect Stage set.
 wait 2
 expect-count weapons = 2

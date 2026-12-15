@@ -48,7 +48,6 @@ mod textures;
 mod tuning;
 mod voice;
 mod watch;
-mod watchers;
 mod weapon;
 mod weather;
 mod wilds;
@@ -93,7 +92,6 @@ fn main() -> AppExit {
         .add_plugins((
             level::LevelPlugin,
             player::PlayerPlugin,
-            watchers::WatchersPlugin,
             clouds::CloudsPlugin,
             hud::HudPlugin,
             help::HelpPlugin,

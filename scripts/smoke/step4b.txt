@@ -2,7 +2,7 @@
 # The same stage as step4.txt (towers x5); with this script's fixed world the block (64..86, -56..-34) holds a
 # 45.5 m tower, the block (-56..-34, 4..26) an 8 m building.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "towers": 5}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "towers": 5}, "say": "Stage set."}
 expect Stage set.
 wait 2
 expect-count rebuilds = 1
@@ -163,7 +163,7 @@ expect-doc /settings/blast_size 1.5
 expect-doc /settings/collapse 1
 expect-doc /settings/gravity 0.17
 expect-doc /settings/self_damage false
-agent {"settings": {"gravity": 1, "god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Gravity back."}
+agent {"settings": {"gravity": 1, "god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Gravity back."}
 expect Gravity back.
 
 # C7: the agent's `do`: a big blast, a weak earthquake, three meteors, a bomb on a kind that is not in view.

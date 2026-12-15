@@ -1,7 +1,6 @@
 //! Radar at the bottom left, above the health bar: a round screen turning with the view (up is where the
 //! player looks), the player in the middle, everything alive within its range (`Knob::RadarRange`, 60 m as designed, read live) as a dot coloured by its side
-//! (`dot_color`): creatures red (enemies), amber (neutral), green (friends and pets); strangers pale (enemies;
-//! pink when they noticed the player), grey (neutral), green (friends); other players violet (enemies),
+//! (`dot_color`): creatures red (enemies), amber (neutral), green (friends and pets); other players violet (enemies),
 //! yellow (neutral), cyan (friends). Weapons lying in the streets (`loot`) come first, in their rarity's colour.
 
 use bevy::prelude::*;
@@ -86,15 +85,12 @@ fn setup_radar(mut commands: Commands) {
         });
 }
 
-/// A dot's colour: by what it is, its side, and whether it noticed the player (a stranger).
-fn dot_color(kind: Kind, side: Side, alert: bool) -> Color {
+/// A dot's colour: by what it is and its side.
+fn dot_color(kind: Kind, side: Side) -> Color {
     match (kind, side) {
-        (Kind::Pet, _) | (Kind::Dog | Kind::Stranger, Side::Friend) => Color::srgb(0.25, 1.0, 0.35),
+        (Kind::Pet, _) | (Kind::Dog, Side::Friend) => Color::srgb(0.25, 1.0, 0.35),
         (Kind::Dog, Side::Enemy) => Color::srgb(1.0, 0.25, 0.2),
         (Kind::Dog, Side::Neutral) => Color::srgb(1.0, 0.75, 0.2),
-        (Kind::Stranger, Side::Enemy) if alert => Color::srgb(1.0, 0.4, 0.8),
-        (Kind::Stranger, Side::Enemy) => Color::srgb(0.9, 0.9, 0.8),
-        (Kind::Stranger, Side::Neutral) => Color::srgb(0.5, 0.5, 0.5),
         (Kind::Rival, Side::Enemy) => Color::srgb(0.8, 0.3, 1.0),
         (Kind::Rival, Side::Neutral) => Color::srgb(0.95, 0.85, 0.3),
         (Kind::Rival, Side::Friend) => Color::srgb(0.3, 0.85, 1.0),
@@ -130,7 +126,7 @@ fn radar(
         .filter_map(|(p, tf)| on_screen(tf.translation()).map(|at| (at, false, p.rarity().color())))
         .chain(blips.iter().filter_map(|(b, tf, sided)| {
             let side = sided.map_or(Side::Enemy, |s| s.side);
-            on_screen(tf.translation()).map(|at| (at, b.0 == Kind::Pet, dot_color(b.0, side, b.1)))
+            on_screen(tf.translation()).map(|at| (at, b.0 == Kind::Pet, dot_color(b.0, side)))
         }))
         .collect();
     shown.truncate(DOTS);
@@ -159,27 +155,17 @@ fn radar(
 mod tests {
     use super::*;
 
-    /// Every group shows its side in its own colours; a stranger that noticed the player is pink, a neutral
-    /// one never is.
+    /// Every group shows its side in its own colours.
     #[test]
     fn colours_by_side() {
         let red = Color::srgb(1.0, 0.25, 0.2);
         let green = Color::srgb(0.25, 1.0, 0.35);
-        assert_eq!(dot_color(Kind::Dog, Side::Enemy, false), red);
-        assert_eq!(dot_color(Kind::Dog, Side::Friend, true), green);
-        assert_eq!(dot_color(Kind::Pet, Side::Friend, false), green);
-        assert_eq!(dot_color(Kind::Stranger, Side::Friend, false), green);
-        assert_eq!(
-            dot_color(Kind::Stranger, Side::Enemy, true),
-            Color::srgb(1.0, 0.4, 0.8)
-        );
-        assert_eq!(
-            dot_color(Kind::Stranger, Side::Neutral, true),
-            dot_color(Kind::Stranger, Side::Neutral, false)
-        );
+        assert_eq!(dot_color(Kind::Dog, Side::Enemy), red);
+        assert_eq!(dot_color(Kind::Dog, Side::Friend), green);
+        assert_eq!(dot_color(Kind::Pet, Side::Friend), green);
         let rivals: Vec<Color> = Side::ALL
             .iter()
-            .map(|s| dot_color(Kind::Rival, *s, false))
+            .map(|s| dot_color(Kind::Rival, *s))
             .collect();
         assert!(rivals[0] != rivals[1] && rivals[1] != rivals[2] && rivals[0] != rivals[2]);
     }

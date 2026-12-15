@@ -1,7 +1,7 @@
 //! Flashlight on F: a spot light from the camera, for the night. It makes the player easier to spot:
-//! `Exposure` is how far strangers notice the player in their line of sight (daylight 25 m, night 12 m,
+//! `Exposure` is how far the player is noticed in a line of sight (daylight 25 m, night 12 m,
 //! on a rope at least 60 m, flashlight on at least 70 m; crouching halves it); dogs see `DOG_SIGHT` times
-//! farther. Its colour (`world::WorldLook::flashlight`, warm white as designed) and brightness
+//! farther, rivals `SIGHT_FACTOR` times. Its colour (`world::WorldLook::flashlight`, warm white as designed) and brightness
 //! (`Knob::FlashBright`) follow the settings at once; its range is `Knob::Flashlight` (`tuning`).
 
 use bevy::prelude::*;
@@ -49,7 +49,7 @@ fn ROPE_RANGE() -> f32 {
 fn LUMENS() -> f32 {
     crate::params::get(crate::params::FLASHLIGHT_LUMENS)
 }
-/// How far (m) strangers notice the player right now.
+/// How far (m) the player is noticed right now (before the dogs' and rivals' factors).
 #[derive(Resource)]
 pub struct Exposure(pub f32);
 

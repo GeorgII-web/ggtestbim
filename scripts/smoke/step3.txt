@@ -5,7 +5,7 @@
 # 3): the city's form by typed lines: every style and roof, mixes, windows, doors, footprint, trees, 60 floors,
 # look and form in one line, walking into a stilts building and onto a pyramid, undo, save / new game / load.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 expect Stage set.
 wait 2
 tp 15 30 15
@@ -286,7 +286,7 @@ expect-doc /city/sky/day "natural"
 # ---- Second half: the city's form by typed lines (part 3). Each style and roof is shot from 9 m above the street
 # crossing at the corner of the nearest building of it (tp-to ... view), overviews from above the crossing at (15, 15).
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 expect Stage set.
 expect-count chunks >= 25
 expect-count rebuilds = 0

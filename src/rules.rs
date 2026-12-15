@@ -673,7 +673,7 @@ fn referee(
                     .entry(d.kind().to_lowercase())
                     .or_default() += 1;
             }
-            (Kind::Dog | Kind::Stranger, _) => round.progress.kills += 1,
+            (Kind::Dog, _) => round.progress.kills += 1,
             (Kind::Pet, _) => {}
         }
     }

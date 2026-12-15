@@ -103,7 +103,7 @@ expect-doc /creatures/kinds/5/name zombie
 expect-count equipped:shotgun = 1
 say make it a peaceful sunny day with no enemies and green trees
 agent {"set":{"hour":12},"sides":{"everyone":"neutral"},"say":"A peaceful sunny day: everyone is neutral now, and the trees are already green."}
-expect-doc /sides/strangers neutral
+expect-doc /settings/rival_neutral_share 1
 say maek the dogz purpel and fastr pls
 agent {"set":{},"creatures":[{"name":"dog","base":"dog","color":"purple","speed":1.5}],"say":"Added purple, faster dogs."}
 expect-doc /creatures/kinds/6/color purple

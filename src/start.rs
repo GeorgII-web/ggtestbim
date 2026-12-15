@@ -4,7 +4,7 @@
 //! made-up names, random bodies, sizes and colours), the first hostile and the most common, the others
 //! hostile, neutral or friendly, and how many packs roam; the pets (0–3, of a neutral or friendly kind, or of a
 //! friendly kind of their own when none is); the other players (1–6, their enemy and neutral shares); the
-//! strangers (how many, mostly hostile); the weapons carried (the pistol and the artifact gun as designed and
+//! weapons carried (the pistol and the artifact gun as designed and
 //! 1–3 of the weapon generator's, the best in hand). The hour is `daylight`'s (random at launch and on N). A
 //! kind the rules name for their goal stays. Everything else the player set stays too. The watch tells the
 //! new game (`news`, `watch::News`). On N the rolled game is a new one: the saved game's name is forgotten;
@@ -58,7 +58,7 @@ impl Start {
 }
 
 /// Rolls a new game into the settings (see the module): the weather, the creatures, the pets, the other
-/// players, the strangers and the weapons. The generated weapons, in the order taken.
+/// players and the weapons. The generated weapons, in the order taken.
 pub(crate) fn roll(t: &mut Tuning, rng: &mut Rng) -> Vec<Found> {
     t.weather = crate::weather::next_weather(crate::weather::Kind::Clear, rng);
     // The creatures: a kind the rules' goal names stays, as the first.
@@ -116,12 +116,10 @@ pub(crate) fn roll(t: &mut Tuning, rng: &mut Rng) -> Vec<Found> {
     t.set_pet_kind(pet);
     t.set(Knob::Pets, pets as f32);
     t.set(Knob::Dogs, rng.range(0.7, 1.4));
-    // The other players (4 as designed: a factor of a quarter per player) and the strangers.
+    // The other players (4 as designed: a factor of a quarter per player).
     t.set(Knob::Rivals, (1 + rng.below(6)) as f32 / 4.0);
     t.set(Knob::RivalEnemy, rng.range(0.3, 0.9));
     t.set(Knob::RivalNeutral, rng.range(0.0, 0.4));
-    t.set(Knob::Strangers, rng.range(0.5, 1.5));
-    t.set_strangers(Sides::pure(side(rng, 0.75, 0.2)));
     // The weapons: the designed ones and some of the generator's, the best in hand.
     let mut weapons = Arsenal::default();
     let mut found: Vec<Found> = Vec::new();
@@ -225,9 +223,6 @@ pub(crate) fn news(t: &Tuning, found: &[Found], hour: f32) -> String {
         0 => {}
         1 => out += &format!(" One other player, likely {}.", side_word(most)),
         n => out += &format!(" {n} other players, mostly {}.", side_word(most)),
-    }
-    if t.strangers() != Sides::ENEMY {
-        out += &format!(" The strangers are {}.", side_word(t.strangers().pick(0.0)));
     }
     let hand = t.arsenal.equipped_name();
     let weapons: Vec<String> = found

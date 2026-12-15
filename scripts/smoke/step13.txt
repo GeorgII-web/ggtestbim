@@ -1,7 +1,7 @@
 # Step 13, jump then crouch: Ctrl pressed while a standing jump still rises tucks the body in, and the jump goes
 # as high as a crouched one (apex 1.12 m; a standing jump's is 0.94 m, so `height` 1 only with the crouch).
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 tp 60 0.5 30
 wait 1
 dump

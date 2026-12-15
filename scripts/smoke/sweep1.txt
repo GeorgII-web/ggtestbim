@@ -61,13 +61,10 @@ expect the bears are purple, the bears have wings 3.64 m wide now. Two bears are
 say kill all creatures
 say new game
 
-# The strangers' speed is their own setting (step 6), never their number.
-say make the strangers faster
-expect Stranger speed is 1.5 times normal
-expect-doc /settings/strangers 1
-say make the dogs slower and the strangers too
-expect Done. Creature speed is at 0.67 times normal. Stranger speed is 1 times normal.
-expect-doc /settings/strangers 1
+# The players' size is their own setting, never their number.
+say make the players bigger
+expect-doc /settings/rival_size 1.5
+expect-doc /settings/rivals 1
 say new game
 
 # "Them" after the pets is the pets: pet dragons, the dogs stay dogs.

@@ -3,7 +3,7 @@
 # autumn, ash, lush), and the watch tells the player entering one. The places are street crossings inside the
 # districts of the scripted seed's map, each seen flying 30 m above; "no districts" gives the plain city back.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "fly": true}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "fly": true}, "say": "Stage set."}
 expect-count flying = 1
 expect-count area:city = 1
 agent {"settings": {"districts": 0.5}, "say": "Districts."}

@@ -1,7 +1,7 @@
 # Step 14, side steps by the time pressed: a tap of D (0.05 s) moves and glides a few centimetres, a press of
 # half a second a few metres and then the full glide.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 tp 60 0.5 30
 look 0 0
 wait 1

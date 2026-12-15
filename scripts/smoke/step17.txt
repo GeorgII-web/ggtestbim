@@ -1,7 +1,7 @@
 # Step 17, a jump off a rope: hanging on a rope thrown at a building (9 m up), Space jumps up (a real jump: the
 # feet rise about 0.9 m above where they hung) and a little forward along the view, then the player lands.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 expect Stage set.
 wait 2
 tp -60 9 0

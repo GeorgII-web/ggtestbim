@@ -1,7 +1,7 @@
 # Step 10, bites: a creature lunges at what it bites (rears back, strikes forward with the head down, comes
 # back) and the bitten one flinches back; friendly bears against hostile dogs in front of the player.
 say arrange the fight
-agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "creatures": [{"name": "dog", "health": 6}, {"name": "bear", "share": 0, "side": "friend", "size": 1.5, "health": 6}], "say": "Fight."}
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "creatures": [{"name": "dog", "health": 6}, {"name": "bear", "share": 0, "side": "friend", "size": 1.5, "health": 6}], "say": "Fight."}
 tp 60 0.5 30
 look 90 -8
 wait 1

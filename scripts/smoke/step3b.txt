@@ -4,7 +4,7 @@
 # trees, parks and plazas. A form change rebuilds the loaded world, a look change does not; undo, save / new
 # game / load. Screenshots from above a crossing (C) and in a street (B), as in step3.txt.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 expect Stage set.
 wait 2
 expect-count chunks = 25

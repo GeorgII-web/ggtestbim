@@ -1,8 +1,8 @@
 # Step 2, what a review of the sides found (the rules, no AI, and two agent answers). A pack spawned with a
 # side follows a side wish about its kind; spawn sides in phrases; kinds added with a side; a kind's own side
-# against all creatures' side; wordings; rally wordings; a friendly stranger helps the hunted player.
+# against all creatures' side; wordings; rally wordings.
 say arrange the stage
-agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 tp 60 0.5 30
 look 90 0
 say spawn three friendly bears
@@ -49,11 +49,10 @@ say make the wolves fight for me and everyone else leave me alone
 expect Done. The wolves are your friends now. The dogs are neutral now
 expect-doc /creatures/kinds/4/side "friend"
 expect-doc /creatures/kinds/0/side "neutral"
-agent {"creatures": [{"name": "Wolves", "side": "Ally"}], "sides": {"creatures": "peaceful", "strangers": "calm"}, "say": "Wolves for you."}
+agent {"creatures": [{"name": "Wolves", "side": "Ally"}], "sides": {"creatures": "peaceful"}, "say": "Wolves for you."}
 expect Wolves for you.
 expect-doc /creatures/kinds/4/side "friend"
 expect-doc /creatures/kinds/0/side "neutral"
-expect-doc /sides/strangers "neutral"
 
 # Wordings: every one, harmless, parts with sides of their own, undo, befriend, don't let them, less.
 say make every one my enemy
@@ -71,13 +70,13 @@ expect-doc /settings/rival_enemy_share 0
 say make the dogs my friends and the bears my enemies
 expect-doc /creatures/kinds/0/side "friend"
 expect-doc /creatures/kinds/1/side "enemy"
-say make the cats friendly, the dogs neutral and the strangers hostile
+say make the cats friendly, the dogs neutral and the players hostile
 expect-doc /creatures/kinds/0/side "neutral"
-expect-doc /sides/strangers "enemy"
+expect-doc /settings/rival_enemy_share 1
 say cancel that
 expect Undone
 expect-doc /creatures/kinds/0/side "friend"
-expect-doc /sides/strangers "friend"
+expect-doc /settings/rival_enemy_share 0
 say make the bears neutral
 say befriend the bears
 expect Done. The bears are your friends now.
@@ -157,16 +156,6 @@ expect the horses are your friends now.
 expect-doc /creatures/kinds/6/name "horse"
 expect-doc /creatures/kinds/6/side "friend"
 
-# A friendly stranger sees hostile rats hunting the player and helps (calls the friends, whistles them off).
-say arrange the stage
-agent {"settings": {"strangers": 3, "creature_sight": 3}, "creatures": [{"name": "rat", "share": 0, "health": 50}], "sides": {"strangers": "friend"}, "say": "Watched."}
-wait 12
-expect-count friends:strangers >= 1
-say spawn six hostile rats
-expect-count enemies:rat = 6
-wait 30
-expect-count helps >= 1
-shot stranger-helps
 say kill all creatures
 expect-count bodies = 0
 say reset everything

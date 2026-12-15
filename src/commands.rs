@@ -147,14 +147,14 @@ pub(crate) enum Action {
     /// The player is put somewhere (`teleport::Place`): the point in view, a roof, the highest place, the
     /// street, a pit, an artifact, a distance in a direction, home.
     Teleport(crate::teleport::Place),
-    /// This many (1 to `calls::CALL_MOST`) other players, strangers, artifacts or light sticks come in
-    /// front of the player (players and strangers of this side; None: as the settings roll).
+    /// This many (1 to `calls::CALL_MOST`) other players, artifacts or light sticks come in front of the
+    /// player (players of this side; None: as the settings roll).
     Call {
         thing: crate::calls::Thing,
         count: u32,
         side: Option<Side>,
     },
-    /// Every living stranger or other player goes (until the game brings new ones).
+    /// Every living other player goes (until the game brings new ones).
     Clear(crate::calls::Thing),
     /// The round of the game starts again, in a new world (`rules::Round::restart`).
     RestartRound,
@@ -418,14 +418,6 @@ const BIG: [&str; 7] = [
     "giant", "huge", "enormous", "big", "bigger", "larger", "large",
 ];
 const SMALL: [&str; 6] = ["tiny", "small", "smaller", "little", "mini", "miniature"];
-const STRANGER: [&str; 6] = [
-    "stranger",
-    "strangers",
-    "watcher",
-    "watchers",
-    "people",
-    "men",
-];
 const SPEED: [&str; 9] = [
     "fast", "faster", "slow", "slower", "speed", "quick", "quicker", "run", "running",
 ];
@@ -1577,9 +1569,6 @@ fn knob_in(w: &[String]) -> Option<Knob> {
             Knob::Dogs
         });
     }
-    if has(&STRANGER) {
-        return Some(Knob::Strangers);
-    }
     // The city.
     if has(&["pit", "pits", "hole", "holes", "crater", "craters"]) {
         return Some(
@@ -1674,8 +1663,8 @@ fn knob_in(w: &[String]) -> Option<Knob> {
 /// Whether a word of a line fits a change of the setting by a direction word alone: a word that is no
 /// direction, one that says how many or how much (`AMOUNT`), or one that says a quality the setting has. A
 /// setting `knob_in` picks by the quality said takes any ("faster dogs" is their speed); one a thing has for
-/// want of another is a number of things and has no speed, size or strength ("faster strangers", "bigger
-/// players" and "taller pits" are not read), the hills have a size, gravity a strength, a jump a size and a
+/// want of another is a number of things and has no speed, size or strength ("bigger players" and
+/// "taller pits" are not read), the hills have a size, gravity a strength, a jump a size and a
 /// strength, the fog a distance and a density, a light stick a time, the flashlight a reach and a strength.
 fn direction_fits(k: Knob, x: &str) -> bool {
     /// Direction words of a size, a length or a distance.
@@ -1700,8 +1689,7 @@ fn direction_fits(k: Knob, x: &str) -> bool {
     /// Direction words of a density.
     const DENSE: [&str; 2] = ["denser", "sparser"];
     let qualities: &[&[&str]] = match k {
-        Knob::Strangers
-        | Knob::Rivals
+        Knob::Rivals
         | Knob::Dogs
         | Knob::Pets
         | Knob::Pits
@@ -1764,7 +1752,7 @@ fn rule(line: &str, loose: bool) -> Option<Command> {
     if has(&["reset", "normal", "default"]) && has(&["everything", "all", "game", "settings"]) {
         return Some(Command::ResetAll);
     }
-    // A fine parameter named clearly ("set dogs chase speed to 12", "watchers flee 10") wins over the
+    // A fine parameter named clearly ("set dogs chase speed to 12") wins over the
     // coarse settings; a weaker match only when no setting fits (below).
     // A setting's own name of two words or more said as is ("set pistol damage to 2") is that setting.
     let named = Knob::ALL.iter().any(|k| {
@@ -3156,7 +3144,6 @@ fn creature_wish(line: &str, tuning: &Tuning, force: bool) -> Option<Reading> {
     // Trees, people and clearly named fine parameters have their own rules.
     if has(&TREES)
         || has(&RIVAL)
-        || has(&STRANGER)
         || (crate::params::find(line).is_some_and(|(_, score)| score >= 2.5)
             && change_in(line).is_some())
     {
@@ -4682,7 +4669,7 @@ const SIDE_PHRASES: [(&[&str], Side, bool); 23] = [
     (&["war"], Side::Enemy, false),
 ];
 
-/// Words for everyone at once: every kind of creature, the strangers and the other players.
+/// Words for everyone at once: every kind of creature and the other players.
 const EVERYONE: [&str; 10] = [
     "everyone",
     "everybody",
@@ -4886,13 +4873,12 @@ fn side_switch(w: &[String]) -> Option<(&'static str, bool, Vec<usize>)> {
 }
 
 /// The groups a line names for the sides: kinds of creatures (that live, and those that do not, by name),
-/// all creatures, the strangers, the other players, everyone; and the words that name them.
+/// all creatures, the other players, everyone; and the words that name them.
 #[derive(Default)]
 struct SideGroups {
     kinds: Vec<usize>,
     absent: Vec<String>,
     creatures: bool,
-    strangers: bool,
     players: bool,
     everyone: bool,
     /// "Nobody", "no one": the side said is turned around ("nobody attacks me" is peace).
@@ -4926,8 +4912,6 @@ fn side_groups(w: &[String], kinds: &[Kind], terms: &[usize]) -> SideGroups {
         let mut hit = true;
         if RIVAL.contains(&x) || (x == "player" && i > 0 && w[i - 1] == "other") {
             g.players = true;
-        } else if STRANGER.contains(&x) {
-            g.strangers = true;
         } else if CREATURE.contains(&x) {
             g.creatures = true;
         } else if PET.contains(&x) {
@@ -4963,8 +4947,7 @@ fn side_groups(w: &[String], kinds: &[Kind], terms: &[usize]) -> SideGroups {
             g.read.push(i);
         }
     }
-    let named =
-        !g.kinds.is_empty() || !g.absent.is_empty() || g.creatures || g.strangers || g.players;
+    let named = !g.kinds.is_empty() || !g.absent.is_empty() || g.creatures || g.players;
     // "All are my friends", "world peace": everyone, when no group is named.
     if !named && !g.pets {
         for (i, x) in w.iter().enumerate() {
@@ -5052,8 +5035,7 @@ pub(crate) fn asks_sides(line: &str) -> bool {
     }) && !side_terms(&w).is_empty()
 }
 
-/// What the line asks of the sides: a kind of creature, all creatures, the strangers, the other players or
-/// everyone as friends, neutral or enemies, or a share of them ("make the spiders friendly", "the bears are
+/// What the line asks of the sides: a kind of creature, all creatures, the other players or everyone as friends, neutral or enemies, or a share of them ("make the spiders friendly", "the bears are
 /// on my side", "half of the players are neutral", "everyone is my friend", "world peace", "war"), and the
 /// switches (`side_switch`). It ends in one `Command::Patch` (of a kind's "side", of `sides`, and the tame
 /// share back to 0 when all creatures are meant: "hostile" is hostile whatever was set before). None when
@@ -5066,7 +5048,7 @@ fn side_wish(line: &str, tuning: &Tuning) -> Option<Reading> {
 
 /// A kill or removal of the creatures of one side: "kill the enemies", "kill my enemies", "kill all hostile
 /// creatures", "remove my enemies", "kill the neutral ones" (`Action::ClearSide`: only that side dies, the
-/// player's friends stay). A side said of a kind, of the strangers or the other players, or several sides,
+/// player's friends stay). A side said of a kind or of the other players, or several sides,
 /// is not read: nothing is done ("kill the hostile spiders"), the agent reads it better. None when the line
 /// kills nobody or names no side in one word.
 fn side_kill(line: &str, tuning: &Tuning) -> Option<Reading> {
@@ -5083,7 +5065,7 @@ fn side_kill(line: &str, tuning: &Tuning) -> Option<Reading> {
         return None;
     }
     let side = terms[0].1;
-    let others = !mentions(&w, tuning.kinds()).is_empty() || has(&RIVAL) || has(&STRANGER);
+    let others = !mentions(&w, tuning.kinds()).is_empty() || has(&RIVAL);
     if others || terms.iter().any(|t| t.1 != side) {
         return Some(Reading {
             commands: Vec::new(),
@@ -5247,8 +5229,7 @@ fn side_wish_besides(line: &str, tuning: &Tuning, besides: Option<&SideGroups>) 
     {
         return None;
     }
-    let named =
-        !g.kinds.is_empty() || !g.absent.is_empty() || g.creatures || g.strangers || g.players;
+    let named = !g.kinds.is_empty() || !g.absent.is_empty() || g.creatures || g.players;
     // "Peace", "war", "make peace": everyone.
     let everyone = g.everyone
         || (!named
@@ -5270,14 +5251,14 @@ fn side_wish_besides(line: &str, tuning: &Tuning, besides: Option<&SideGroups>) 
         .collect();
     // (A line that says several sides is read piece by piece below, each piece with this rule.)
     if everyone && !others.is_empty() && (besides.is_some() || terms.len() == 1) {
-        let Some(b) = besides.filter(|b| !b.kinds.is_empty() || b.strangers || b.players) else {
+        let Some(b) = besides.filter(|b| !b.kinds.is_empty() || b.players) else {
             return Some(Reading {
                 commands: Vec::new(),
                 whole: false,
                 rest: others,
             });
         };
-        // Everyone but the groups named before: each other kind, the strangers, the other players.
+        // Everyone but the groups named before: each other kind, the other players.
         let [(side, _)] = said_sides(&terms, &w, g.nobody, &mut Vec::new())[..] else {
             return None;
         };
@@ -5294,9 +5275,6 @@ fn side_wish_besides(line: &str, tuning: &Tuning, besides: Option<&SideGroups>) 
             doc.insert("creatures".into(), Value::Array(items));
         }
         let mut sides = Map::new();
-        if !b.strangers {
-            sides.insert("strangers".into(), Sides::pure(side).to_json());
-        }
         if !b.players {
             sides.insert("players".into(), Sides::pure(side).to_json());
         }
@@ -5347,10 +5325,6 @@ fn side_wish_besides(line: &str, tuning: &Tuning, besides: Option<&SideGroups>) 
     if everyone {
         let main = t.main_kind().sides;
         sides.insert("creatures".into(), sides_for(&said, main).to_json());
-        sides.insert(
-            "strangers".into(),
-            sides_for(&said, t.strangers()).to_json(),
-        );
         sides.insert("players".into(), sides_for(&said, t.players()).to_json());
     } else {
         if g.creatures {
@@ -5365,12 +5339,6 @@ fn side_wish_besides(line: &str, tuning: &Tuning, besides: Option<&SideGroups>) 
                 .map(|k| json!({"name": kinds[*k].name, "side": sides_for(&said, kinds[*k].sides).to_json()}))
                 .collect();
             doc.insert("creatures".into(), Value::Array(items));
-        }
-        if g.strangers {
-            sides.insert(
-                "strangers".into(),
-                sides_for(&said, t.strangers()).to_json(),
-            );
         }
         if g.players {
             sides.insert("players".into(), sides_for(&said, t.players()).to_json());
@@ -5478,7 +5446,6 @@ fn sides_apart(
         let pg = side_groups(&pw, tuning.kinds(), &pt);
         seen.kinds.extend(pg.kinds);
         seen.creatures |= pg.creatures;
-        seen.strangers |= pg.strangers;
         seen.players |= pg.players;
         all.whole &= reading.whole;
         all.commands.append(&mut reading.commands);
@@ -5746,7 +5713,6 @@ fn foreign_word(x: &str, kinds: &[Kind]) -> bool {
     creature_word(x)
         || TREES.contains(&x)
         || RIVAL.contains(&x)
-        || STRANGER.contains(&x)
         || ["eye", "eyes", "fur"].contains(&x)
         || kinds.iter().any(|k| k.name == x || k.plural() == x)
 }
@@ -7346,7 +7312,6 @@ fn form_wish(line: &str, tuning: &Tuning) -> Option<Reading> {
         words(p).iter().any(|x| {
             creature_word(x)
                 || RIVAL.contains(&x.as_str())
-                || STRANGER.contains(&x.as_str())
                 || ["eye", "eyes", "fur"].contains(&x.as_str())
                 || kinds.iter().any(|k| k.name == *x || k.plural() == *x)
         })
@@ -7879,7 +7844,7 @@ pub(crate) fn read(line: &str, tuning: &Tuning) -> Reading {
 }
 
 /// A list of things that one wish is said of, before it ("make me and the dogs faster", "give the
-/// strangers and me more health", "make me, the strangers and the dogs faster"): the line with the wish said
+/// dogs and me more health", "make me, the players and the dogs faster"): the line with the wish said
 /// of each thing as a part of its own ("make me faster and make the dogs faster"), so the rules of each
 /// thing read its part and none is lost. The first part is a verb and a thing, the parts between only a
 /// thing, the last a thing and the wish with no verb of its own; the first part alone asks nothing ("make
@@ -8652,8 +8617,6 @@ enum Realm {
     Creatures,
     /// The pets: how many, and their kind.
     Pets,
-    /// The strangers: how many, and their side.
-    Strangers,
     /// The other players.
     Players,
     /// The player: speed, jump, health, artifacts.
@@ -8751,11 +8714,11 @@ const HAVOC_THINGS: [&str; 9] = [
 ];
 
 /// The thing of the game the word at `i` names, creatures by kind and the pets aside (`subject_of`): the
-/// other players, the strangers, all creatures, the trees, the buildings or a surface of the city, the sky
+/// other players, all creatures, the trees, the buildings or a surface of the city, the sky
 /// and its lights, a thing of the city's form, of the destruction settings or of the world. Its place in the
 /// part is the caller's to set.
 fn thing_at(w: &[String], i: usize) -> Option<Subject> {
-    use Realm::{Creatures, Form, Havoc, Look, Players, Sky, Strangers, Trees};
+    use Realm::{Creatures, Form, Havoc, Look, Players, Sky, Trees};
     let x = w[i].as_str();
     let next = |list: &[&str]| w.get(i + 1).is_some_and(|n| list.contains(&n.as_str()));
     // Metal and stone are a surface of the city with an article ("the metal"), else what a thing is made
@@ -8765,9 +8728,6 @@ fn thing_at(w: &[String], i: usize) -> Option<Subject> {
     }
     if RIVAL.contains(&x) {
         return Some(Subject::of(&[Players]));
-    }
-    if STRANGER.contains(&x) {
-        return Some(Subject::of(&[Strangers]));
     }
     if (CREATURE.contains(&x) && !THEM.contains(&x)) || ["pack", "packs"].contains(&x) {
         return Some(Subject::of(&[Creatures]));
@@ -9009,7 +8969,6 @@ fn touches(cmds: &[Command]) -> Vec<String> {
                     use crate::calls::Thing;
                     match thing {
                         Thing::Players => "/act/players",
-                        Thing::Strangers => "/act/strangers",
                         Thing::Artifacts => "/act/artifacts",
                         Thing::Sticks => "/act/sticks",
                     }
@@ -9028,8 +8987,8 @@ fn touches(cmds: &[Command]) -> Vec<String> {
 /// The part of the game a place commands change (`touches`) belongs to.
 fn realm_of(place: &str) -> Realm {
     use Realm::{
-        Creatures, Form, Havoc, Lights, Look, Me, Pets, Players, Rules, Screen, Sky, Sound,
-        Strangers, Trees, Weapons, Weather, World,
+        Creatures, Form, Havoc, Lights, Look, Me, Pets, Players, Rules, Screen, Sky, Sound, Trees,
+        Weapons, Weather, World,
     };
     if let Some(id) = place.strip_prefix("/settings/") {
         return match Knob::ALL.iter().find(|k| k.id() == id) {
@@ -9059,9 +9018,6 @@ fn realm_of(place: &str) -> Realm {
             Some(k) if CITY_KNOBS.contains(k) => Form,
             Some(Knob::Pets) => Pets,
             Some(
-                Knob::Strangers | Knob::StrangerSize | Knob::StrangerSpeed | Knob::StrangerHealth,
-            ) => Strangers,
-            Some(
                 Knob::RunSpeed
                 | Knob::Jump
                 | Knob::God
@@ -9082,16 +9038,12 @@ fn realm_of(place: &str) -> Realm {
         return match id.split('_').next() {
             Some("dogs") => Creatures,
             Some("rivals") => Players,
-            Some("watchers") => Strangers,
             Some("player" | "health") => Me,
             Some("weapon") => Weapons,
             _ => World,
         };
     }
     let under = |at: &str| place == at || place.starts_with(&format!("{at}/"));
-    if under("/world/stranger_color") || under("/world/stranger_eyes") || under("/act/strangers") {
-        return Strangers;
-    }
     if under("/world/director") {
         return Creatures;
     }
@@ -9115,8 +9067,6 @@ fn realm_of(place: &str) -> Realm {
         Creatures
     } else if under("/pet_kind") {
         Pets
-    } else if under("/sides/strangers") {
-        Strangers
     } else if under("/sides/players") {
         Players
     } else if under("/city/form/trees") || under("/trees") {
@@ -10128,13 +10078,11 @@ fn havoc_setting(w: &[String], tuning: &Tuning) -> Option<Reading> {
         "deadly",
     ];
     let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
-    // A statement says how things are ("the buildings are weak"); the creatures, players or strangers are
-    // other rules'.
+    // A statement says how things are ("the buildings are weak"); the creatures or players are other
+    // rules'.
     if (has(&BE) && !w.iter().any(|x| strong(x)))
         || w.iter().any(|x| {
-            creature_word(x) && !GENERIC.contains(&x.as_str())
-                || RIVAL.contains(&x.as_str())
-                || STRANGER.contains(&x.as_str())
+            creature_word(x) && !GENERIC.contains(&x.as_str()) || RIVAL.contains(&x.as_str())
         })
     {
         return None;
@@ -11173,9 +11121,8 @@ pub(crate) fn agent_prompt(parts: &Parts, games: &Games, line: &str) -> String {
     // The player's actions (teleports, things on call, a new round) only for a wish about them.
     let player = if about_actions(line) {
         " Player's \"do\": {\"teleport\": \"there|roof|highest|street|pit|pit floor|artifact|home\"} or \
-         {\"teleport\": {\"north\": 100, \"up\": 5}} (m); {\"spawn\": {\"what\": \"players|strangers|\
-         artifacts|light sticks\", \"count\": 3, \"side\": \"enemy\"}}; {\"clear\": \"strangers|\
-         players\"}; \"restart_round\" (not new_game)."
+         {\"teleport\": {\"north\": 100, \"up\": 5}} (m); {\"spawn\": {\"what\": \"players|\
+         artifacts|light sticks\", \"count\": 3, \"side\": \"enemy\"}}; {\"clear\": \"players\"}; \"restart_round\" (not new_game)."
     } else {
         ""
     };
@@ -11210,36 +11157,26 @@ pub(crate) fn weapons_only(line: &str, t: &Tuning) -> bool {
     weapon_rules::weapons_only(line, t)
 }
 
-/// Whether a line names the player, other players, strangers, artifacts or light sticks: the words it
+/// Whether a line names the player, other players, artifacts or light sticks: the words it
 /// shares with the creatures' wishes ("giant", "fly", "spawn", "eyes") are theirs then.
 pub(crate) fn names_other_thing(line: &str) -> bool {
     let w = words(line);
     w.iter().any(|x| {
         let x = x.as_str();
         RIVAL.contains(&x)
-            || STRANGER.contains(&x)
             || ["me", "i", "my", "myself", "artifact", "artifacts"].contains(&x)
             || ["stick", "sticks", "lightsticks", "glowsticks"].contains(&x)
     })
 }
 
-/// Whether a line is about the player's actions: a teleport, other players, strangers, artifacts or light
+/// Whether a line is about the player's actions: a teleport, other players, artifacts or light
 /// sticks on call or cleared, a new round, or anything about the player, the world or the rules.
 fn about_actions(line: &str) -> bool {
     let w = words(line);
     let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
     crate::tuning::about_player(line)
         || crate::rules::about_rules(line)
-        || has(&[
-            "teleport",
-            "tp",
-            "warp",
-            "restart",
-            "over",
-            "stranger",
-            "strangers",
-            "artifact",
-        ])
+        || has(&["teleport", "tp", "warp", "restart", "over", "artifact"])
         || has(&RIVAL)
         || (has(&["me"]) && has(&["take", "put", "move", "lift", "bring", "send", "drop"]))
         || has(&["sticks", "stick", "artifacts"])
@@ -11337,8 +11274,8 @@ pub(crate) fn agent_number(v: &serde_json::Value) -> Option<f32> {
 /// {"action": "spawn", "kind": "spider"}). Unknown ones are skipped.
 /// An agent's action about the player and the things on call: "restart_round"; `{"teleport": "roof"}`,
 /// `{"teleport": {"north": 100}}` (north, south, east, west, up, down in metres), `{"flashlight": true}`, `{"action": "teleport",
-/// "to": "pit"}`; `{"spawn": {"what": "players", "count": 3, "side": "enemy"}}` (players, strangers,
-/// artifacts, light sticks; `kind` may name them too); `{"clear": "strangers"}` (strangers, players). None
+/// "to": "pit"}`; `{"spawn": {"what": "players", "count": 3, "side": "enemy"}}` (players,
+/// artifacts, light sticks; `kind` may name them too); `{"clear": "players"}` (players only). None
 /// for any other action (a creature's spawn or clear).
 fn player_action(v: &Value) -> Option<Action> {
     use crate::calls::Thing;
@@ -11417,7 +11354,7 @@ fn player_action(v: &Value) -> Option<Action> {
             .and_then(Sides::only);
         return Some(Action::Call { thing, count, side });
     }
-    // All strangers or other players taken away.
+    // All other players taken away.
     let clear = map
         .get("clear")
         .or_else(|| map.get("remove"))
@@ -11426,7 +11363,7 @@ fn player_action(v: &Value) -> Option<Action> {
         .as_str()
         .or_else(|| clear.get("what").and_then(Value::as_str))
         .and_then(Thing::from_word)?;
-    matches!(thing, Thing::Strangers | Thing::Players).then_some(Action::Clear(thing))
+    (thing == Thing::Players).then_some(Action::Clear(thing))
 }
 
 fn agent_actions(v: &Value) -> Vec<Action> {
@@ -11799,8 +11736,8 @@ pub(crate) fn count_word(n: u32) -> String {
         .map_or_else(|| n.to_string(), |(word, _)| (*word).to_string())
 }
 
-/// The answer to a call: "Done. Three enemy players are in front of you.", "Done. A stranger is in front
-/// of you.", "No room for more strangers." (none came).
+/// The answer to a call: "Done. Three enemy players are in front of you.", "Done. An artifact is in
+/// front of you.", "No room for more other players." (none came).
 fn call_words(thing: crate::calls::Thing, n: u32, side: Option<Side>) -> String {
     use crate::calls::Thing;
     let (one, many) = thing.names();
@@ -12732,8 +12669,8 @@ mod tests {
             Some(Command::Tune(Knob::DogBite, Off))
         );
         assert_eq!(
-            parse("no strangers"),
-            Some(Command::Tune(Knob::Strangers, Off))
+            parse("no other players"),
+            Some(Command::Tune(Knob::Rivals, Off))
         );
         assert_eq!(
             parse("double my jump"),
@@ -12941,7 +12878,7 @@ mod tests {
         let world = agent_prompt(
             &Design::default().parts(),
             &no_games(),
-            "red strangers and heavy rain",
+            "a red flashlight and heavy rain",
         );
         assert!(
             Knob::ALL
@@ -12956,14 +12893,14 @@ mod tests {
                 .all(|k| (k.destruction() || k.world() || *k == Knob::Wilds)
                     != me.contains(&line(k)))
         );
-        assert!(world.contains("\"weather\"") && world.contains("stranger_color"));
-        assert!(!prompt.contains("stranger_color") && !prompt.contains("Weather now"));
+        assert!(world.contains("\"weather\"") && world.contains("flashlight_color"));
+        assert!(!prompt.contains("flashlight_color") && !prompt.contains("Weather now"));
         assert!(prompt.contains("species = dog") && prompt.contains("make them spiders"));
     }
 
     /// The agent's actions about the player and things on call: teleports by a place's word or by metres
-    /// in directions, calls of other players, strangers, artifacts and light sticks with a side and a count
-    /// (clamped), clears of strangers and players, a restart; creature spawns and clears keep
+    /// in directions, calls of other players, artifacts and light sticks with a side and a count
+    /// (clamped), clears of players, a restart; creature spawns and clears keep
     /// their meaning; the rules and the player's settings come as sections and knobs.
     #[test]
     fn agent_player_actions() {
@@ -12988,7 +12925,7 @@ mod tests {
             acts(json!([
                 {"spawn": {"what": "players", "count": 3, "side": "enemy"}},
                 {"spawn": {"kind": "soldiers", "count": 2, "side": "friendly"}},
-                {"spawn": {"what": "strangers", "count": 500}},
+                {"spawn": {"what": "artifacts", "count": 500}},
                 {"action": "spawn", "what": "light sticks"},
                 {"spawn": {"kind": "spider", "count": 5}}
             ])),
@@ -13004,7 +12941,7 @@ mod tests {
                     side: Some(Side::Friend)
                 },
                 Action::Call {
-                    thing: Thing::Strangers,
+                    thing: Thing::Artifacts,
                     count: CALL_MOST,
                     side: None
                 },
@@ -13021,10 +12958,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            acts(json!([{"clear": "strangers"}, {"remove": "players"},
+            acts(json!([{"remove": "players"},
                 {"clear": "artifacts"}, {"clear_creatures": true}])),
             vec![
-                Action::Clear(Thing::Strangers),
                 Action::Clear(Thing::Players),
                 // Artifacts are not cleared: the old reading, a kind of that name (there is none).
                 Action::ClearCreatures(Some("artifacts".into())),
@@ -13046,12 +12982,8 @@ mod tests {
             "Done. Three enemy players are in front of you."
         );
         assert_eq!(
-            call_words(Thing::Strangers, 1, None),
-            "Done. A stranger is in front of you."
-        );
-        assert_eq!(
-            call_words(Thing::Strangers, 0, None),
-            "No room for more strangers."
+            call_words(Thing::Players, 0, None),
+            "No room for more other players."
         );
         assert_eq!(
             call_words(Thing::Artifacts, 1, None),
@@ -13071,10 +13003,6 @@ mod tests {
         assert_eq!(
             parse("set rivals fire gap hi to 2"),
             Some(Command::Param(id("rivals_fire_gap_hi"), Change::Set(2.0)))
-        );
-        assert_eq!(
-            parse("double the strangers run speed"),
-            Some(Command::Param(id("watchers_run_speed"), Change::Mul(2.0)))
         );
         // Coarse settings stay as they were.
         assert_eq!(
@@ -13390,7 +13318,7 @@ mod tests {
             "remove all bridges",
             "no wings",
             "more wings",
-            "no strangers",
+            "no other players",
             "make the players friends",
             "make the trees red",
             "make it night",
@@ -15112,7 +15040,7 @@ mod tests {
             "\"everyone\": \"friend\"",
             "\"clear_creatures\"",
             "second_color",
-            "Sides now: creatures dog enemies; strangers enemies; players 60 % enemies, 40 % friends.",
+            "Sides now: creatures dog enemies; players 60 % enemies, 40 % friends.",
             "\"side\" in its creatures item",
         ] {
             assert!(
@@ -15449,7 +15377,7 @@ mod tests {
         assert_eq!(names(&d.tuning), ["bear"]);
         assert_eq!(d.tuning.kinds()[0].size, 2.0);
     }
-    /// Sides by voice: a kind, all creatures, the strangers, the other players, everyone (friends, peace,
+    /// Sides by voice: a kind, all creatures, the other players, everyone (friends, peace,
     /// war), shares, the switches, spawns with a side, the call for friends, undo and redo; questions stay
     /// questions; a hostile line makes enemies whatever was set before.
     #[test]
@@ -15483,26 +15411,6 @@ mod tests {
             (
                 "make all creatures friends",
                 json!({"sides": {"creatures": "friend"}}),
-            ),
-            (
-                "make the strangers friendly",
-                json!({"sides": {"strangers": "friend"}}),
-            ),
-            (
-                "make the strangers neutral",
-                json!({"sides": {"strangers": "neutral"}}),
-            ),
-            (
-                "make the strangers hostile",
-                json!({"sides": {"strangers": "enemy"}}),
-            ),
-            (
-                "the watchers are on my side",
-                json!({"sides": {"strangers": "friend"}}),
-            ),
-            (
-                "strangers leave me alone",
-                json!({"sides": {"strangers": "neutral"}}),
             ),
             (
                 "make the players neutral",
@@ -15547,8 +15455,7 @@ mod tests {
         ] {
             assert_eq!(patch_of(line, &t), want, "{line}");
         }
-        let all =
-            |side: &str| json!({"sides": {"creatures": side, "strangers": side, "players": side}});
+        let all = |side: &str| json!({"sides": {"creatures": side, "players": side}});
         for (line, side) in [
             ("everyone is my friend", "friend"),
             ("make everybody friendly", "friend"),
@@ -15691,7 +15598,6 @@ mod tests {
             &read("everyone is my friend", &d.tuning.clone()).commands,
             &mut d,
         );
-        assert_eq!(d.tuning.strangers(), Sides::pure(Side::Friend));
         assert_eq!(d.tuning.players(), Sides::pure(Side::Friend));
         carry(&read("war", &d.tuning.clone()).commands, &mut d);
         assert_eq!(d.tuning.players(), Sides::ENEMY);
@@ -15722,7 +15628,6 @@ mod tests {
             &mut d,
             r#"{"sides": {"everyone": "friendly"}, "say": "Peace and love."}"#,
         );
-        assert_eq!(d.tuning.strangers(), Sides::pure(Side::Friend));
         assert_eq!(d.tuning.players(), Sides::pure(Side::Friend));
         assert!(
             d.tuning
@@ -15732,10 +15637,9 @@ mod tests {
         );
         answer(
             &mut d,
-            r#"{"sides": {"watchers": "hostile", "rivals": {"enemy": "1", "neutral": "1"},
+            r#"{"sides": {"rivals": {"enemy": "1", "neutral": "1"},
             "friendly_fire": "on"}}"#,
         );
-        assert_eq!(d.tuning.strangers(), Sides::ENEMY);
         assert_eq!(d.tuning.players(), Sides::new(1.0, 1.0, 0.0).unwrap());
         assert!(d.tuning.on(Knob::FriendlyFire));
         // A side on a kind that is not there brings the kind in with that side.
@@ -15839,8 +15743,7 @@ mod tests {
             read("make the wolves friendly", &t).commands,
             vec![Command::Say("There are no wolves.".into())]
         );
-        let all =
-            |side: &str| json!({"sides": {"creatures": side, "strangers": side, "players": side}});
+        let all = |side: &str| json!({"sides": {"creatures": side, "players": side}});
         assert_eq!(patch_of("make every one my enemy", &t), all("enemy"));
         assert_eq!(patch_of("every one is my friend", &t), all("friend"));
         assert_eq!(patch_of("no one attacks me", &t), all("neutral"));
@@ -15867,11 +15770,11 @@ mod tests {
                 vec![kind("dog", "friend"), kind("spider", "enemy")],
             ),
             (
-                "make the spiders friendly, the dogs neutral and the strangers hostile",
+                "make the spiders friendly, the dogs neutral and the players hostile",
                 vec![
                     kind("spider", "friend"),
                     kind("dog", "neutral"),
-                    Command::Patch(json!({"sides": {"strangers": "enemy"}})),
+                    Command::Patch(json!({"sides": {"players": "enemy"}})),
                 ],
             ),
             ("cancel that", vec![Command::Game(GameOp::Undo)]),
@@ -15918,7 +15821,7 @@ mod tests {
                 kind("bear", "friend"),
                 Command::Patch(json!({
                     "creatures": [{"name": "dog", "side": "neutral"}, {"name": "spider", "side": "neutral"}],
-                    "sides": {"strangers": "neutral", "players": "neutral"}
+                    "sides": {"players": "neutral"}
                 }))
             ]
         );
@@ -15976,7 +15879,6 @@ mod tests {
                 .iter()
                 .all(|k| k.sides == Sides::pure(Side::Neutral))
         );
-        assert_eq!(d.tuning.strangers(), t.strangers());
         assert_eq!(d.tuning.players(), t.players());
         // A kill of a side takes only that side; with a kind or several sides nothing is done.
         let clear = |side| vec![Command::Act(Action::ClearSide(side))];
@@ -16297,11 +16199,11 @@ mod tests {
 
     /// The one-part wishes of `compound_lines_lose_nothing`: each read whole alone, each with a subject of
     /// its own.
-    const ONE_PART: [&str; 60] = [
+    const ONE_PART: [&str; 59] = [
         "make it rain",
         "hide the radar",
         "let me fly",
-        "giant strangers",
+        "giant players",
         "three lives",
         "sound off",
         "make it night",
@@ -16317,7 +16219,6 @@ mod tests {
         "make the dogs faster",
         "give the dogs six legs",
         "make the dogs friendly",
-        "make the strangers friendly",
         "make the players friendly",
         "make me jump higher",
         "make me faster",
@@ -16471,20 +16372,8 @@ mod tests {
                 &["make the dogs faster", "make me faster"],
             ),
             (
-                "make me and the strangers faster",
-                &["make me faster", "make the strangers faster"],
-            ),
-            (
-                "make me, the strangers and the dogs faster",
-                &[
-                    "make me faster",
-                    "make the strangers faster",
-                    "make the dogs faster",
-                ],
-            ),
-            (
-                "give me and the strangers more health",
-                &["give me more health", "give the strangers more health"],
+                "make me and the players bigger",
+                &["make me bigger", "make the players bigger"],
             ),
             // A weapon asked for that is carried already is all its part asks.
             (
@@ -16515,13 +16404,12 @@ mod tests {
 
     /// Wishes of a verb, a thing and a value, each read whole alone: what the parts that lean on them
     /// (`compound_lines_lean`) take from them.
-    const WISHES: [(&str, &str, &str); 21] = [
+    const WISHES: [(&str, &str, &str); 20] = [
         ("make", "the dogs", "purple"),
         ("make", "the dogs", "faster"),
         ("make", "the dogs", "friendly"),
         ("make", "the dogs", "glow"),
         ("make", "the dogs", "giant"),
-        ("make", "the strangers", "friendly"),
         ("make", "the players", "friendly"),
         ("make", "the trees", "red"),
         ("make", "the buildings", "red"),
@@ -16603,7 +16491,7 @@ mod tests {
     #[test]
     fn compound_lines_lean() {
         let t = zoo(&["dog", "bear"]);
-        const THINGS: [&str; 14] = [
+        const THINGS: [&str; 13] = [
             "the stairs",
             "the paving",
             "the dogs",
@@ -16611,7 +16499,6 @@ mod tests {
             "spiders",
             "the clouds",
             "the pets",
-            "the strangers",
             "the players",
             "the trees",
             "the water",
@@ -16787,14 +16674,14 @@ mod tests {
     }
 
     /// A wish about one thing followed by a bare value, a direction word or "make it / them <value>" never
-    /// changes another thing's part of the document, for every pair of creatures, pets, strangers, other
+    /// changes another thing's part of the document, for every pair of creatures, pets, other
     /// players, the city's look, its form, the sky, the trees, the destruction settings, the player's own
     /// settings, the railings (the look's metal group) and a remark about the dogs: the part is about the
     /// thing of the part before, and only that thing's rules read it.
     #[test]
     fn subjects_keep_their_rules() {
         // A wish about each thing, and where its part of the document is.
-        const SUBJECTS: [(&str, &str, &[&str]); 15] = [
+        const SUBJECTS: [(&str, &str, &[&str]); 14] = [
             (
                 "weather",
                 "make it rain",
@@ -16825,16 +16712,6 @@ mod tests {
                 ],
             ),
             ("pets", "give me two pets", &["/settings/pets", "/pet_kind"]),
-            (
-                "strangers",
-                "make the strangers friendly",
-                &[
-                    "/sides/strangers",
-                    "/settings/strangers",
-                    "/settings/stranger_",
-                    "/world/stranger_",
-                ],
-            ),
             (
                 "players",
                 "make the players friendly",
@@ -17060,8 +16937,8 @@ mod tests {
     /// part that says "too" is the wish before said of its own thing and never read as said (no pet more,
     /// no kind added, no kind gone), "their eyes too" is the eyes, a "make them ..." after an add or a spawn
     /// is a change of its own (so the watch tells it), a part about the pets is the pets', a part that names
-    /// nothing is about the thing of the part before (the buildings, the debris of a remark), the strangers
-    /// have no speed, and the destruction wordings "set collapse to zero", "set the smash size to 8" and "it
+    /// nothing is about the thing of the part before (the buildings, the debris of a remark), the players'
+    /// size is theirs, and the destruction wordings "set collapse to zero", "set the smash size to 8" and "it
     /// is time for an earthquake". Of the second round: "the X too" after a remark is part of the remark,
     /// "me too" is the player's, an unread first part is named, and the railings are no creatures'.
     #[test]
@@ -17275,11 +17152,10 @@ mod tests {
                 .and_then(Value::as_f64)
                 > Some(0.0)
         );
-        // The strangers' speed and size are theirs (step 6), never their number.
+        // The players' size is theirs, never their number.
         for (line, at) in [
-            ("make the strangers faster", "/settings/stranger_speed"),
-            ("make the strangers slower", "/settings/stranger_speed"),
-            ("make the strangers bigger", "/settings/stranger_size"),
+            ("make the players bigger", "/settings/rival_size"),
+            ("make the players smaller", "/settings/rival_size"),
         ] {
             let (_, places, acts, r) = after(&["dog"], &[], line);
             assert!(
@@ -17287,16 +17163,9 @@ mod tests {
                 "{line}: {places:?} {r:?}"
             );
         }
-        let (_, places, _, r) = after(&["dog"], &[], "make the dogs slower and the strangers too");
-        assert_eq!(
-            places,
-            ["/settings/creature_speed", "/settings/stranger_speed"],
-            "{r:?}"
-        );
+        let (doc, _, _, r) = after(&["dog"], &[], "more players");
         assert!(r.whole, "{r:?}");
-        let (doc, _, _, r) = after(&["dog"], &[], "more strangers");
-        assert!(r.whole, "{r:?}");
-        assert_eq!(doc.pointer("/settings/strangers"), Some(&json!(1.5)));
+        assert_eq!(doc.pointer("/settings/rivals"), Some(&json!(1.5)));
         // "Them" after the pets is the pets: pet dragons, the dogs stay dogs.
         for (line, kind, pets) in [
             ("give me two pets and make them dragons", "dragon", 2),
@@ -17631,9 +17500,9 @@ mod tests {
                 "make the packs smaller",
             ),
             (
-                "the strangers are too big",
+                "the players are too big",
                 "make them smaller",
-                "make the strangers smaller",
+                "make the players smaller",
             ),
             (
                 "the buildings are too tall",

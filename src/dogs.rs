@@ -3,8 +3,8 @@
 //! `GRACE` seconds after a (re)spawn or new world.
 //! A pack wanders together (each dog steers toward its pack's center and keeps a little apart). When one dog
 //! sees the player (line of sight within `Exposure`), hears a noise the player made (`Noises`: steps,
-//! landings, shots) or a stranger calls (`DogCall`), the whole pack barks and gives chase. Sightings are
-//! shared: when any dog or stranger sees the player, every dog knows it and chases (`Sighting`): while the
+//! landings, shots), the whole pack barks and gives chase. Sightings are
+//! shared: when any dog sees the player, every dog knows it and chases (`Sighting`): while the
 //! player is in sight (and `LIVE` s after) to the player's exact place, then for up to `MEMORY` s to the
 //! place the player was last seen (until a dog has been there and found nothing, then the trail), searching a
 //! path at once and again every `GUIDE_REPLAN` s or when the target moved `GUIDE_MOVE` m. Dogs see at least
@@ -56,8 +56,8 @@
 //! `PACK_NIGHT` dogs instead of one of `PACK_DAY`, stronger, faster, tougher, leap more often, see farther
 //! and chase longer.
 //! Every dog is different (`Traits`): fur color, size and strength (bite damage), health, speed, smartness
-//! (how soon it notices it is stuck, how far and hard it searches a path, how often a stranger's guidance
-//! makes it search anew).
+//! (how soon it notices it is stuck, how far and hard it searches a path, how often new guidance makes it
+//! search anew).
 //! The dogs need not be dogs: a creature is of a kind (`Tuning::kinds`, `creatures::Kind`: a body of any
 //! form, a size from nano to colossal, its own speed, bite, health, sight, smartness, pack size and voice).
 //! Several kinds live at once, a pack is one kind (`spawn_dogs`), pets are the pets' kind; `dress_dogs`
@@ -67,15 +67,13 @@
 //! Sides: every pack rolls a side of its kind's `Sides` (read live, so a changed kind turns its living
 //! creatures over: eyes and radar follow); the tame share makes that share of the would-be enemies neutral.
 //! Enemies are the dogs above. Neutral ones only wander and never see, chase or bite the player. Friends wander
-//! too but hunt the player's enemies they see (enemy creatures, enemy players, enemy strangers within
-//! `FOE_STRANGER` m), come when the player is hunted (every friend pack within `HELP_RANGE` of the player goes
-//! for the attackers within `TROUBLE` m), go for the enemy a friendly stranger calls them to, and never bite the
-//! player. Enemies take on the friends they meet when nearer than the player (pets, friend creatures,
+//! too but hunt the player's enemies they see (enemy creatures, enemy players), come when the player is hunted (every friend pack within `HELP_RANGE` of the player goes
+//! for the attackers within `TROUBLE` m), and never bite the player. Enemies take on the friends they meet when nearer than the player (pets, friend creatures,
 //! friendly players). Each creature chooses its foe every 0.3-0.5 s (`choose_foe`) and bites it with its kind's
-//! bite, reach and size (`Form::fight`); bites on other players and strangers go through `targets::Hits`. A
+//! bite, reach and size (`Form::fight`); bites on other players go through `targets::Hits`. A
 //! neutral or friendly pack the player hits (a friend only with friendly fire) is provoked: enemies for good
 //! (with `provoke` off it runs away for `FLEE_TIME` s); a neutral pack bitten or shot by another fights that
-//! attacker for `GRUDGE` s. A friendly stranger's whistle draws the hunters within `WHISTLE_RANGE` to its spot.
+//! attacker for `GRUDGE` s.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
@@ -96,7 +94,6 @@ use crate::targets::{
     Reaction, Shootable, Side, Sided, Sides, foe, hit_by_player,
 };
 use crate::tuning::{Knob, Tuning};
-use crate::watchers::{DogCall, StrangerHelp, WHISTLE_RANGE};
 
 pub struct DogsPlugin;
 
@@ -536,7 +533,7 @@ fn BARK_EVERY() -> (f32, f32) {
         crate::params::get(crate::params::DOGS_BARK_EVERY_HI),
     )
 }
-/// Dogs see this much farther than strangers notice the player (`Exposure`), and never less than
+/// Dogs see this much farther than the player is noticed (`Exposure`), and never less than
 /// `DOG_MIN_SIGHT` m.
 #[allow(non_snake_case)]
 #[inline]
@@ -581,12 +578,6 @@ fn JUMP_ARC() -> f32 {
 #[inline]
 fn JUMP_COST() -> f32 {
     crate::params::get(crate::params::DOGS_JUMP_COST)
-}
-/// A stranger's call about a noise reaches dogs within this distance of it.
-#[allow(non_snake_case)]
-#[inline]
-fn CALL_RANGE() -> f32 {
-    crate::params::get(crate::params::DOGS_CALL_RANGE)
 }
 /// Shared sightings: the exact place while seen and `LIVE` s after, the last-seen place up to `MEMORY` s;
 /// the path to the target is searched anew every `GUIDE_REPLAN` s or when it moved `GUIDE_MOVE` m.
@@ -875,16 +866,13 @@ struct PackText;
 
 /// How far from the player the watch counts the hostile creatures by kind.
 const INTEL_NEAR: f32 = 60.0;
-/// How far a creature sees a foe (times its sight), and an enemy stranger (a friend's foe) at most; how much
-/// higher or lower a foe may be.
+/// How far a creature sees a foe (times its sight); how much higher or lower a foe may be.
 const FOE_SIGHT: f32 = 30.0;
-const FOE_STRANGER: f32 = 25.0;
 const FOE_LEVEL: f32 = 6.0;
 /// The player is in trouble when something hunts it within `TROUBLE` m: the friend packs within `HELP_RANGE`
-/// of the player come; a friendly stranger's call reaches the friends within `CALLED_FROM` of it.
+/// of the player come.
 const TROUBLE: f32 = 80.0;
 const HELP_RANGE: f32 = 120.0;
-const CALLED_FROM: f32 = 150.0;
 /// A provoked pack with provoking off runs away this long; a neutral pack fights its attacker this long.
 const FLEE_TIME: f32 = 6.0;
 const GRUDGE: f32 = 20.0;
@@ -1116,7 +1104,7 @@ struct Form {
     pitch: f32,
     paws: bool,
     hover: f32,
-    /// How hard its bites hit other creatures, players and strangers: its body's real size against a dog
+    /// How hard its bites hit other creatures and players: its body's real size against a dog
     /// (`Extent::bulk`: a bear of size 1 bites harder than a rat of size 1; big ones kill small ones fast).
     fight: f32,
     /// Where its size stands between mini (−1) and huge (1), a creature of size 1 at 0 (`tier`): what its
@@ -1266,7 +1254,7 @@ fn pack_gap(extent: &creatures::Extent, scale: f32) -> f32 {
     (extent.span.max(extent.reach) * scale / DOG_REACH).clamp(0.1, 40.0)
 }
 
-/// A bite of a huge creature on another creature, player or stranger: more than anybody's health.
+/// A bite of a huge creature on another creature or player: more than anybody's health.
 const KILL: f32 = 1.0e6;
 
 /// The scale a creature is drawn and measured in stays in here, whatever its own size, its kind's and the
@@ -1345,7 +1333,7 @@ pub(crate) struct Dog {
     /// What it is now (`dress_dogs`), and whether the player provoked it (an enemy for good).
     role: Role,
     provoked: bool,
-    /// The creature, stranger or player it fights, and the time until it chooses again; a neutral pack's
+    /// The creature or player it fights, and the time until it chooses again; a neutral pack's
     /// attacker and the seconds it still fights it; seconds left running away from the player.
     foe: Option<Entity>,
     foe_in: f32,
@@ -2961,7 +2949,6 @@ fn run_dogs(
     level: Res<Level>,
     exposure: Res<Exposure>,
     (trail, noises): (Res<Trail>, Res<Noises>),
-    mut call: ResMut<DogCall>,
     mut player: Single<(&mut Player, &Transform)>,
     mut dogs: Query<
         (Entity, &mut Dog, &mut Transform, &Children, &mut Shootable),
@@ -2984,10 +2971,9 @@ fn run_dogs(
     ),
     mut pack_text: Single<&mut Text, With<PackText>>,
     mut commands: Commands,
-    (others, mut hits, help, mut rally, mut answered, escort, bands): (
+    (others, mut hits, mut rally, mut answered, escort, bands): (
         Query<(Entity, &Transform, &Sided), (Without<Dog>, Without<Killed>, Without<Player>)>,
         ResMut<Hits>,
-        Res<StrangerHelp>,
         ResMut<Rally>,
         Local<u32>,
         Res<crate::escort::Escort>,
@@ -3003,7 +2989,6 @@ fn run_dogs(
     let (player, camera) = &mut *player;
     let eye = camera.translation;
     let feet = player.feet();
-    let called = call.0.take();
     // A player flying out of reach is waited for below, as one on a rope.
     let ends = player
         .rope
@@ -3018,7 +3003,7 @@ fn run_dogs(
     let silent = director.style == Style::Stalkers;
     let barking = tuning.get(Knob::Barking);
     let (provoke, friendly_fire) = (tuning.on(Knob::Provoke), tuning.on(Knob::FriendlyFire));
-    // Everything alive that takes sides (creatures, strangers, other players): who, where, its group and side,
+    // Everything alive that takes sides (creatures, other players): who, where, its group and side,
     // whether it hunts the player. Foes are chosen from these.
     let mut beings: Vec<(Entity, Vec3, Group, Side, bool)> = others
         .iter()
@@ -3045,13 +3030,12 @@ fn run_dogs(
             tf.rotation = rest;
         }
     }
-    // Pass 1: who sees, hears or is called; the pack follows its first alerted dog.
+    // Pass 1: who sees or hears; the pack follows its first alerted dog.
     let mut pack_alert: HashMap<u32, (Vec3, bool)> = HashMap::new();
     let mut pack_pos: HashMap<u32, (Vec3, f32)> = HashMap::new();
     let mut positions: Vec<Vec3> = Vec::new();
     let mut members: Vec<(u32, Vec3, bool)> = Vec::new();
-    // A stranger that sees the player counts as a sighting too.
-    let mut seen_now = called.is_some_and(|c| c.2);
+    let mut seen_now = false;
     // Per pack: (health share sum, smartness sum, night sum, start size, knows), tracker (lowest slot, place).
     let mut stats: HashMap<u32, (f32, f32, f32, u32, bool)> = HashMap::new();
     let mut trackers: HashMap<u32, (u32, Vec3)> = HashMap::new();
@@ -3144,14 +3128,11 @@ fn run_dogs(
             .filter(|n| n.0.distance(pos) < n.1)
             .map(|n| n.0)
             .next();
-        let called_here = called
-            .filter(|&(_, from, seen)| !seen && from.distance(pos) < CALL_RANGE())
-            .map(|c| c.0);
         seen_now |= dog.sees;
         let alert = if dog.sees {
             Some((feet, true))
         } else {
-            heard.or(called_here).map(|p| (p, false))
+            heard.map(|p| (p, false))
         };
         if let Some(a) = alert {
             let e = pack_alert.entry(dog.pack).or_insert(a);
@@ -3194,7 +3175,6 @@ fn run_dogs(
         .filter(|b| b.3 == Side::Enemy && b.4 && b.1.distance(feet) < TROUBLE)
         .map(|b| (b.0, b.1))
         .collect();
-    let whistle = help.whistle.map(|w| w.0);
 
     // Packs: center, size, spread, nearest dog to the player; a spread-out chasing pack gathers first.
     let mut packs: HashMap<u32, (Vec3, u32, f32, f32, bool)> = HashMap::new();
@@ -3310,19 +3290,10 @@ fn run_dogs(
                 dog.grudge = None;
             }
         }
-        // Its foe: kept while it lives, chosen again every few tenths of a second; a friendly stranger's
-        // call sends the friends near it to the enemy it saw.
+        // Its foe: kept while it lives, chosen again every few tenths of a second.
         if dog.foe.is_some_and(|f| !where_is.contains_key(&f)) {
             dog.foe = None;
             dog.foe_in = 0.0;
-        }
-        if let Some((enemy, _, from)) = help.call
-            && role == Role::Friend
-            && from.distance(pos) < CALLED_FROM
-            && where_is.contains_key(&enemy)
-        {
-            dog.foe = Some(enemy);
-            dog.foe_in = 3.0;
         }
         dog.foe_in -= dt;
         if !pet && dog.foe_in <= 0.0 {
@@ -3449,9 +3420,6 @@ fn run_dogs(
                         .map(|k| (k.0, k.1, true))
                 })
         };
-        // Drawn off by a friendly stranger's whistle: an enemy hunting the player runs to its spot.
-        let whistled = whistle
-            .filter(|w| role == Role::Enemy && enemy.is_none() && w.distance(pos) < WHISTLE_RANGE);
         // A pet is always on the go, and so is a friend the player called; any creature with a foe goes for
         // it (barking when it starts).
         if (pet || rallied || enemy.is_some()) && matches!(dog.mode, Mode::Wander { .. }) {
@@ -3605,14 +3573,10 @@ fn run_dogs(
                     || live
                     || remembered.is_some()
                     || on_rope.is_some()
-                    || enemy.is_some()
-                    || whistled.is_some();
+                    || enemy.is_some();
                 let target = if let Some((_, foe, _)) = enemy {
                     dog.crumb = None;
                     foe
-                } else if let Some(spot) = whistled {
-                    dog.crumb = None;
-                    spot
                 } else if pet {
                     dog.crumb = None;
                     pet_post.unwrap_or(feet)
@@ -3669,8 +3633,8 @@ fn run_dogs(
                         .map_or(Vec3::new(p.x, feet.y, p.z), |h| top - Vec3::Y * h.0)
                 };
                 let post: Option<(Vec3, bool)> = match strategy {
-                    // Fighting a foe or drawn off by a whistle: no post.
-                    _ if enemy.is_some() || whistled.is_some() || rallied => None,
+                    // Fighting a foe: no post.
+                    _ if enemy.is_some() || rallied => None,
                     Some(Strategy::Siege) if !is_tracker => {
                         let k = dog.slot.0 as f32;
                         let a =
@@ -4357,8 +4321,8 @@ fn choose_foe(c: &Chooser) -> Option<Entity> {
     }
 }
 
-/// The nearest foe of a creature it sees within its sight and nearer than `limit` (enemy strangers within
-/// `FOE_STRANGER`, nothing far above or below); of the three nearest the first in view. An enemy goes only
+/// The nearest foe of a creature it sees within its sight and nearer than `limit` (nothing far above or
+/// below); of the three nearest the first in view. An enemy goes only
 /// for the player's friends: other enemies (enemy players) it bites only when they stand next to it, as
 /// before.
 fn seen_foe(c: &Chooser, limit: f32) -> Option<Entity> {
@@ -4369,13 +4333,8 @@ fn seen_foe(c: &Chooser, limit: f32) -> Option<Entity> {
         .filter(|b| {
             b.0 != c.me && foe(me, (b.2, b.3)) && (c.role != Role::Enemy || b.3 == Side::Friend)
         })
-        .map(|b| (b.0, b.1, b.1.distance(c.pos), b.2))
-        .filter(|(_, p, d, group)| {
-            *d < c.sight.min(limit)
-                && (p.y - c.pos.y).abs() < FOE_LEVEL
-                && (*group != Group::Stranger || *d < FOE_STRANGER)
-        })
-        .map(|(e, p, d, _)| (e, p, d))
+        .map(|b| (b.0, b.1, b.1.distance(c.pos)))
+        .filter(|(_, p, d)| *d < c.sight.min(limit) && (p.y - c.pos.y).abs() < FOE_LEVEL)
         .collect();
     near.sort_by(|a, b| a.2.total_cmp(&b.2));
     near.iter()
@@ -5043,7 +5002,7 @@ mod tests {
         );
     }
 
-    /// Foes: a friend takes on the nearest enemy it sees (an enemy stranger only near), the attackers of
+    /// Foes: a friend takes on the nearest enemy it sees, the attackers of
     /// the player first when it is near the player; an enemy a friend only when that is nearer than the
     /// player; a neutral only its attacker; nothing it does not see.
     #[test]
@@ -5053,8 +5012,8 @@ mod tests {
         let beings = vec![
             (e(1), at(10.0), Group::Creature, Side::Enemy, false),
             (e(2), at(2.0), Group::Creature, Side::Neutral, false),
-            (e(3), at(-8.0), Group::Stranger, Side::Enemy, false),
-            (e(4), at(-28.0), Group::Stranger, Side::Enemy, false),
+            (e(3), at(-8.0), Group::Creature, Side::Enemy, false),
+            (e(4), at(-28.0), Group::Creature, Side::Enemy, false),
             (e(5), at(6.0), Group::Creature, Side::Friend, false),
             (e(6), at(-12.0), Group::Player, Side::Enemy, true),
             (e(9), at(0.0), Group::Creature, Side::Friend, false),
@@ -5072,13 +5031,13 @@ mod tests {
             attackers: &[],
             sees: &all,
         };
-        // A friend far from the player: the nearest enemy in view (the stranger at 8 m), not the neutral.
+        // A friend far from the player: the nearest enemy in view (the one at 8 m), not the neutral.
         assert_eq!(choose_foe(&base), Some(e(3)));
-        // Not seeing the stranger, the next one.
-        let no_stranger = |p: Vec3| p.x > -9.0 && p.x != -8.0;
+        // Not seeing that one, the next one.
+        let not_it = |p: Vec3| p.x > -9.0 && p.x != -8.0;
         assert_eq!(
             choose_foe(&Chooser {
-                sees: &no_stranger,
+                sees: &not_it,
                 ..base
             }),
             Some(e(1))

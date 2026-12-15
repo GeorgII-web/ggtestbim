@@ -1,33 +1,16 @@
-# Step 6 (everything else), part 1b: strangers, other players, lights, artifacts, sound, the screen and the director
-# by the agent's answers. Giant red strangers with blue eyes, giant other players, a red flashlight at night, blue
+# Step 6 (everything else), part 1b: other players, lights, artifacts, sound, the screen and the director
+# by the agent's answers. Giant other players, a red flashlight at night, blue
 # light sticks, green artifacts, the HUD parts hidden and shown, a wide field of view (the optic's zoom on top),
 # the volume and the voice, a fixed dogs' style; undo; save / new game / load.
 say arrange scene one
-agent {"params": {"dogs_grace": 0, "watchers_spawn_every_lo": 0.5, "watchers_spawn_every_hi": 1, "rivals_spawn_every": 0.5}, "settings": {"god_mode": true, "creature_packs": 0}, "say": "Quiet streets."}
+agent {"params": {"dogs_grace": 0, "rivals_spawn_every": 0.5}, "settings": {"god_mode": true, "creature_packs": 0}, "say": "Quiet streets."}
 expect Quiet streets.
-expect-doc /settings/stranger_size 1
 expect-doc /settings/field_of_view 75
 expect-count fov = 75
 
-# Giant red strangers with blue eyes; one looked at from above and off.
-say arrange scene two
-agent {"set": {"stranger_size": 3, "stranger_speed": 1.5, "stranger_health": 2, "strangers": 3}, "world": {"stranger_color": "red", "stranger_eyes": "blue"}, "say": "Giants."}
-expect Giants.
-expect-doc /world/stranger_color "red"
-expect-doc /world/stranger_eyes "blue"
-expect-doc /settings/stranger_size 3
-tp 60 0.5 30
-wait 8
-expect-count strangers >= 1
-tp-to stranger
-shot s-giant-stranger
-wait 2
-tp-to stranger
-shot s-giant-stranger-2
-
 # Giant other players, all enemies, looked at from above and off.
 say arrange scene three
-agent {"set": {"rival_size": 3, "rivals": 3, "strangers": 0}, "say": "Giant soldiers."}
+agent {"set": {"rival_size": 3, "rivals": 3}, "say": "Giant soldiers."}
 expect Giant soldiers.
 expect-doc /settings/rival_size 3
 wait 8
@@ -38,7 +21,7 @@ wait 3
 tp-to rival
 shot s-giant-rival-2
 say arrange scene four
-agent {"set": {"rivals": 0, "rival_size": 1, "stranger_size": 1}, "say": "Gone."}
+agent {"set": {"rivals": 0, "rival_size": 1}, "say": "Gone."}
 expect Gone.
 
 # A red, brighter flashlight and blue light sticks at night.
@@ -109,10 +92,10 @@ expect-doc /world/director "hunters"
 # Saved with the game; a new game is as designed; loading brings it back.
 say save game as world colours
 say new game
-expect-doc /world/stranger_color "natural"
+expect-doc /world/flashlight_color "natural"
 expect-doc /settings/radar_range 60
 say load game world colours
-expect-doc /world/stranger_color "red"
+expect-doc /world/flashlight_color "red"
 expect-doc /world/director "hunters"
 expect-doc /world/light_stick_color "blue"
 expect-doc /settings/voice false

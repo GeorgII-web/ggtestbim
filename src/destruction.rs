@@ -7,16 +7,16 @@
 //! Damage and push fall off with the distance (`falloff`: full within `CORE` of the radius, none beyond
 //! `REACH` times it) and stop behind solid cover (one line-of-sight test). The player is hurt (`Player::hurt`,
 //! god mode holds; the player's own blasts only with the self-damage setting) and knocked back and up;
-//! creatures, strangers and other players lose hit points (`Killed` at 0; the player's blast sets
+//! creatures and other players lose hit points (`Killed` at 0; the player's blast sets
 //! `Shootable::hurt_by`, so a neutral pack that survives it is provoked by the sides' rules); friends and pets
-//! only with friendly fire. Creatures, strangers and other players are thrown up and away (`Thrown`: a flight
+//! only with friendly fire. Creatures and other players are thrown up and away (`Thrown`: a flight
 //! under gravity, stopped by walls, a hard landing hurts; their own moves wait until they land), less the
 //! bigger they are; the player is thrown up and away too (`Player::push`). Whoever stands where the ground
 //! was cut away or fell (`WorldCut`) falls the same way (`fall_in`; not a creature on a wall or mid-leap,
 //! nor another player on a rope).
 //! Props in the hole break into debris of their colours. Each blast shows a flash of light, a blocky fireball of unlit
 //! boxes that fades in `FIRE_LIFE` s, grey dust (none with the debris amount at 0), shakes the camera by
-//! distance, booms (`Sfx::Boom`, pitch by size) and is heard by creatures and strangers (`Noises`, `HEAR` m).
+//! distance, booms (`Sfx::Boom`, pitch by size) and is heard by creatures and other players (`Noises`, `HEAR` m).
 //! Debris: few chunky boxes (`DEBRIS_SIZE`, at most `DEBRIS_PER_BLAST` a blast, coloured with the material they came from: the palette's shared
 //! materials and cube, nothing new per piece) thrown out of a blast's hole and of falling groups that break
 //! (`level::Crumbled`). Each is a point with a box shape (`Piece`, `step`): gravity from the gravity setting,
@@ -104,11 +104,11 @@ const BLASTS_PER_FRAME: usize = 3;
 /// Damage and push are full within this share of the radius and none beyond `REACH` times it.
 const CORE: f32 = 0.3;
 const REACH: f32 = 2.0;
-/// Hit points a blast of power 1 takes at its core (a stranger has 60, a dog about 40-110).
+/// Hit points a blast of power 1 takes at its core (a dog has about 40-110).
 const DAMAGE: f32 = 120.0;
 /// Push at the core of a blast of power 1, m/s.
 const PUSH: f32 = 18.0;
-/// How far a blast is heard by creatures and strangers, m.
+/// How far a blast is heard by creatures and other players, m.
 const HEAR: f32 = 150.0;
 /// Debris pieces per cubic metre cut away, and at most per blast (both times the debris setting): few and
 /// chunky, so their flight stays cheap however many blasts go off.
@@ -744,7 +744,7 @@ struct Shake(f32);
 #[derive(Component)]
 struct Bit;
 
-/// A creature, stranger or other player in the air: thrown by a blast or a hit, or falling where the ground
+/// A creature or other player in the air: thrown by a blast or a hit, or falling where the ground
 /// went; its speed, m/s. Its own moves wait until it lies still again.
 #[derive(Component)]
 pub(crate) struct Thrown(pub(crate) Vec3);
@@ -1273,7 +1273,7 @@ fn blast(
                 player.push(dir * push);
             }
         }
-        // Creatures, strangers and other players.
+        // Creatures and other players.
         for (e, tf, mut s, sided, pet) in &mut things {
             let at = s.center(tf.translation);
             let dist = at.distance(b.center);
@@ -2003,7 +2003,7 @@ fn throw(
     }
 }
 
-/// Where the world was cut or fell away (`WorldCut`), a creature, stranger or other player with no ground
+/// Where the world was cut or fell away (`WorldCut`), a creature or other player with no ground
 /// under its feet any more falls (`Thrown`), but one holding on by itself (on a wall, mid-leap, on a rope).
 #[allow(clippy::type_complexity)]
 fn fall_in(

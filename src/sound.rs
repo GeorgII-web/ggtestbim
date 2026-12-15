@@ -1,10 +1,10 @@
 //! Sound, all synthesized at startup (no audio files): running footsteps (walking and crouching are silent), pistol shot, dry fire, reload, bullet
-//! hits, a figure's death cry, a stranger's whistle, blasts (a boom) and collapses (a rumble). Other modules queue one-shot sounds in `SoundQueue` (with a
+//! hits, a figure's death cry, blasts (a boom) and collapses (a rumble). Other modules queue one-shot sounds in `SoundQueue` (with a
 //! world position for spatial ones, and a pitch for the voices of small and huge creatures: the playback
 //! speed); this module plays them and steps the player's feet by distance walked.
 //! Spatial sounds use `SPATIAL_SCALE`: rodio's gain falls as 1 / (scaled distance)^2, so at 0.12 a sound is
 //! full up to about 8 m and a ninth as loud at 25 m.
-//! `Noises` carries the player's steps and shots to dogs and strangers (how far each one carries).
+//! `Noises` carries the player's steps and shots to the creatures (how far each one carries).
 //! The weather (`weather`) has two loops that always play, silent in clear weather: a rain hiss (rain, hail
 //! and storm) and a wind (snow, meteors and storm), each as loud as the weather is strong and quieter under a roof
 //! (`weather::Shelter`); a storm's thunder is a one-shot (`Sfx::Thunder`). The volume setting
@@ -117,8 +117,6 @@ pub enum Sfx {
     Yelp,
     Hurt,
     Switch,
-    /// A friendly stranger's whistle that draws the hunters off.
-    Whistle,
     /// A blast: a low boom with noise (pitched by its size).
     Boom,
     /// A collapse: a long low rumble of falling masonry.
@@ -143,7 +141,7 @@ impl SoundQueue {
     }
 }
 
-/// Noises the player makes, for dogs and strangers to hear: where, how far it carries (m), age (s).
+/// Noises the player makes, for the creatures to hear: where, how far it carries (m), age (s).
 /// Kept for a few frames so every listener sees each one whatever the system order.
 #[derive(Resource)]
 pub struct Noises(pub Vec<(Vec3, f32, f32)>);
@@ -194,7 +192,6 @@ struct Sounds {
     yelp: Handle<Synth>,
     hurt: Handle<Synth>,
     switch: Handle<Synth>,
-    whistle: Handle<Synth>,
     boom: Handle<Synth>,
     rumble: Handle<Synth>,
     thunder: Handle<Synth>,
@@ -258,7 +255,6 @@ fn setup_sounds(mut commands: Commands, mut synths: ResMut<Assets<Synth>>) {
         yelp: add(yelp()),
         hurt: add(hurt()),
         switch: add(switch()),
-        whistle: add(whistle()),
         boom: add(boom()),
         rumble: add(rumble()),
         thunder: add(thunder()),
@@ -338,7 +334,6 @@ fn play_queue(
             Sfx::Yelp => sounds.yelp.clone(),
             Sfx::Hurt => sounds.hurt.clone(),
             Sfx::Switch => sounds.switch.clone(),
-            Sfx::Whistle => sounds.whistle.clone(),
             Sfx::Boom => sounds.boom.clone(),
             Sfx::Rumble => sounds.rumble.clone(),
             Sfx::Thunder => sounds.thunder.clone(),
@@ -359,7 +354,7 @@ fn play_queue(
 }
 
 /// A soft step sound every running stride (walking and crouching are silent to the player) and on landing;
-/// every step is a `Noises` event for the dogs and strangers either way.
+/// every step is a `Noises` event for the creatures either way.
 fn footsteps(
     time: Res<Time>,
     player: Single<&Player>,
@@ -627,30 +622,6 @@ fn hurt() -> Vec<f32> {
 fn switch() -> Vec<f32> {
     let mut rng = Rng(0x5117);
     click(&mut rng, len(0.04), 0.0, 3500.0)
-}
-
-/// A stranger's whistle: two bright notes, the second sliding up.
-fn whistle() -> Vec<f32> {
-    let n = len(0.7);
-    let mut phase = 0.0f32;
-    (0..n)
-        .map(|i| {
-            let t = i as f32 / RATE as f32;
-            let (hz, start) = if t < 0.25 {
-                (1900.0, 0.0)
-            } else {
-                (2000.0 + 900.0 * ((t - 0.3) / 0.4).clamp(0.0, 1.0), 0.3)
-            };
-            phase += std::f32::consts::TAU * hz / RATE as f32;
-            let k = t - start;
-            let env = if (0.25..0.3).contains(&t) {
-                0.0
-            } else {
-                (k / 0.02).min(1.0) * (1.0 - k / if start > 0.0 { 0.4 } else { 0.25 }).max(0.0)
-            };
-            phase.sin() * env
-        })
-        .collect()
 }
 
 /// A blast (1.6 s): a crack of white noise, a roar of low-passed noise and a boom sliding down from 70 Hz,

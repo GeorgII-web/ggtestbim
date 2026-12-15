@@ -20,7 +20,7 @@
 //! a grenade bounces and blasts on its fuse, on a body, or at rest without a fuse. A beam is one ray every
 //! frame while held (damage per second; effects, ammo and blasts once per pulse), drawn as a thin unlit
 //! glowing box from the muzzle to its end. Melee strikes the nearest body within its range in front.
-//! Hits: strangers, creatures and other players (`Shootable`) lose hit points, `Killed` at 0 (the hit one knows
+//! Hits: creatures and other players (`Shootable`) lose hit points, `Killed` at 0 (the hit one knows
 //! the player hit it: a neutral pack is provoked); dark red bits spray; shots pass pets and friends unless
 //! friendly fire is on (a healing weapon hits only friends and pets). A weapon's effect (`arsenal::Effect`)
 //! goes to the owning module as `targets::Struck` (befriend, enrage, resize, heal); push and knockback throw
@@ -95,7 +95,7 @@ impl Plugin for WeaponPlugin {
     }
 }
 
-/// Hit points a pistol bullet takes (a stranger has 60, a dog about 20-175).
+/// Hit points a pistol bullet takes (a dog has about 20-175).
 #[allow(non_snake_case)]
 #[inline]
 pub(crate) fn PISTOL_DAMAGE() -> f32 {
@@ -1112,7 +1112,7 @@ fn strike(
         c.commands.entity(e).insert(Killed::by_player());
         c.profile.kills += 1.0;
         let cry = match s.kind {
-            Kind::Stranger | Kind::Rival => Sfx::Kill,
+            Kind::Rival => Sfx::Kill,
             Kind::Dog | Kind::Pet => Sfx::Yelp,
         };
         c.sound.play(cry, Some(at), 1.0);

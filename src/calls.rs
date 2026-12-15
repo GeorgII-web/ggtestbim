@@ -1,6 +1,5 @@
 //! Things on call (`commands::Action::Call` and `Action::Clear`, carried out by the watch): other players of a
-//! side, strangers, artifacts and light sticks brought in front of the player now, and all strangers or
-//! other players taken away. `Calls` is the queue between the watch and the modules that own
+//! side, artifacts and light sticks brought in front of the player now, and all other players taken away. `Calls` is the queue between the watch and the modules that own
 //! the things: an order says at once how many come (at most `CALL_MOST` a call, as many as `Thing::most` less
 //! the living ones and those ordered before leave room for), the owning module makes them in its own system
 //! the next frame (`take`) and notes every frame how many of its things live (`note`). Cleared things are gone
@@ -28,7 +27,6 @@ pub(crate) const CALL_MOST: u32 = 30;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Thing {
     Players,
-    Strangers,
     Artifacts,
     Sticks,
 }
@@ -42,20 +40,18 @@ impl Thing {
     pub(crate) fn most(self) -> u32 {
         match self {
             Thing::Players => 24,
-            Thing::Strangers => 12,
             Thing::Artifacts => 100,
             Thing::Sticks => 40,
         }
     }
 
-    /// The thing by a word of the agent's ("players", "soldiers", "stranger", "artifact", "light sticks").
+    /// The thing by a word of the agent's ("players", "soldiers", "artifact", "light sticks").
     pub(crate) fn from_word(word: &str) -> Option<Thing> {
         let w = word.trim().to_lowercase().replace(['_', '-'], " ");
         let w = w.trim_end_matches('s');
         Some(match w {
             "player" | "rival" | "soldier" | "other player" | "people" | "person"
             | "enemy player" | "friendly player" => Thing::Players,
-            "stranger" | "watcher" => Thing::Strangers,
             "artifact" | "artefact" => Thing::Artifacts,
             "light stick" | "stick" | "lightstick" | "glow stick" | "glowstick" => Thing::Sticks,
             _ => return None,
@@ -66,7 +62,6 @@ impl Thing {
     pub(crate) fn names(self) -> (&'static str, &'static str) {
         match self {
             Thing::Players => ("other player", "other players"),
-            Thing::Strangers => ("stranger", "strangers"),
             Thing::Artifacts => ("artifact", "artifacts"),
             Thing::Sticks => ("light stick", "light sticks"),
         }
@@ -74,7 +69,7 @@ impl Thing {
 
     /// It takes a side when called.
     pub(crate) fn sided(self) -> bool {
-        matches!(self, Thing::Players | Thing::Strangers)
+        self == Thing::Players
     }
 }
 
@@ -82,11 +77,11 @@ impl Thing {
 #[derive(Resource, Default)]
 pub(crate) struct Calls {
     /// Orders not made yet: how many, of which side (None: as the settings roll), per thing.
-    orders: [Vec<(u32, Option<Side>)>; 4],
+    orders: [Vec<(u32, Option<Side>)>; 3],
     /// Clearing asked for, per thing.
-    clear: [bool; 4],
+    clear: [bool; 3],
     /// How many live, as the owning module noted it last.
-    living: [u32; 4],
+    living: [u32; 3],
     /// Where the artifacts lie now (noted every frame by `artifacts`).
     pub(crate) lying: Vec<Vec3>,
 }
@@ -183,9 +178,9 @@ mod tests {
         assert_eq!(c.order(Thing::Players, 3, Some(Side::Enemy)), 3);
         assert_eq!(c.clear(Thing::Players), 0);
         assert_eq!(c.take(Thing::Players), (true, Vec::new()));
-        c.note(Thing::Strangers, 12);
-        assert_eq!(c.order(Thing::Strangers, 2, None), 0);
-        assert_eq!(c.clear(Thing::Strangers), 12);
+        c.note(Thing::Players, 24);
+        assert_eq!(c.order(Thing::Players, 2, None), 0);
+        assert_eq!(c.clear(Thing::Players), 24);
         assert_eq!(Thing::from_word("Soldiers"), Some(Thing::Players));
         assert_eq!(Thing::from_word("light_sticks"), Some(Thing::Sticks));
         assert_eq!(Thing::from_word("dragons"), None);

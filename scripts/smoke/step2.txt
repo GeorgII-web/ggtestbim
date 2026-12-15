@@ -1,12 +1,11 @@
 # Step 2 (sides). Part 1: sides in the world, set through the agent's answers. Part 2 (below): the same by
 # typed lines the rules read, spawns with a side, the call for friends, undo and redo. Kinds turn over live, friends fight enemies, neutrals are provoked by a hit, friendly fire, the
-# strangers' and the other players' sides, the document, save / load, reset.
+# other players' sides, the document, save / load, reset.
 say arrange the sides
-agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet streets."}
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Quiet streets."}
 expect-doc /settings/provoke true
 expect-doc /settings/friendly_fire false
 expect-doc /settings/rival_neutral_share 0
-expect-doc /sides/strangers "enemy"
 expect-doc /creatures/kinds/0/side "enemy"
 tp 60 0.5 30
 look 90 0
@@ -117,19 +116,6 @@ shot three-sides
 say kill all creatures
 expect-count bodies = 0
 
-# The strangers: neutral ones, then friends; the document keeps them.
-say arrange the sides
-agent {"settings": {"strangers": 3}, "sides": {"strangers": "neutral"}, "say": "Neutral strangers."}
-expect-doc /sides/strangers "neutral"
-wait 25
-expect-count neutrals:strangers >= 1
-expect-count enemies:strangers = 0
-say arrange the sides
-agent {"sides": {"strangers": "friend"}, "say": "Friendly strangers."}
-expect Friendly strangers.
-wait 15
-expect-count friends:strangers >= 1
-
 # The other players: all neutral, then turned over live to friends.
 say arrange the sides
 agent {"settings": {"rivals": 2}, "sides": {"players": "neutral"}, "say": "Neutral players."}
@@ -147,31 +133,25 @@ dump
 
 # Saved and loaded with the game; a new game puts the design back.
 say arrange the sides
-agent {"creatures": [{"name": "dog", "side": "neutral"}], "sides": {"strangers": "friend"}, "say": "Set."}
+agent {"creatures": [{"name": "dog", "side": "neutral"}], "sides": {"players": "friend"}, "say": "Set."}
 say save game as sided world
 expect Saved
 say new game
-expect-doc /sides/strangers "enemy"
 expect-doc /creatures/kinds/0/side "enemy"
 expect-doc /settings/rival_enemy_share 0.6
 expect-doc /settings/rival_neutral_share 0
 say load game sided world
-expect-doc /sides/strangers "friend"
 expect-doc /creatures/kinds/0/side "neutral"
 expect-doc /settings/rival_enemy_share 0
 say reset everything
-expect-doc /sides/strangers "enemy"
 expect-doc /creatures/kinds/0/side "enemy"
 expect-doc /settings/provoke true
 
-# Part 2: sides by typed lines (the rules, no AI). Quiet streets, three strangers to see the sides of.
+# Part 2: sides by typed lines (the rules, no AI). Quiet streets.
 say arrange the stage
-agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 3, "creature_packs": 0}, "say": "Stage set."}
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 tp 60 0.5 30
 look 90 0
-say make the strangers friendly
-expect Done. The strangers are on your side now.
-expect-doc /sides/strangers "friend"
 
 # A kind by voice, live: enemies, friends, neutral, enemies again, a mix.
 say spawn five spiders
@@ -238,14 +218,6 @@ say kill all creatures
 expect-count bodies = 0
 look 90 0
 
-# The strangers turned friendly at the start: the new ones are on the player's side.
-expect-count friends:strangers >= 1
-say strangers leave me alone
-expect Done. The strangers are neutral now.
-expect-doc /sides/strangers "neutral"
-say the watchers are on my side
-expect-doc /sides/strangers "friend"
-
 # The other players by voice, live.
 say arrange the players
 agent {"settings": {"rivals": 2}, "say": "Players."}
@@ -280,13 +252,11 @@ expect-count bodies = 0
 # Everyone at once: friends, peace, war; the switches.
 say everyone is my friend
 expect Done. Everyone is your friend now.
-expect-doc /sides/strangers "friend"
 expect-doc /creatures/kinds/0/side "friend"
 expect-doc /settings/rival_enemy_share 0
 say world peace
 expect Done. Everyone is neutral now
 expect-doc /settings/rival_neutral_share 1
-expect-doc /sides/strangers "neutral"
 say war
 expect Done. Everyone is your enemy now.
 expect-doc /settings/rival_enemy_share 1
@@ -302,18 +272,18 @@ expect-doc /settings/provoke true
 say friendly fire off
 expect-doc /settings/friendly_fire false
 say who is on my side?
-expect Against you: the strangers
+expect Against you: the other players
 
 # (The dogs come by themselves no more: their packs are off, so they are on no side.)
 
 # Undo and redo: a misread line is easy to take back.
 say make the dogs neutral
 expect-doc /creatures/kinds/0/side "neutral"
-say make the strangers friendly
-expect-doc /sides/strangers "friend"
+say make the players friendly
+expect-doc /settings/rival_enemy_share 0
 say undo
-expect Undone: the strangers are your enemies now.
-expect-doc /sides/strangers "enemy"
+expect Undone: the share of enemy players is 100 percent.
+expect-doc /settings/rival_enemy_share 1
 expect-doc /creatures/kinds/0/side "neutral"
 say take that back
 expect-doc /creatures/kinds/0/side "enemy"
@@ -341,31 +311,24 @@ expect Bears for you.
 expect-count friends:bear = 3
 say everyone is my friend
 agent {"sides": {"everyone": "friendly"}, "say": "Peace."}
-expect-doc /sides/strangers "friend"
 expect-doc /settings/rival_enemy_share 0
 say take that back
 agent {"undo": true, "say": "Taken back."}
 expect Taken back.
-expect-doc /sides/strangers "enemy"
 say kill all creatures
 expect-count bodies = 0
 
 # Saved and loaded with the game by voice; a new game puts the design back.
 say make the dogs friendly
-say make the strangers neutral
 say half of the players are neutral
 say save game as voice sides
 expect Saved
 say new game
 expect-doc /creatures/kinds/0/side "enemy"
-expect-doc /sides/strangers "enemy"
 expect-doc /settings/rival_neutral_share 0
 say load game voice sides
 expect-doc /creatures/kinds/0/side "friend"
-expect-doc /sides/strangers "neutral"
 expect-doc /settings/rival_neutral_share 0.5
-say undo
-expect-doc /sides/strangers "enemy"
 say reset everything
 expect-doc /creatures/kinds/0/side "enemy"
 dump

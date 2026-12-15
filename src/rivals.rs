@@ -5,10 +5,10 @@
 //! player's bullets pass it unless friendly fire is on). Its side shows on its armband and gloves: green a
 //! friend, yellow neutral, red an enemy. The sides are read live (`rival_side`), so a changed
 //! share turns rivals over. Whom a rival shoots is `targets::foe` (enemies and friends fight each other,
-//! enemy players also shoot creatures and strangers, nobody shoots neutrals); a friend takes on the hostile
+//! enemy players also shoot creatures, nobody shoots neutrals); a friend takes on the hostile
 //! creatures that hunt the player first. A neutral one shoots only what attacked it (a grudge for `GRUDGE`
 //! s); shot by the player, it and the neutral players within `PROVOKE_NEAR` turn enemies for good (with
-//! `provoke` off they run for cover). Friendly players go for an enemy a friendly stranger calls them to.
+//! `provoke` off they run for cover).
 //! Tactics (`tactics`): each weighs its side's power near it against the foes' (`stance`): too weak, or
 //! nothing to gain, it avoids the fight (hides in a building or behind walls, holds fire unless the foe
 //! comes within `HIDE_SHOOT`); hit in the open it ducks into cover (else back and aside) for
@@ -22,7 +22,7 @@
 //! - in the enemy squad: the squad's order (`plan_squad`: surround the player from evenly spread slots at a
 //!   ring that closes in, siege when the player is indoors (one breaches, the rest hold the ring), regroup
 //!   when the squad is beaten) - they share where the player was last seen;
-//! - a target in sight (hostile creatures, strangers, rivals of the other side, the player for enemies):
+//! - a target in sight (hostile creatures, rivals of the other side, the player for enemies):
 //!   fight it from cover (a spot near by that sees the target), else from where it stands;
 //! - at night (`RivalHide` share): hide in a building at a window, crouched, shooting only what comes close;
 //! - a band mate fights: go round its target (`tactics::flank`);
@@ -38,7 +38,7 @@
 //!   roof, a ledge): tied at the surface the line hits, they hang on it and move along it, then stand on top.
 //!   Shots: a reaction time once a target is in sight, then a shot every `FIRE_GAP`; the hit chance falls with
 //!   distance and is lower against a running, jumping or crouching player; a tracer shows every shot; shots
-//!   are heard by dogs and strangers (`Noises`). Creatures that are its foes bite it (`dogs`).
+//!   are heard by dogs (`Noises`). Creatures that are its foes bite it (`dogs`).
 //!   Every number the player can change is a `tuning::Knob` (count, enemy share, aim, damage, health, speed,
 //!   smartness, teamwork share, ropes, night hiding, size: 0.5-3 times the body, its hit box, its eyes' and its
 //!   gun's height, read live every frame).
@@ -63,7 +63,6 @@ use crate::targets::{
     Shootable, Side, Sided, effective, foe, hit_by_player,
 };
 use crate::tuning::{Knob, Tuning};
-use crate::watchers::StrangerHelp;
 
 pub struct RivalsPlugin;
 
@@ -260,14 +259,12 @@ fn GRACE() -> f32 {
     crate::params::get(crate::params::RIVALS_GRACE)
 }
 /// How long a neutral player shoots at what attacked it, how far the neutral players near one the player shot
-/// turn against the player too, how long one runs for cover when provoking is off, and how far friendly
-/// players come when a friendly stranger calls them.
+/// turn against the player too, how long one runs for cover when provoking is off.
 /// A friend picks up an artifact this near it (and near the player).
 const FRIEND_PICKUP: f32 = 20.0;
 const GRUDGE: f32 = 20.0;
 const PROVOKE_NEAR: f32 = 40.0;
 const SCARED: f32 = 8.0;
-const CALLED_FROM: f32 = 150.0;
 /// Path search: one per frame for all rivals; the reach grows with smartness.
 const SEARCH: (f32, usize) = (40.0, 8000);
 /// Stuck: moved less than `STUCK_MOVE` in `STUCK_TIME` while wanting to move.
@@ -1387,11 +1384,10 @@ fn think(
         Res<crate::escort::Escort>,
         Res<crate::bands::Bands>,
     ),
-    (mut sound, mut noises, mut intel, help, mut rally): (
+    (mut sound, mut noises, mut intel, mut rally): (
         ResMut<SoundQueue>,
         ResMut<Noises>,
         ResMut<RivalIntel>,
-        Res<StrangerHelp>,
         ResMut<Rally>,
     ),
     (mut answered, mut shares, mut blasts): (
@@ -1543,12 +1539,11 @@ fn think(
     }
     for (e, tf, s, b, sided) in &others {
         let center = s.center(tf.translation);
-        // Creatures (not pets) and strangers; a creature close by is the first thing to shoot.
-        let (range, bonus) = match b.0 {
-            Kind::Dog => (sight * 0.8, 0.0),
-            Kind::Stranger => (sight, -10.0),
-            _ => continue,
-        };
+        // Creatures (not pets).
+        if b.0 != Kind::Dog {
+            continue;
+        }
+        let (range, bonus) = (sight * 0.8, 0.0);
         seen.push(Seen {
             tgt: Tgt::Ent(e),
             at: center,
@@ -1787,14 +1782,9 @@ fn think(
         }
         r.target = foe;
 
-        // A friendly stranger's call (one frame): a friend near it goes for the enemy it saw, deciding now.
-        let called = help
-            .call
-            .filter(|c| side == Side::Friend && c.2.distance(pos) < CALLED_FROM)
-            .map(|c| c.1);
         // Decide.
         r.think_in -= dt;
-        if r.think_in <= 0.0 || called.is_some() {
+        if r.think_in <= 0.0 {
             r.think_in = THINK() * r.rng.range(0.8, 1.2);
             let hiding = night && r.hide_roll < hide_k;
             let hurt = shootable.hp < r.max_hp * FLEE_HP();
@@ -1912,16 +1902,6 @@ fn think(
                 && p.distance(pos) > 2.0
             {
                 // Angry at the player: traces it to kill it; a plain enemy minds its own business.
-                Goal::Hunt(p)
-            } else if let Some(p) = called
-                && foe.is_none()
-            {
-                Goal::Hunt(on_ground(&level, p))
-            } else if let (Side::Friend, Goal::Hunt(p)) = (side, r.goal)
-                && foe.is_none()
-                && p.distance(pos) > 3.0
-            {
-                // On the way to the enemy a stranger showed.
                 Goal::Hunt(p)
             } else if let Some(p) = (side == Side::Friend && !player.dead)
                 .then(|| escort.prey.get(&me))
@@ -2349,19 +2329,14 @@ fn think(
                             sound.play(Sfx::Kill, Some(tf.translation), 1.0);
                         }
                     }
-                } else if let Ok((_, tf, mut s, b, _)) = others.get_mut(e)
+                } else if let Ok((_, tf, mut s, _, _)) = others.get_mut(e)
                     && s.hp > 0.0
                 {
                     s.hp -= dmg;
                     s.hurt_by = Some(Attacker::Ent(by));
                     if s.hp <= 0.0 {
                         commands.entity(e).insert(Killed::default());
-                        let cry = if b.0 == Kind::Stranger {
-                            Sfx::Kill
-                        } else {
-                            Sfx::Yelp
-                        };
-                        sound.play(cry, Some(tf.translation), 0.9);
+                        sound.play(Sfx::Yelp, Some(tf.translation), 0.9);
                     }
                 }
             }

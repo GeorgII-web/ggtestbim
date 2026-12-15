@@ -1,7 +1,7 @@
 # Step 4 in the real game: what the review of the destruction found. The same stage as step4b.txt (towers x5);
 # the street runs along z at x -4..4.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "towers": 5}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "towers": 5}, "say": "Stage set."}
 expect Stage set.
 wait 2
 expect-count rebuilds = 1

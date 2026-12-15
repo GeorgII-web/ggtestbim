@@ -5,7 +5,7 @@
 //! creatures multiply every kind.
 //! Creatures (`dogs`): pack count and size, speed, bite, health, sight, leaps, smartness, persistence,
 //! barking, size, the tame share (wild creatures that never hunt the player) and pets (companions that follow
-//! and defend the player). Strangers (`watchers`): count. Player (`player`, `health`): run speed, jump height,
+//! and defend the player). Player (`player`, `health`): run speed, jump height,
 //! gravity, god mode, health regrowth. Weapons (`weapon`): infinite ammo, pistol damage. World: the speed of
 //! time (`daylight`), light stick life (`lightsticks`); fog distance and flashlight range are applied here.
 //! City (`level::City`): building height, density, towers, pits and their depth, passages, wings, hills; a
@@ -52,7 +52,6 @@ pub(crate) enum Knob {
     Tame,
     Pets,
     Wilds,
-    Strangers,
     RunSpeed,
     Jump,
     Gravity,
@@ -103,9 +102,6 @@ pub(crate) enum Knob {
     Weathers,
     RandomStart,
     Districts,
-    StrangerSize,
-    StrangerSpeed,
-    StrangerHealth,
     RivalSize,
     FlashBright,
     StickBright,
@@ -149,7 +145,7 @@ pub(crate) enum Unit {
 }
 
 impl Knob {
-    pub(crate) const COUNT: usize = 93;
+    pub(crate) const COUNT: usize = 89;
     pub(crate) const ALL: [Knob; Knob::COUNT] = [
         Knob::Dogs,
         Knob::PackSize,
@@ -165,7 +161,6 @@ impl Knob {
         Knob::Tame,
         Knob::Pets,
         Knob::Wilds,
-        Knob::Strangers,
         Knob::RunSpeed,
         Knob::Jump,
         Knob::Gravity,
@@ -216,9 +211,6 @@ impl Knob {
         Knob::Weathers,
         Knob::RandomStart,
         Knob::Districts,
-        Knob::StrangerSize,
-        Knob::StrangerSpeed,
-        Knob::StrangerHealth,
         Knob::RivalSize,
         Knob::FlashBright,
         Knob::StickBright,
@@ -263,7 +255,6 @@ impl Knob {
             Knob::Tame => "tame_share",
             Knob::Pets => "pets",
             Knob::Wilds => "wild_kinds",
-            Knob::Strangers => "strangers",
             Knob::RunSpeed => "run_speed",
             Knob::Jump => "jump_height",
             Knob::Gravity => "gravity",
@@ -314,9 +305,6 @@ impl Knob {
             Knob::Weathers => "changing_weather",
             Knob::RandomStart => "random_start",
             Knob::Districts => "districts",
-            Knob::StrangerSize => "stranger_size",
-            Knob::StrangerSpeed => "stranger_speed",
-            Knob::StrangerHealth => "stranger_health",
             Knob::RivalSize => "rival_size",
             Knob::FlashBright => "flashlight_brightness",
             Knob::StickBright => "light_stick_brightness",
@@ -362,7 +350,6 @@ impl Knob {
             Knob::Tame => "the tame share",
             Knob::Pets => "your pets",
             Knob::Wilds => "wild kinds",
-            Knob::Strangers => "the number of strangers",
             Knob::RunSpeed => "your running speed",
             Knob::Jump => "your jump height",
             Knob::Gravity => "gravity",
@@ -413,9 +400,6 @@ impl Knob {
             Knob::Weathers => "changing weather",
             Knob::RandomStart => "the random start of a new game",
             Knob::Districts => "the size of the districts",
-            Knob::StrangerSize => "stranger size",
-            Knob::StrangerSpeed => "stranger speed",
-            Knob::StrangerHealth => "stranger health",
             Knob::RivalSize => "the other players' size",
             Knob::FlashBright => "flashlight brightness",
             Knob::StickBright => "light stick brightness",
@@ -461,7 +445,6 @@ impl Knob {
             Knob::Tame => "share of hostile creatures that are neutral instead (1 = all)",
             Knob::Pets => "pet creatures that follow the player and fight hostile ones",
             Knob::Wilds => "made-up kinds at once",
-            Knob::Strangers => "how many strangers watch",
             Knob::RunSpeed => "player run speed",
             Knob::Jump => "player jump height",
             Knob::Gravity => "gravity",
@@ -521,11 +504,8 @@ impl Knob {
                  hills); 0 = one plain city"
             }
             Knob::RandomStart => {
-                "a new game (the start, N) rolls the weather, creatures, pets, other players, strangers and weapons"
+                "a new game (the start, N) rolls the weather, creatures, pets, other players and weapons"
             }
-            Knob::StrangerSize => "body size of the strangers (model and hit box)",
-            Knob::StrangerSpeed => "how fast the strangers creep and run",
-            Knob::StrangerHealth => "how many hits a stranger takes",
             Knob::RivalSize => "body size of the other players (model, hit box, eye height)",
             Knob::FlashBright => "how bright the flashlight is",
             Knob::StickBright => "how bright light sticks glow",
@@ -615,7 +595,7 @@ impl Knob {
         )
     }
 
-    /// A setting of the rest of the world (clouds, strangers' and players' bodies, lights, sound, the screen):
+    /// A setting of the rest of the world (clouds, players' bodies, lights, sound, the screen):
     /// the agent's prompt carries it only for a wish about those things (`about_world`).
     pub(crate) fn world(self) -> bool {
         (Knob::Clouds as usize..=Knob::Fov as usize).contains(&(self as usize))
@@ -674,7 +654,7 @@ impl Knob {
     /// The range the value stays in.
     pub(crate) fn range(self) -> (f32, f32) {
         match self {
-            Knob::Dogs | Knob::Strangers => (0.0, 3.0),
+            Knob::Dogs => (0.0, 3.0),
             Knob::PackSize => (0.3, 3.0),
             Knob::DogBite => (0.0, 5.0),
             Knob::DogHealth => (0.1, 10.0),
@@ -722,7 +702,7 @@ impl Knob {
             Knob::SmashSize => (0.0, 40.0),
             Knob::BulletBlast => (0.0, 3.0),
             Knob::ArtifactBlast => (0.5, 10.0),
-            Knob::StrangerSize | Knob::RivalSize => (0.5, 3.0),
+            Knob::RivalSize => (0.5, 3.0),
             Knob::Voice
             | Knob::Radar
             | Knob::Compass
@@ -735,8 +715,6 @@ impl Knob {
             Knob::Wind => (0.0, 5.0),
             Knob::Weathers | Knob::RandomStart | Knob::Quakes => (0.0, 1.0),
             Knob::Districts => (0.0, 4.0),
-            Knob::StrangerSpeed => (0.3, 3.0),
-            Knob::StrangerHealth => (0.1, 10.0),
             Knob::FlashBright | Knob::StickBright => (0.1, 5.0),
             Knob::StickCount => (1.0, 40.0),
             Knob::ArtifactCount | Knob::Loot | Knob::Supplies => (0.0, 4.0),
@@ -796,9 +774,9 @@ pub(crate) fn about_destruction(line: &str) -> bool {
     DESTRUCTION_WORDS.iter().any(|w| line.contains(w))
 }
 
-/// Words of a wish about the rest of the world (clouds and weather, strangers, other players, lights,
+/// Words of a wish about the rest of the world (clouds and weather, other players, lights,
 /// artifacts, sound, the screen, the dogs' director): a word of the line that starts with one of these.
-const WORLD_WORDS: [&str; 45] = [
+const WORLD_WORDS: [&str; 43] = [
     "district",
     "cloud",
     "weather",
@@ -809,8 +787,6 @@ const WORLD_WORDS: [&str; 45] = [
     "lightning",
     "wind",
     "sunny",
-    "stranger",
-    "watcher",
     "rival",
     "soldier",
     "player",
@@ -893,14 +869,13 @@ pub(crate) fn about_player(line: &str) -> bool {
 }
 
 /// The settings: one value per knob, the kinds of creatures that live in the world (never none; as designed
-/// one kind, the dog), the kind the pets are (None: the first kind) and the sides of the strangers (each kind
-/// has its own; the other players' are two knobs).
+/// one kind, the dog) and the kind the pets are (None: the first kind; the other players' sides are two
+/// knobs).
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub(crate) struct Tuning {
     values: [f32; Knob::COUNT],
     kinds: Vec<Kind>,
     pet_kind: Option<String>,
-    strangers: Sides,
     /// The look of the city (`look`): colours, textures, glow, shine of the materials, the sky and its light.
     pub(crate) city: CityLook,
     /// The form of the city (`form`): building styles, roofs, windows, doors, sizes, trees, parks and plazas
@@ -908,7 +883,7 @@ pub(crate) struct Tuning {
     pub(crate) form: CityForm,
     /// The weapons the player carries, the one in hand and the other players' weapon (`arsenal`).
     pub(crate) arsenal: crate::arsenal::Arsenal,
-    /// The colours and words of the rest of the world (`world`): strangers, lights, the director.
+    /// The colours and words of the rest of the world (`world`): lights, the director.
     pub(crate) world: crate::world::WorldLook,
     /// The weather (`weather`): clear, rain, snow or a storm, and how strong.
     pub(crate) weather: crate::weather::Weather,
@@ -922,7 +897,6 @@ impl Default for Tuning {
             values: Knob::ALL.map(Knob::default_value),
             kinds: vec![Kind::preset(Species::Dog)],
             pet_kind: None,
-            strangers: Sides::ENEMY,
             city: CityLook::default(),
             form: CityForm::default(),
             arsenal: crate::arsenal::Arsenal::default(),
@@ -1047,15 +1021,6 @@ impl Tuning {
         }
     }
 
-    /// The sides of the strangers (each rolls its own when it appears).
-    pub(crate) fn strangers(&self) -> Sides {
-        self.strangers
-    }
-
-    pub(crate) fn set_strangers(&mut self, sides: Sides) {
-        self.strangers = sides;
-    }
-
     /// The sides of the other players, from the neutral share and the enemy share of the rest.
     pub(crate) fn players(&self) -> Sides {
         let neutral = self.get(Knob::RivalNeutral);
@@ -1105,9 +1070,6 @@ impl Tuning {
         }
         if let Some(name) = &self.pet_kind {
             list.push(format!("pet_kind {name}"));
-        }
-        if self.strangers != Sides::ENEMY {
-            list.push(format!("strangers {}", self.strangers.words()));
         }
         if !self.city.designed() {
             list.push(format!("city look {}", self.city.changes()));
@@ -1264,14 +1226,14 @@ mod tests {
             assert_eq!(t.get(k), v, "{}", k.id());
         }
         assert_eq!(t.changes(), "");
-        t.set(Knob::StrangerSize, 9.0);
+        t.set(Knob::RivalSize, 9.0);
         t.set(Knob::Clouds, 250.4);
         t.set(Knob::VoiceRate, -7.0);
         t.set(Knob::Fov, 100.0);
         t.set(Knob::StickCount, 0.0);
         assert_eq!(
             (
-                t.get(Knob::StrangerSize),
+                t.get(Knob::RivalSize),
                 t.get(Knob::Clouds),
                 t.get(Knob::VoiceRate),
                 t.get(Knob::Fov),
@@ -1288,7 +1250,6 @@ mod tests {
         assert!(!Knob::ArtifactBlast.world() && Knob::Fov.world() && !Knob::Fly.world());
         for line in [
             "let it rain",
-            "giant strangers",
             "a red flashlight",
             "hide the radar",
             "mute the game",

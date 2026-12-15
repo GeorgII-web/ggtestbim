@@ -339,7 +339,7 @@ mod tests {
         list.push(being(
             14,
             Vec3::new(1.0, 0.0, 1.0),
-            Group::Stranger,
+            Group::Creature,
             Side::Enemy,
             false,
             true,

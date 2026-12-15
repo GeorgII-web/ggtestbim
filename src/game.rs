@@ -2,11 +2,11 @@
 //! `tuning::Knob` by its id, `params` every fine parameter of `params::DEFS` by its id, `trees` the crown colour
 //! and whether the trees hold still, `creatures` the kinds of creatures (a list by name: each kind's base
 //! preset, size, share, factors, every number of its body, its colours, its side) and `pet_kind` the kind the
-//! pets are (`creatures_look`, the one species and its colours of older documents, still loads); `sides` the
-//! strangers' side, and in a patch the side of every kind, of the other players (the two share knobs) and the
+//! pets are (`creatures_look`, the one species and its colours of older documents, still loads); `sides` (only
+//! in a patch) the side of every kind, of the other players (the two share knobs) and the
 //! switches `friendly_fire` and `provoke` (knobs, written in `settings`); `city` the city's look (`look`:
 //! colours, textures, glow and shine of the surfaces, the sky and its light; a `palette` in a patch first);
-//! `world` the colours of the strangers, flashlight, light sticks and artifacts and the dogs' director
+//! `world` the colours of the flashlight, light sticks and artifacts and the dogs' director
 //! style (`world`); `weather` its kind and strength (`weather`).
 //! `document` writes it (every value, or only what differs from the design), `apply` patches the game with one
 //! and tells in a `Report` what changed and what it skipped, `reset` goes back to the design. A patch changes
@@ -1098,11 +1098,11 @@ fn sides_patch(
     report.changed.push(side_words(who, sides));
 }
 
-/// A group's new sides in the player's words: "the spiders are your friends now", "the strangers are on your
-/// side now", "the dogs are neutral now", "the rats are your enemies now", "half of the spiders are your
+/// A group's new sides in the player's words: "the spiders are your friends now", "the other players are on
+/// your side now", "the dogs are neutral now", "the rats are your enemies now", "half of the spiders are your
 /// friends, half are enemies now".
 pub(crate) fn side_words(who: &str, sides: Sides) -> String {
-    let people = ["strangers", "other players"].contains(&who);
+    let people = who == "other players";
     let what = |side: Side| match side {
         Side::Friend if people => "on your side",
         Side::Friend => "your friends",
@@ -1684,7 +1684,7 @@ impl Section for Creatures {
         let weapon = crate::arsenal::about(line);
         let city = crate::look::about(line) || crate::form::about(line) || weapon;
         // So are they the player's or another thing's in a wish about them ("make me a giant", "let me fly",
-        // "giant strangers", "spawn three enemy players").
+        // "giant players", "spawn three enemy players").
         let other = crate::commands::names_other_thing(line);
         const OTHER_SHARED: [&str; 16] = [
             "giant", "tiny", "nano", "colossal", "huge", "spawn", "fly", "flying", "glowing",
@@ -1787,10 +1787,10 @@ impl Section for PetKind {
     }
 }
 
-/// `sides`: who is on whose side. The document writes only `strangers` (the kinds' sides are written with the
-/// kinds, the other players' as the knobs `rival_neutral_share` and `rival_enemy_share`, the switches
-/// `friendly_fire` and `provoke` in `settings`); a patch may set `creatures` (every kind there is, also those
-/// the same patch added), `strangers`, `players` and the two switches.
+/// `sides`: who is on whose side, only in a patch (the document writes the kinds' sides with the kinds, the
+/// other players' as the knobs `rival_neutral_share` and `rival_enemy_share`, the switches `friendly_fire`
+/// and `provoke` in `settings`); a patch may set `creatures` (every kind there is, also those the same patch
+/// added), `players` and the two switches.
 struct SidesPart;
 
 impl Section for SidesPart {
@@ -1798,12 +1798,8 @@ impl Section for SidesPart {
         "sides"
     }
 
-    fn to_json(&self, p: &Parts, full: bool) -> Value {
-        let strangers = p.tuning.strangers();
-        if !full && strangers == Sides::ENEMY {
-            return Value::Null;
-        }
-        serde_json::json!({ "strangers": strangers.to_json() })
+    fn to_json(&self, _p: &Parts, _full: bool) -> Value {
+        Value::Null
     }
 
     fn patch(&self, p: &mut Parts, v: &Value, report: &mut Report) {
@@ -1815,17 +1811,16 @@ impl Section for SidesPart {
             return;
         };
         let t = &mut *p.tuning;
-        // The groups by their names in the document ("everyone" is all three).
+        // The groups by their names in the document ("everyone" is both).
         let mut fields: Vec<(&str, &Value)> = Vec::new();
         for (key, value) in map {
             match key.as_str() {
                 "everyone" | "everybody" | "all" => {
-                    for group in ["creatures", "strangers", "players"] {
+                    for group in ["creatures", "players"] {
                         fields.push((group, value));
                     }
                 }
                 "rivals" | "other_players" => fields.push(("players", value)),
-                "watchers" => fields.push(("strangers", value)),
                 k => fields.push((k, value)),
             }
         }
@@ -1838,8 +1833,7 @@ impl Section for SidesPart {
                 .and_then(|f| Sides::from_json(f.1))
                 .and_then(Sides::only)
         };
-        let everyone = one_side("creatures")
-            .filter(|s| one_side("strangers") == Some(*s) && one_side("players") == Some(*s));
+        let everyone = one_side("creatures").filter(|s| one_side("players") == Some(*s));
         let start = report.changed.len();
         for (key, value) in fields {
             match key {
@@ -1852,17 +1846,6 @@ impl Section for SidesPart {
                         value,
                         |s| now.iter().all(|k| *k == s),
                         |s| t.set_creature_sides(s),
-                        report,
-                    );
-                }
-                "strangers" => {
-                    let now = t.strangers();
-                    sides_patch(
-                        key,
-                        "strangers",
-                        value,
-                        |s| s == now,
-                        |s| t.set_strangers(s),
                         report,
                     );
                 }
@@ -1888,7 +1871,7 @@ impl Section for SidesPart {
             }
         }
         if let Some(side) = everyone {
-            let groups = ["the creatures ", "the strangers ", "the other players "];
+            let groups = ["the creatures ", "the other players "];
             let told = report.changed.len();
             let mut i = 0;
             report.changed.retain(|c| {
@@ -1906,9 +1889,7 @@ impl Section for SidesPart {
         }
     }
 
-    fn reset(&self, p: &mut Parts) {
-        p.tuning.set_strangers(Sides::ENEMY);
-    }
+    fn reset(&self, _p: &mut Parts) {}
 
     fn schema(&self, p: &Parts, _line: &str) -> String {
         let t = &p.tuning;
@@ -1918,15 +1899,14 @@ impl Section for SidesPart {
             .map(|k| format!("{} {}", k.name, k.sides.words()))
             .collect();
         format!(
-            "Sides now: creatures {}; strangers {}; players {}. A side: \"enemy\" (hunts the player), \
+            "Sides now: creatures {}; players {}. A side: \"enemy\" (hunts the player), \
              \"neutral\" (minds its business), \"friend\" (fights the player's enemies) or weights {{\"enemy\": \
              1, \"friend\": 1}}. A kind's own: \"side\" in its creatures item; groups: {{\"sides\": \
-             {{\"creatures\", \"strangers\", \"players\", \"everyone\": side, \"friendly_fire\", \"provoke\": \
+             {{\"creatures\", \"players\", \"everyone\": side, \"friendly_fire\", \"provoke\": \
              true / false}}}}. E.g. \"spiders fight for me, dogs stay away\": {{\"creatures\": [{{\"name\": \
              \"spider\", \"side\": \"friend\"}}, {{\"name\": \"dog\", \"side\": \"neutral\"}}]}}; \
              \"everyone is my friend\": {{\"sides\": {{\"everyone\": \"friend\"}}}}.\n",
             kinds.join(", "),
-            t.strangers().words(),
             t.players().words(),
         )
     }
@@ -2722,14 +2702,13 @@ mod tests {
         let mut a = Design::default();
         let r = apply(
             &json!({"creatures": [{"name": "Wolves", "side": "Ally"}],
-                "sides": {"creatures": "peaceful", "strangers": "calm"}}),
+                "sides": {"creatures": "peaceful"}}),
             &mut a.parts(),
         );
         assert!(r.skipped.is_empty(), "{:?}", r.skipped);
         let side = |t: &Tuning, name: &str| t.kinds()[t.find_kind(name).unwrap()].sides;
         assert_eq!(side(&a.tuning, "wolves"), Sides::pure(Side::Friend));
         assert_eq!(side(&a.tuning, "dog"), Sides::pure(Side::Neutral));
-        assert_eq!(a.tuning.strangers(), Sides::pure(Side::Neutral));
         assert!(
             r.changed
                 .contains(&"the other creatures are neutral now".to_string()),
@@ -2746,7 +2725,7 @@ mod tests {
     }
 
     /// Sides: a kind's own side (a word or weights) and the `sides` section (every kind, also one the same
-    /// patch adds, the strangers, the other players, the two switches) are patched, told, saved where they
+    /// patch adds, the other players, the two switches) are patched, told, saved where they
     /// live, loaded back and reset; old documents with the tame share and the enemy share still load.
     #[test]
     fn sides_in_the_document() {
@@ -2792,7 +2771,7 @@ mod tests {
         // The groups at once; a kind added by the same patch gets the side of all creatures.
         let r = apply(
             &json!({"creatures": [{"name": "bear"}], "sides": {"creatures": "neutral",
-                "strangers": "friend", "players": {"enemy": 1, "neutral": 2, "friend": 1},
+                "players": {"enemy": 1, "neutral": 2, "friend": 1},
                 "friendly_fire": true, "provoke": false, "bogus": 1}}),
             &mut a.parts(),
         );
@@ -2802,10 +2781,6 @@ mod tests {
                 .contains(&"the creatures are neutral now".to_string()),
             "{:?}",
             r.changed
-        );
-        assert!(
-            r.changed
-                .contains(&"the strangers are on your side now".to_string())
         );
         assert!(
             r.changed.contains(
@@ -2821,13 +2796,12 @@ mod tests {
                 .iter()
                 .all(|k| k.sides == Sides::pure(Side::Neutral))
         );
-        assert_eq!(a.tuning.strangers(), Sides::pure(Side::Friend));
         assert_eq!(a.tuning.get(Knob::RivalNeutral), 0.5);
         assert_eq!(a.tuning.get(Knob::RivalEnemy), 0.5);
         assert!(a.tuning.on(Knob::FriendlyFire) && !a.tuning.on(Knob::Provoke));
-        // Saved where each value lives: the strangers in `sides`, the players and switches in `settings`.
+        // Saved where each value lives: the players and switches in `settings`, nothing in `sides`.
         let saved: Value = serde_json::from_str(&document(&a.parts(), false).to_string()).unwrap();
-        assert_eq!(saved["sides"], json!({"strangers": "friend"}));
+        assert!(saved.get("sides").is_none(), "{saved}");
         assert_eq!(
             saved.pointer("/settings/rival_neutral_share"),
             Some(&json!(0.5))
@@ -2843,19 +2817,16 @@ mod tests {
         assert!(r.skipped.is_empty(), "{:?}", r.skipped);
         assert_eq!(b.tuning, a.tuning);
         let full = document(&a.parts(), true);
-        assert_eq!(full.pointer("/sides/strangers"), Some(&json!("friend")));
         assert_eq!(
             full.pointer("/creatures/kinds/0/side"),
             Some(&json!("neutral"))
         );
         // The agent sees the sides of every group.
         let text = SidesPart.schema(&a.parts(), "");
-        assert!(text.contains("strangers friends"), "{text}");
         assert!(text.contains("players 25 % enemies"), "{text}");
         // Back to the design: enemies everywhere, players 60 % enemies, no neutrals.
         reset(&mut a.parts());
         assert_eq!(a.tuning, Tuning::default());
-        assert_eq!(a.tuning.strangers(), Sides::ENEMY);
         assert!(close(
             a.tuning.players(),
             Sides::new(0.6, 0.0, 0.4).unwrap()

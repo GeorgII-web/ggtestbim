@@ -125,7 +125,7 @@ fn or_list(names: &[&str]) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
     None,
-    /// The creature (and its pack) becomes the player's friend; an enemy player or stranger turns friend.
+    /// The creature (and its pack) becomes the player's friend; an enemy player turns friend.
     Befriend,
     /// A neutral or a friend becomes an enemy.
     Enrage,

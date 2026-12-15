@@ -3,7 +3,7 @@
 # rockets and grenades in flight, beams, a friend ray, a shrink ray, a sword), models by screenshot, a weapon of
 # its own, the other players' weapon, undo / redo, save / new game / load.
 say arrange the arsenal
-agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet streets."}
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Quiet streets."}
 expect Quiet streets.
 expect-count weapons = 2
 expect-count equipped:pistol = 1

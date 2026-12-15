@@ -2,7 +2,7 @@
 # throws one; B throws none any more), 4 the light sticks (a click throws one), 5 to 0 the other weapons; Q takes
 # the next in key order and goes around; another weapon taken by voice puts the bombs away.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 expect Stage set.
 tp 60 0.5 30
 look 0 -10

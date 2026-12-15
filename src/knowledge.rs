@@ -1,4 +1,4 @@
-//! The watch's game knowledge ("skills"): short cards on how the game really works (dogs, strangers, night,
+//! The watch's game knowledge ("skills"): short cards on how the game really works (dogs, other players, night,
 //! artifacts, weapons, tools, the director, saving games, the city and its form, the city's look, weather and the rest of the world), with the numbers the code uses. A question gets the cards whose
 //! keywords it mentions (at most `MAX_CARDS`, the prompt stays short: the model reads ~40 tokens a second);
 //! a tip gets a card picked at random from the ones that fit the moment, a random tone, and an instruction to
@@ -15,7 +15,7 @@ pub(crate) struct Card {
     pub(crate) text: &'static str,
 }
 
-pub(crate) const CARDS: [Card; 24] = [
+pub(crate) const CARDS: [Card; 23] = [
     Card {
         topic: "other players",
         keywords: &[
@@ -48,8 +48,8 @@ jumping and crouching make you harder to hit; they reload after 15 shots.",
             "know", "hide", "hiding", "follow",
         ],
         text: "Dogs see you at least 40 m away in the open, hear running at 22 m, walking only at 4 m, crouching \
-at 1.5 m and a shot at 90 m. They follow your footprints for 60 s; jumps and ropes leave none. When any dog or \
-stranger sees you, every dog learns your exact place and goes to your last-seen spot for 30 s.",
+at 1.5 m and a shot at 90 m. They follow your footprints for 60 s; jumps and ropes leave none. When any dog \
+sees you, every dog learns your exact place and goes to your last-seen spot for 30 s.",
     },
     Card {
         topic: "how dogs move",
@@ -89,40 +89,21 @@ of four to six dogs hunt, bite harder, run faster, leap more and chase twice as 
 one small, weaker pack. Daylight is the time for long trips and pits.",
     },
     Card {
-        topic: "strangers",
-        keywords: &[
-            "stranger",
-            "strangers",
-            "watcher",
-            "people",
-            "pink",
-            "radar",
-            "window",
-            "spy",
-            "eyes",
-        ],
-        text: "Strangers are tall dark watchers at windows, corners and roofs. They notice you within 25 m by \
-day and 12 m at night, half that crouched, 60 m on a rope, 70 m with the flashlight, or when they hear you. \
-Pink on the radar means one noticed you, and then every dog knows where you are. They never fight; 3 pistol \
-hits kill one. Neutral strangers call nobody until you shoot one; friendly ones have green eyes, stay out and \
-whistle the hunting creatures away from you.",
-    },
-    Card {
         topic: "sides",
         keywords: &[
             "side", "sides", "neutral", "ally", "allies", "allied", "hostile", "provoke",
             "provoked", "fight", "fights", "friendly", "peaceful", "tame", "friends", "enemies",
             "rally", "peace", "war",
         ],
-        text: "Every creature kind, the strangers and the other players have a side: enemy, neutral or friend, \
+        text: "Every creature kind and the other players have a side: enemy, neutral or friend, \
 or a mix. Enemies hunt you; friends hunt the enemies within sight, come when you are in trouble and never \
 bite you (your bullets pass them unless friendly fire is on); neutrals wander and only fight back. Shoot a \
 neutral and its pack or the neutral players near it turn hostile for good, unless provoking is off: then \
 they run. Creatures fight for real: the bigger one bites harder. Eyes and radar: red enemies, amber \
-neutrals, green friends. Strangers: neutral ones call nobody, friendly ones whistle hunters away; other \
+neutrals, green friends. Other \
 players: friends fight your enemies, neutrals shoot back only at who shot them. Ask by voice: \"make the \
 spiders friendly\", \"make the dogs neutral\", \"the bears are my enemies\", \"half of the spiders are \
-friendly\", \"make the strangers friendly\", \"make the players neutral\", \"everyone is my friend\", \
+friendly\", \"make the players neutral\", \"everyone is my friend\", \
 \"world peace\", \"war\", \"spawn five friendly bears\" or \"spawn four bears on my side\" (that pack \
 only; \"make the bears hostile\" turns it too), \"give me a friendly dragon\", \"add friendly cats\" (a new \
 kind on that side), \"make the bears friendly and everyone else neutral\", \"friendly fire on\", \
@@ -158,7 +139,7 @@ retreat more readily when you carry several. Pits have one way down, so dogs can
             "reload", "supplies", "jetpack", "god", "medkit", "pack",
         ],
         text: "The weapon in hand shows at the bottom right with its key and rounds; R reloads. The pistol \
-(key 1) does 25 damage a hit: a stranger takes 3 hits, a dog 1 to 7 (night dogs and big ones are tougher); \
+(key 1) does 25 damage a hit: a player takes about 4 hits, a dog 1 to 7 (night dogs and big ones are tougher); \
 the artifact gun (key 2) uses one carried artifact a shot and kills at once. Shotguns, rifles, miniguns, \
 rockets, grenades, beams and blades each hit their own way; a rocket or grenade blasts what is near where it \
 ends and can hurt you too. Each shot is heard as far as its weapon is loud (a pistol 90 m, a silent one not \
@@ -208,7 +189,7 @@ once); keys 1 to 9 draw the weapon on that key, pressed again the next one on it
 cannon (blast on contact), grenade launcher (grenades bounce and go off after 2.5 s), laser (a beam while \
 held), plasma gun, sword, club, battle axe and war hammer (close range), flamethrower (short range), railgun \
 (goes through several bodies), crossbow (a bolt that drops), lightning gun (a short beam through bodies), \
-burst rifle, nailgun, hand grenades, friend ray (makes a creature's pack, a stranger or a player \
+burst rifle, nailgun, hand grenades, friend ray (makes a creature's pack or a player \
 your friend), rage ray, shrink and growth rays, push gun and healing gun (heals your friends). Say \"give me \
 a rocket launcher\", \"give me every weapon\", \"next weapon\", \"take my weapons away\", \"normal \
 weapons\". Any weapon changes by voice: \"make the pistol automatic\", \"pistol with 50 rounds\", \"faster \
@@ -305,7 +286,7 @@ is never saved and undo does not bring it back; a rebuild, a new game or a new p
         ],
         text: "E throws a rope at a roof or wall to cross the street above the dogs; it vanishes when you let \
 go, and Space jumps off it. Key 4 takes light sticks in hand; a click throws one that lights 18 m for 5 minutes. F is the flashlight: you see farther, but \
-strangers notice you from 70 m. Crouching (Ctrl) quiets your steps and fits you through windows. Crouch before you jump, or press Ctrl while the \
+others notice you from far away. Crouching (Ctrl) quiets your steps and fits you through windows. Crouch before you jump, or press Ctrl while the \
 jump still rises, and you jump higher: onto a 1.5 m ledge.",
     },
     Card {
@@ -316,7 +297,7 @@ jump still rises, and you jump higher: onto a 1.5 m ledge.",
         ],
         text: "By voice (hold Tab) or text the player can change any setting: the creatures' number, pack \
 size, speed, bite, health, sight, leaps, smartness, barking, size, species, fur and eye colour, the sides \
-(friends, neutral, enemies) and pets; strangers; run speed, jump, gravity, god mode, health regrowth; infinite ammo, pistol damage; the \
+(friends, neutral, enemies) and pets; run speed, jump, gravity, god mode, health regrowth; infinite ammo, pistol damage; the \
 speed and time of day, fog, light sticks, flashlight; the city (building height, number of buildings, \
 towers, pits and their depth, bridges, wings, hills); heal, give artifacts, tree colours and \"reset \
 everything\". The city's look: \"make all buildings red\", \"blue and yellow buildings\", \"neon city\", \
@@ -395,7 +376,7 @@ pyramids\", \"add some ruins\", \"mix all building styles\"; roofs: \"pointed ro
 \"skyscrapers\", \"sixty floors\", \"no trees\", \"a forest\", \"giant trees\", \"more parks\", \"no \
 plazas\"; with the look in one line: \"red pyramids\", \"neon skyscrapers\"; \"normal buildings again\", \
 \"normal city again\" (form and look as designed). A change rebuilds the city around the player at once and \
-puts the player on the nearest street; strangers, creatures and artifacts start over, so \"undo\" brings the \
+puts the player on the nearest street; other players, creatures and artifacts start over, so \"undo\" brings the \
 form back but rebuilds the city again. Every floor and roof can be climbed by its stairs; dogs reach roofs \
 up to about 70 m high. The form is saved with the game. Every part of the city can be destroyed: a hole cut \
 into a wall, floor or street is real for everyone (walk, shoot and find a way through it); what loses its \
@@ -532,13 +513,13 @@ to three times as strong, changing by itself every few minutes (\"keep the weath
 \"make it hail\", \"smog\" or \"meteor weather\"): rain, hail and \
 snow fall only where the sky is open, a storm darkens the day, flashes lightning with thunder seconds later \
 (three seconds is about a kilometre) and blows the clouds fast. Clouds can be more, fewer, bigger, lower or \
-gone. Strangers and \
-other players can be giants or small, strangers painted and faster or tougher. The flashlight, light sticks \
+gone. Other players can be \
+giants or small. The flashlight, light sticks \
 and artifacts take any colour and brightness; up to 40 light sticks may lie. The volume, the watch's voice \
 and its speed, the radar and its range, the compass, the crosshair, the corner with fps and clock, the health \
 bar and the field of view are yours to set. All of it is saved with a game. Say it plainly: \"make it \
 rain\", \"heavy rain\", \"let it snow\", \"a thunderstorm\", \"clear weather\", \"no clouds\", \"more \
-wind\", \"giant strangers\", \"strangers with blue eyes\", \
+wind\", \
 \"small players\", \"a red flashlight\", \"blue light sticks\", \"green artifacts\", \"mute the game\", \"stop \
 talking\", \"hide the radar\", \"hide the hud\", \"show everything\", \"field of view 100\", \"make the \
 packs hunters\", \"give me a break\", \"let the dogs decide again\".",
@@ -556,7 +537,7 @@ name. \"load game lava world\" or \"open lava world\" brings a saved game back (
 puts everything back to the design. N or \"new random game\" starts a new world, at a random street crossing, \
 with a random game: the \
 weather, the creatures (kinds nobody designed, with random bodies), how many pets and of which kind, the other \
-players and the strangers and their sides, and the weapons carried (the pistol, the artifact gun and one to \
+players and their sides, and the weapons carried (the pistol, the artifact gun and one to \
 three random ones); the hour is random too, and the watch tells what came out. The start of the game rolls one \
 too, unless the game saved or loaded last comes back (it does at the next start). \"random start off\" keeps \
 everything on N. The watch's title shows the game's name, with a star while changes are unsaved.",
@@ -604,17 +585,17 @@ The watch tells you when you enter one. \"bigger districts\" or \"smaller distri
 grow with you; grown in a narrow place you stand on what is above), have up to ten times the health, jump up \
 to five times in the air, walk faster or slower, and fall without harm. Flying has no gravity: WASD along the \
 view, Space up, Ctrl down, up to ten times your running speed, and walls still stop you; ghost mode flies \
-through walls and floors, and when it ends inside a wall you stand on top. Dogs, strangers and other players \
+through walls and floors, and when it ends inside a wall you stand on top. Dogs and other players \
 wait on the ground under you. The watch takes you to where you look, onto a roof, to the highest place within \
 300 m, to the street, to a pit's rim or floor, next to an artifact, some metres in a direction or up, or back \
 to the start, and says where you are; only within about 150 m, where the world is. It brings enemy, neutral \
-or friendly players, strangers, artifacts and light sticks in front of you (up to 30 at once), and takes \
-the strangers or players away. A teleport or what was brought cannot be undone. Say it plainly: \"make \
+or friendly players, artifacts and light sticks in front of you (up to 30 at once), and takes \
+the other players away. A teleport or what was brought cannot be undone. Say it plainly: \"make \
 me a giant\", \"make me tiny\", \"normal size\", \"give me 500 health\", \"double jump\", \"no fall \
 damage\", \"let me fly\", \"fly faster\", \"land\", \"ghost mode\", \"put me on top of that building\", \
 \"take me to the highest tower\", \"take me to a pit\", \"take me to the nearest artifact\", \"move me 100 \
 meters north\", \"take me home\", \"spawn three enemy players\", \"bring two friendly soldiers\", \"drop \
-five artifacts here\", \"remove the strangers\".",
+five artifacts here\", \"remove the players\".",
     },
     Card {
         topic: "goals and rules of a game",
@@ -679,7 +660,6 @@ pub(crate) struct Moment {
     pub(crate) artifacts: u32,
     pub(crate) hurt: bool,
     pub(crate) on_rope: bool,
-    pub(crate) noticed: bool,
 }
 
 /// A card for a tip: one that fits the moment, at random (several can fit; any card can come up now and then).
@@ -693,9 +673,6 @@ pub(crate) fn tip_card(m: &Moment, rng: &mut Rng) -> &'static Card {
     let mut fits = Vec::new();
     if m.on_rope {
         fits.push(by("dogs and ropes"));
-    }
-    if m.noticed {
-        fits.push(by("strangers"));
     }
     if m.dogs_near > 0 || m.seen_lately {
         fits.extend([
@@ -975,7 +952,6 @@ mod tests {
             artifacts: 0,
             hurt: false,
             on_rope: true,
-            noticed: false,
         };
         let fitting = (0..200)
             .filter(|_| {

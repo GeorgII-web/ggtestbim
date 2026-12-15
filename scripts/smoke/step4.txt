@@ -4,7 +4,7 @@
 # its east wall, walked through; its ground floor carved away (`carve`, a blocky ball as a blast will cut): it falls,
 # lands as rubble, gets lower; a crater in a street the player walks into; the frame rate through it all.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0, "towers": 5}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "towers": 5}, "say": "Stage set."}
 expect Stage set.
 wait 2
 expect-count rebuilds = 1

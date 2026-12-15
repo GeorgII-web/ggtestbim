@@ -2,7 +2,7 @@
 # jetpacks and god mode lie in buildings, pits and streets; walking onto one takes it. An enemy player shot
 # dead leaves an ammo box where it fell.
 say arrange the stage
-agent {"settings": {"supplies_on_map": 4, "rivals": 0, "strangers": 0, "creature_packs": 0, "rival_speed": 0.1, "rival_health": 0.1}, "say": "Stage set."}
+agent {"settings": {"supplies_on_map": 4, "rivals": 0, "creature_packs": 0, "rival_speed": 0.1, "rival_health": 0.1}, "say": "Stage set."}
 expect Stage set.
 tp 900 0.1 900
 wait 6

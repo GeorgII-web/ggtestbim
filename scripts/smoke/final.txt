@@ -3,7 +3,7 @@
 # blast; "zoom out" puts no scope on; a renamed pistol is still the pistol; a new kind tells its size; a
 # palette loaded with a game is named.
 say arrange
-agent {"params": {"dogs_grace": 0}, "settings": {"rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet."}
+agent {"params": {"dogs_grace": 0}, "settings": {"rivals": 0, "creature_packs": 0}, "say": "Quiet."}
 expect Quiet.
 tp 60 0.5 30
 look 90 0

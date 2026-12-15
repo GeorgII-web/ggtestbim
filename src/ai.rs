@@ -598,7 +598,7 @@ struct Ear {
 
 /// Words the commands and questions use, given to Whisper as the text before the recording.
 const VOCABULARY: &str = " Make the dogs friendly. Turn the wolves into giant purple spiders. Give me two pets \
-and three artifacts. Make it night, more fog, less gravity, double jump, heal me. Strangers, cats, rats, bears, \
+and three artifacts. Make it night, more fog, less gravity, double jump, heal me. Players, cats, rats, bears, \
 lizards, robots, birds, trees, towers, pits, bridges, hills, rope, flashlight, pistol, ammo. How do dogs find me?";
 
 /// Longest transcript in tokens.

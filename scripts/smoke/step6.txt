@@ -7,7 +7,7 @@ expect-count clouds = 45
 expect-count weather:clear = 0
 expect-count particles = 0
 say arrange scene one
-agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "creature_packs": 0, "strangers": 0, "rivals": 0}, "say": "Quiet streets."}
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "creature_packs": 0, "rivals": 0}, "say": "Quiet streets."}
 expect Quiet streets.
 
 # Clear weather at a street: the frame rate to compare the weather with.

@@ -1,7 +1,7 @@
 # Step 11, more weather: hail falls as small ice cubes, smog tints the sky and the fog brown and closes the
 # view in, meteor weather drops meteors around the player (not the player's blasts) under drifting embers.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 tp 60 0.5 30
 look 90 4
 wait 1

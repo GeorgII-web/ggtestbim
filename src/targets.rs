@@ -1,12 +1,11 @@
-//! What the weapon can hit and the radar shows: strangers, creatures and other players carry a `Shootable` body
-//! box and a `Blip` (a pet shows as `Kind::Pet`; the flag: a stranger that noticed the player, or a creature or
-//! other player that is no enemy); a hit inserts `Killed`, and the owning module plays the death.
+//! What the weapon can hit and the radar shows: creatures and other players carry a `Shootable` body box and a
+//! `Blip` (a pet shows as `Kind::Pet`; the flag: a creature or other player that is no enemy); a hit inserts `Killed`, and the owning module plays the death.
 //! Sides: everything alive is an enemy (hunts the player and the player's friends), neutral (minds its own
 //! business) or a friend (never harms the player, fights the player's enemies). A group's `Sides` are weights
 //! (`pick` rolls one side, so a group can be mixed); each living thing carries its side now in `Sided` (kept by
-//! its own module, provoked ones as enemies), and `foe` says who fights whom, the same for creatures, strangers
-//! and other players. A hit remembers who dealt it (`Shootable::hurt_by`), so the hit one can turn against its
-//! attacker. Damage dealt across modules (a creature biting another player or a stranger) is queued in `Hits`
+//! its own module, provoked ones as enemies), and `foe` says who fights whom, the same for creatures and other
+//! players. A hit remembers who dealt it (`Shootable::hurt_by`), so the hit one can turn against its
+//! attacker. Damage dealt across modules (a creature biting another player) is queued in `Hits`
 //! and applied after all have acted (`apply_hits`). A weapon's effect on what it hits (`Struck`: befriend,
 //! enrage, resize, heal) is a message each owning module reads for its own things.
 
@@ -40,7 +39,7 @@ pub(crate) enum Strike {
     Heal(f32),
 }
 
-/// A weapon's effect hit this body: read by the module that owns it (creatures, strangers, other players).
+/// A weapon's effect hit this body: read by the module that owns it (creatures, other players).
 #[derive(Message, Clone, Copy, Debug)]
 pub(crate) struct Struck {
     pub(crate) target: Entity,
@@ -49,7 +48,6 @@ pub(crate) struct Struck {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    Stranger,
     Dog,
     /// A pet creature of the player.
     Pet,
@@ -57,7 +55,7 @@ pub enum Kind {
     Rival,
 }
 
-/// Who dealt a hit: the player, or a creature, stranger or other player.
+/// Who dealt a hit: the player, or a creature or other player.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Attacker {
     Player,
@@ -122,8 +120,8 @@ impl Killed {
     }
 }
 
-/// Shown on the radar as this kind; `true` when it is alerted (a stranger that noticed the player) or no enemy
-/// (a creature or another player that is neutral or a friend). The colour follows `Sided`.
+/// Shown on the radar as this kind; `true` when it is no enemy (a creature or another player that is neutral
+/// or a friend). The colour follows `Sided`.
 #[derive(Component)]
 pub struct Blip(pub Kind, pub bool);
 
@@ -321,7 +319,6 @@ fn weight(v: f32) -> Value {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Group {
     Creature,
-    Stranger,
     Player,
 }
 
@@ -332,19 +329,12 @@ pub fn effective(side: Side, provoked: bool) -> Side {
 
 /// Whether one living thing (its group and side now) fights another. Neutrals fight nobody by themselves
 /// (what hurt them is their owner's business); enemies fight friends and friends enemies; enemies of
-/// different groups fight each other too (creatures bite other players, players shoot creatures and
-/// strangers), except creatures and strangers, who work together against the player.
+/// different groups fight each other too (creatures bite other players, players shoot creatures).
 pub fn foe(me: (Group, Side), it: (Group, Side)) -> bool {
     match (me.1, it.1) {
         (Side::Neutral, _) | (_, Side::Neutral) | (Side::Friend, Side::Friend) => false,
         (Side::Enemy, Side::Friend) | (Side::Friend, Side::Enemy) => true,
-        (Side::Enemy, Side::Enemy) => {
-            me.0 != it.0
-                && !matches!(
-                    (me.0, it.0),
-                    (Group::Creature, Group::Stranger) | (Group::Stranger, Group::Creature)
-                )
-        }
+        (Side::Enemy, Side::Enemy) => me.0 != it.0,
     }
 }
 
@@ -449,7 +439,7 @@ fn apply_hits(
         body.hp -= damage;
         body.hurt_by = Some(by);
         let cry = match body.kind {
-            Kind::Stranger | Kind::Rival => Sfx::Kill,
+            Kind::Rival => Sfx::Kill,
             Kind::Dog | Kind::Pet => Sfx::Yelp,
         };
         if body.hp <= 0.0 {
@@ -541,7 +531,7 @@ mod tests {
     }
 
     /// Who fights whom: enemies and friends both ways, neutrals left alone, a provoked neutral an enemy,
-    /// enemies of different groups (not creatures and strangers), friendly fire off and on.
+    /// enemies of different groups, friendly fire off and on.
     #[test]
     fn foes() {
         use Group::*;
@@ -551,22 +541,17 @@ mod tests {
             ((Creature, Friend), (Creature, Enemy), true),
             ((Creature, Friend), (Player, Enemy), true),
             ((Player, Enemy), (Creature, Friend), true),
-            ((Player, Friend), (Stranger, Enemy), true),
             ((Creature, Enemy), (Player, Friend), true),
             ((Creature, Enemy), (Creature, Enemy), false),
             ((Player, Enemy), (Player, Enemy), false),
             ((Creature, Enemy), (Player, Enemy), true),
             ((Player, Enemy), (Creature, Enemy), true),
-            ((Player, Enemy), (Stranger, Enemy), true),
-            ((Creature, Enemy), (Stranger, Enemy), false),
-            ((Stranger, Enemy), (Creature, Enemy), false),
             ((Creature, Friend), (Creature, Friend), false),
             ((Player, Friend), (Creature, Friend), false),
             ((Creature, Neutral), (Player, Friend), false),
             ((Creature, Enemy), (Creature, Neutral), false),
             ((Player, Enemy), (Player, Neutral), false),
             ((Player, Friend), (Creature, Neutral), false),
-            ((Stranger, Neutral), (Creature, Enemy), false),
         ];
         for (me, it, want) in table {
             assert_eq!(foe(me, it), want, "{me:?} against {it:?}");

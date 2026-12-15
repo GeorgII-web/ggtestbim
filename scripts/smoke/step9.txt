@@ -2,7 +2,7 @@
 # get random weapons in their streets (beacons, radar dots); walking into one takes it in hand and the watch
 # tells what it is.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
 wait 2
 expect-count loot = 0
 say four times as many weapons on the map

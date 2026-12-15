@@ -1,8 +1,8 @@
 //! The rest of the world, the player and the rules of a game by rule (`world_wish`, read in `read_line` after
-//! the destruction's rules and before the city's): what a part of a line asks of the clouds and the weather, the strangers' and the other players' size and look, the flashlight, the light sticks and the
+//! the destruction's rules and before the city's): what a part of a line asks of the clouds and the weather, the other players' size, the flashlight, the light sticks and the
 //! artifacts, the sound and the watch's voice, the parts of the screen and the field of view, the dogs'
 //! director; the player's body (size, max health, jumps, fall damage), flying and ghost mode; teleports;
-//! other players, strangers, artifacts and light sticks on call and cleared; the rules of a game (goal,
+//! other players, artifacts and light sticks on call and cleared; the rules of a game (goal,
 //! time limit, lives, the start, a new round). Each ends in one `Command::Patch` (of `settings`, `world`,
 //! `weather`, `rules`), the same the AI agent writes, or an `Action` (`Teleport`, `Call`, `Clear`,
 //! `RestartRound`).
@@ -18,8 +18,8 @@ use serde_json::{Map, Value, json};
 
 use super::{
     ARTICLES, Action, BOOM, CITY_WORDS, COLLAPSE, COLORS, Command, EXPLOSIONS, FILL, GLUE,
-    HAVOC_THINGS, METEOR, NEGATIONS, OPENERS, PET, QUAKE, RIVAL, Reading, SHADES, STRANGER, TIMES,
-    TREES, carry_on, color_text, content, creature_word, cuts, look_color, mentions, one_number,
+    HAVOC_THINGS, METEOR, NEGATIONS, OPENERS, PET, QUAKE, RIVAL, Reading, SHADES, TIMES, TREES,
+    carry_on, color_text, content, creature_word, cuts, look_color, mentions, one_number,
     read_rules, says_how, segments, states, take_side, words,
 };
 use crate::calls::Thing;
@@ -433,7 +433,7 @@ pub(super) fn world_wish(line: &str, t: &Tuning) -> Option<Reading> {
             readings.push(None);
             continue;
         }
-        // A part as said first ("giant strangers" after "give me two pets"), with the verb `segments` lends
+        // A part as said first ("giant players" after "give me two pets"), with the verb `segments` lends
         // it only when that is not read whole.
         let alone = (said != part)
             .then(|| world_part(said, &game))
@@ -489,8 +489,8 @@ pub(super) fn world_wish(line: &str, t: &Tuning) -> Option<Reading> {
     Some(all)
 }
 
-/// The parts of a line (`segments`), a list of colours kept with its thing: "red and yellow strangers" is
-/// one part, so is "paint the strangers red and yellow"; each with the verb `segments` lent it and as said.
+/// The parts of a line (`segments`), a list of colours kept with its thing: "red and yellow dogs" is
+/// one part, so is "paint the dogs red and yellow"; each with the verb `segments` lent it and as said.
 fn parts(line: &str) -> (Vec<String>, Vec<String>) {
     let segs = segments(line);
     let spans = cuts(line);
@@ -579,14 +579,13 @@ fn world_part(part: &str, t: &Tuning) -> Option<Reading> {
     if !mentions(&w, t.kinds()).is_empty() {
         return None;
     }
-    let readers: [Reader; 15] = [
+    let readers: [Reader; 14] = [
         districts_part,
         teleport_part,
         call_part,
         clear_part,
         clouds_part,
         weather_part,
-        strangers_part,
         players_part,
         flashlight_part,
         sticks_part,
@@ -961,7 +960,7 @@ fn me_part(p: &mut Words) -> Option<Vec<Command>> {
         return None;
     }
     // Another thing named makes the part that thing's ("give the other players more health", "make the
-    // strangers fly", "give the creatures more health", "give me giant strangers").
+    // players fly", "give the creatures more health", "give me giant players").
     if p.w.iter().any(|x| {
         thing_word(x).is_some() || (creature_word(x) && !["ghost", "ghosts"].contains(&x.as_str()))
     }) {
@@ -1272,7 +1271,6 @@ fn teleport_part(p: &mut Words) -> Option<Vec<Command>> {
 fn thing_word(x: &str) -> Option<(Thing, bool)> {
     Some(match x {
         x if RIVAL.contains(&x) => (Thing::Players, !x.ends_with('s')),
-        x if STRANGER.contains(&x) => (Thing::Strangers, !x.ends_with('s')),
         "artifact" => (Thing::Artifacts, true),
         "artifacts" => (Thing::Artifacts, false),
         "stick" | "lightstick" | "glowstick" => (Thing::Sticks, true),
@@ -1281,7 +1279,7 @@ fn thing_word(x: &str) -> Option<(Thing, bool)> {
     })
 }
 
-/// Things on call: "spawn three enemy players", "bring two friendly soldiers", "spawn a stranger", "drop
+/// Things on call: "spawn three enemy players", "bring two friendly soldiers", "spawn a rival", "drop
 /// five artifacts here" ("give me five artifacts" stays the old rules' gift, "give me more
 /// glow sticks" their time).
 fn call_part(p: &mut Words) -> Option<Vec<Command>> {
@@ -1330,12 +1328,12 @@ fn call_part(p: &mut Words) -> Option<Vec<Command>> {
     })])
 }
 
-/// Things taken away: "remove the strangers", "kill all players", "get rid of the strangers".
+/// Things taken away: "remove the players", "kill all players", "get rid of the soldiers".
 /// A side named ("kill the enemy players") is the sides' rules'.
 fn clear_part(p: &mut Words) -> Option<Vec<Command>> {
     let verb = p.at(&CLEAR)?;
     let (at, (thing, _)) = (0..p.w.len()).find_map(|i| thing_word(&p.w[i]).map(|t| (i, t)))?;
-    if !matches!(thing, Thing::Strangers | Thing::Players) {
+    if thing != Thing::Players {
         return None;
     }
     let mut probe = p.used.clone();
@@ -1657,103 +1655,6 @@ fn clouds_part(p: &mut Words) -> Option<Vec<Command>> {
         return None;
     }
     Some(patch.commands())
-}
-
-/// The strangers' look and body: "giant strangers", "tiny strangers", "red strangers", "strangers with blue
-/// eyes", "faster strangers" (their speed, never their number), "tougher strangers", "normal strangers".
-/// Their number and side are the old rules'.
-fn strangers_part(p: &mut Words) -> Option<Vec<Command>> {
-    p.at(&STRANGER)?;
-    let t = p.t;
-    let mut q = Words::new(&p.w.join(" "), t);
-    if take_side(&q.w, &mut q.used).is_some() {
-        return None;
-    }
-    let mut patch = Patch::default();
-    p.take_all(&STRANGER);
-    if p.take(&NORMAL).is_some() {
-        for k in [
-            Knob::StrangerSize,
-            Knob::StrangerSpeed,
-            Knob::StrangerHealth,
-        ] {
-            patch.knob(k, 1.0);
-        }
-        patch.put("world", "stranger_color", json!("natural"));
-        patch.put("world", "stranger_eyes", json!("natural"));
-        p.take_all(&["again", "back", "look"]);
-        return Some(patch.commands());
-    }
-    if let Some(e) = p.at(&["eyes", "eye", "eyed"]) {
-        p.used[e] = true;
-        let c = color_near(p, e)?;
-        patch.put("world", "stranger_eyes", json!(c));
-        p.take_all(&["with", "eyes", "eye", "eyed", "glowing"]);
-    }
-    let body = p.colors();
-    if let Some(c) = body.first() {
-        patch.put("world", "stranger_color", json!(c));
-        p.take_all(&["skin", "body", "bodies", "dressed", "coats"]);
-    }
-    if let Some(v) = size_of(p, Knob::StrangerSize, 2.0, 0.5) {
-        patch.knob(Knob::StrangerSize, v);
-    }
-    if p.has(&FAST) || p.has(&SLOW) {
-        let now = t.get(Knob::StrangerSpeed);
-        let v = if let Some(f) = p.factor() {
-            p.take_all(&FAST);
-            now * f
-        } else if p.take(&SLOW).is_some() {
-            now / 1.5
-        } else {
-            p.take_all(&FAST);
-            now * 1.5
-        };
-        p.take_all(&["as"]);
-        patch.knob(Knob::StrangerSpeed, v);
-    }
-    if let Some(i) = p.at(&[
-        "tougher", "tough", "stronger", "sturdier", "weaker", "fragile", "health", "hp",
-    ]) {
-        p.used[i] = true;
-        let now = t.get(Knob::StrangerHealth);
-        let v = match p.w[i].as_str() {
-            "weaker" | "fragile" => now / 1.5,
-            "health" | "hp" => match p.factor() {
-                Some(f) => now * f,
-                None => p.number().unwrap_or(now * 1.5),
-            },
-            _ => p.factor().map_or(now * 1.5, |f| now * f),
-        };
-        patch.knob(Knob::StrangerHealth, v);
-    }
-    if patch.0.is_empty() {
-        return None;
-    }
-    Some(patch.commands())
-}
-
-/// The colour right before a word ("blue eyes", "dark red eyes"), else right after it ("eyes of red"); the
-/// words taken.
-fn color_near(p: &mut Words, at: usize) -> Option<String> {
-    let colour = |p: &Words, j: usize| !p.used[j] && COLORS.iter().any(|c| c.0 == p.w[j]);
-    let j = if at > 0 && colour(p, at - 1) {
-        at - 1
-    } else {
-        (at + 1..p.w.len().min(at + 4)).find(|j| colour(p, *j))?
-    };
-    let shade = j > 0 && !p.used[j - 1] && SHADES.contains(&p.w[j - 1].as_str());
-    let text = if shade {
-        format!("{} {}", p.w[j - 1], p.w[j])
-    } else {
-        p.w[j].clone()
-    };
-    let (_, c) = look_color(&text)?;
-    p.used[j] = true;
-    if shade {
-        p.used[j - 1] = true;
-    }
-    Some(color_text(Some(c)))
 }
 
 /// The other players' size: "giant soldiers", "small players", "make the players twice as big". Everything
@@ -2192,7 +2093,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{line}: nothing at {place} in {doc}"))
     }
 
-    /// The wordings of the clouds, weather, strangers, players, lights, sound, screen and director.
+    /// The wordings of the clouds, weather, players, lights, sound, screen and director.
     #[test]
     fn world_by_rules() {
         for (line, place, want) in [
@@ -2244,16 +2145,6 @@ mod tests {
             ("make it foggy", "/weather/kind", json!("fog")),
             ("misty weather", "/weather/kind", json!("fog")),
             ("sunny", "/settings/clouds", json!(22)),
-            ("giant strangers", "/settings/stranger_size", json!(2)),
-            ("tiny strangers", "/settings/stranger_size", json!(0.5)),
-            ("red strangers", "/world/stranger_color", json!("red")),
-            (
-                "strangers with blue eyes",
-                "/world/stranger_eyes",
-                json!("blue"),
-            ),
-            ("faster strangers", "/settings/stranger_speed", json!(1.5)),
-            ("tougher strangers", "/settings/stranger_health", json!(1.5)),
             ("giant soldiers", "/settings/rival_size", json!(2)),
             ("small players", "/settings/rival_size", json!(0.7)),
             ("a red flashlight", "/world/flashlight_color", json!("red")),
@@ -2339,7 +2230,6 @@ mod tests {
             ("hide the radar", "show the radar"),
             ("hide the hud", "show everything"),
             ("make the packs hunters", "let the dogs decide again"),
-            ("giant red strangers", "normal strangers"),
             ("random start off", "turn on the random start"),
             ("no districts", "normal districts"),
         ] {
@@ -2456,13 +2346,13 @@ mod tests {
                 2,
                 Some(Side::Friend),
             ),
-            ("spawn a stranger", Thing::Strangers, 1, None),
+            ("spawn a rival", Thing::Players, 1, None),
             ("drop five artifacts here", Thing::Artifacts, 5, None),
             ("drop three light sticks", Thing::Sticks, 3, None),
         ] {
             assert_eq!(act(line), Action::Call { thing, count, side }, "{line}");
         }
-        assert_eq!(act("remove the strangers"), Action::Clear(Thing::Strangers));
+        assert_eq!(act("remove the soldiers"), Action::Clear(Thing::Players));
         assert_eq!(act("kill all players"), Action::Clear(Thing::Players));
         assert_eq!(act("restart the round"), Action::RestartRound);
         assert_eq!(act("start over"), Action::RestartRound);
@@ -2509,18 +2399,13 @@ mod tests {
                 "/settings/rival_health",
                 json!(1.5),
             ),
-            (
-                "give the strangers more health",
-                "/settings/stranger_health",
-                json!(1.5),
-            ),
         ] {
             assert_eq!(at(line, place), want, "{line}");
         }
         // Another's health is never the player's.
         for line in [
             "give the other players more health",
-            "give the strangers more health",
+            "give the creatures more health",
         ] {
             let (doc, _) = after(&[line]);
             assert!(
@@ -2597,10 +2482,6 @@ mod tests {
             vec![Command::Tune(Knob::DogSpeed, Change::Mul(1.5))]
         );
         assert_eq!(
-            read("more strangers", &t).commands,
-            vec![Command::Tune(Knob::Strangers, Change::Mul(1.5))]
-        );
-        assert_eq!(
             read("give me 5 artifacts", &t).commands,
             vec![Command::GiveArtifacts(5)]
         );
@@ -2635,10 +2516,10 @@ mod tests {
             "how do I fly?",
             "can I teleport?",
             "what is my goal?",
-            "the strangers are too fast",
+            "the players are too fast",
             "the rain is too heavy",
             "there are too many clouds",
-            "the strangers are bigger than the dogs",
+            "the players are bigger than the dogs",
             "don't make it rain",
             "never let me fly",
         ] {
@@ -2650,26 +2531,17 @@ mod tests {
         // A remark, then the wish.
         assert_eq!(
             at(
-                "the strangers are too fast, make them slower",
-                "/settings/stranger_speed"
+                "the dogs are too fast, make them slower",
+                "/settings/creature_speed"
             ),
             json!(0.6666667)
         );
         // Each part its own thing.
-        let (doc, _) = after(&["make the flashlight red and the strangers giant"]);
+        let (doc, _) = after(&["make the flashlight red and the players giant"]);
         assert_eq!(doc.pointer("/world/flashlight_color"), Some(&json!("red")));
-        assert_eq!(doc.pointer("/settings/stranger_size"), Some(&json!(2)));
-        let (doc, _) = after(&["make the dogs faster and the strangers slower"]);
-        assert_eq!(doc.pointer("/settings/creature_speed"), Some(&json!(1.5)));
-        assert_eq!(
-            doc.pointer("/settings/stranger_speed"),
-            Some(&json!(0.6666667))
-        );
-        let (doc, _) = after(&["make the strangers faster and bigger"]);
-        assert_eq!(doc.pointer("/settings/stranger_speed"), Some(&json!(1.5)));
-        assert_eq!(doc.pointer("/settings/stranger_size"), Some(&json!(1.5)));
-        let (doc, _) = after(&["red strangers and heavy rain"]);
-        assert_eq!(doc.pointer("/world/stranger_color"), Some(&json!("red")));
+        assert_eq!(doc.pointer("/settings/rival_size"), Some(&json!(2)));
+        let (doc, _) = after(&["giant players and heavy rain"]);
+        assert_eq!(doc.pointer("/settings/rival_size"), Some(&json!(2)));
         assert_eq!(doc.pointer("/weather/strength"), Some(&json!(2.5)));
         // Words the rules do not read are named, and the part with them is not carried out when a negation
         // is left.
@@ -2724,7 +2596,7 @@ mod tests {
     fn unread_words_as_typed() {
         let rest: Vec<String> = ["dance", "25", "do", "not"].map(String::from).to_vec();
         assert_eq!(
-            as_typed("Make the strangers Dance twenty five times, don't", &rest),
+            as_typed("Make the players Dance twenty five times, don't", &rest),
             ["Dance", "twenty five", "don't"]
         );
     }
@@ -2734,16 +2606,16 @@ mod tests {
     #[test]
     fn agent_world_answers() {
         let (cmds, say) = agent_reply(
-            r#"Sure! {"set": {"stranger_size": 3, "fly": true}, "weather": {"kind": "rain", "strength": 2},
-               "world": {"stranger_color": "red"}, "rules": {"goal": "artifacts", "count": 2, "lives": 3},
+            r#"Sure! {"set": {"rival_size": 3, "fly": true}, "weather": {"kind": "rain", "strength": 2},
+               "world": {"flashlight_color": "red"}, "rules": {"goal": "artifacts", "count": 2, "lives": 3},
                "do": [{"teleport": "roof"}, {"spawn": {"what": "players", "count": 3, "side": "enemy"}},
-               {"clear": "strangers"}, "restart_round"], "say": "Here you go."}"#,
+               {"clear": "players"}, "restart_round"], "say": "Here you go."}"#,
         );
         assert_eq!(say.as_deref(), Some("Here you go."));
         let mut d = Design::default();
         carry_on(&cmds, &mut d.parts());
         let doc = game::document(&d.parts(), false);
-        assert_eq!(doc.pointer("/settings/stranger_size"), Some(&json!(3)));
+        assert_eq!(doc.pointer("/settings/rival_size"), Some(&json!(3)));
         assert_eq!(doc.pointer("/weather/kind"), Some(&json!("rain")));
         assert_eq!(doc.pointer("/rules/lives"), Some(&json!(3)));
         let acts: Vec<&Action> = cmds
@@ -2762,7 +2634,7 @@ mod tests {
                     count: 3,
                     side: Some(Side::Enemy)
                 },
-                &Action::Clear(Thing::Strangers),
+                &Action::Clear(Thing::Players),
                 &Action::RestartRound,
             ]
         );
@@ -2784,7 +2656,7 @@ mod tests {
         let mut d = d;
         let games = Games::at(std::env::temp_dir().join("ggtestbim-no-games"));
         for wish in [
-            "red strangers and heavy rain",
+            "giant players and heavy rain",
             "let me fly and take me to the roof",
             "spawn three enemy players",
             "the goal is to collect ten artifacts, three lives",

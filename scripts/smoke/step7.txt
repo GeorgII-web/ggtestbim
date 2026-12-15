@@ -2,7 +2,7 @@
 # spiders after the player on a roof, the escort of pets, deeds (neutral horses saved from rats become
 # friends), other players in bands with artifacts, the weather switch.
 say quiet streets
-agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Quiet streets."}
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Quiet streets."}
 tp 60 0.5 30
 look 90 0
 wait 1

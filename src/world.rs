@@ -1,8 +1,7 @@
 //! The colours and words of the rest of the world that no knob holds (`WorldLook`, the `world` section of the
-//! game document): the strangers' body and eye colour (none: as designed; a friend's green eyes stay unless
-//! an eye colour is set), the flashlight's, the light sticks' and the artifacts' colour, and the dogs'
-//! director style (none: the director chooses, `director`; one of `Style::ALL`: that style always). The
-//! numbers of these things (the strangers' size, the lights' brightness, the screen's parts) are knobs of
+//! game document): the flashlight's, the light sticks' and the artifacts' colour (none: as designed), and the
+//! dogs' director style (none: the director chooses, `director`; one of `Style::ALL`: that style always). The
+//! numbers of these things (the lights' brightness, the screen's parts) are knobs of
 //! `tuning`. `WorldSection` writes, patches, resets and explains it; the modules read it live.
 
 use bevy::prelude::*;
@@ -15,10 +14,6 @@ use crate::game::{Parts, Report, Section, brief, object};
 /// The world's own colours and the director's style; all None or empty as designed.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct WorldLook {
-    /// The strangers' body (designed: nearly black).
-    pub(crate) stranger_color: Option<Color>,
-    /// The strangers' eyes, friends' too (designed: pale yellow, a friend's green).
-    pub(crate) stranger_eyes: Option<Color>,
     /// The flashlight's light (designed: warm white).
     pub(crate) flashlight: Option<Color>,
     /// The light sticks' glow and light (designed: green).
@@ -39,21 +34,7 @@ type ColorRow = (
 );
 
 /// Every one-colour field of `WorldLook`. The words: "{}" is the colour's name.
-const COLORS: [ColorRow; 5] = [
-    (
-        "stranger_color",
-        |w| w.stranger_color,
-        |w, c| w.stranger_color = c,
-        "the strangers are {}",
-        "the strangers are dark again",
-    ),
-    (
-        "stranger_eyes",
-        |w| w.stranger_eyes,
-        |w, c| w.stranger_eyes = c,
-        "the strangers' eyes are {}",
-        "the strangers' eyes are as designed again",
-    ),
+const COLORS: [ColorRow; 3] = [
     (
         "flashlight_color",
         |w| w.flashlight,
@@ -78,9 +59,7 @@ const COLORS: [ColorRow; 5] = [
 ];
 
 /// Other names the agent may use for a field.
-const ALIASES: [(&str, &str); 8] = [
-    ("stranger_body", "stranger_color"),
-    ("stranger_eye_color", "stranger_eyes"),
+const ALIASES: [(&str, &str); 6] = [
     ("flashlight", "flashlight_color"),
     ("stick_color", "light_stick_color"),
     ("light_sticks", "light_stick_color"),
@@ -171,7 +150,7 @@ pub(crate) fn patch(w: &mut WorldLook, v: &Value, report: &mut Report) {
     }
 }
 
-/// `world`: the strangers', the lights' and the artifacts' colour, the director's style.
+/// `world`: the lights' and the artifacts' colour, the director's style.
 pub(crate) struct WorldSection;
 
 impl Section for WorldSection {
@@ -199,7 +178,7 @@ impl Section for WorldSection {
         format!(
             "World colours now, under \"world\" (a colour name, \"#rrggbb\" or \"natural\" = as designed): \
              {}. director: auto (the director adapts the dogs) or hunters, stalkers, lull, balanced (that \
-             style always). Example: {{\"world\": {{\"stranger_color\": \"red\", \"director\": \"lull\"}}}}\n",
+             style always). Example: {{\"world\": {{\"flashlight_color\": \"red\", \"director\": \"lull\"}}}}\n",
             json(&p.tuning.world, true)
         )
     }
@@ -218,8 +197,6 @@ mod tests {
         let mut d = Design::default();
         assert_eq!(json(&d.tuning.world, false), Value::Null);
         let patch = json!({"world": {
-            "stranger_color": "white",
-            "stranger_eyes": "#00ff80",
             "flashlight_color": "red",
             "light_stick_color": "blue",
             "artifact_color": "green",
@@ -230,14 +207,14 @@ mod tests {
         assert!(
             report
                 .changed
-                .contains(&"the strangers are white".to_string())
+                .contains(&"the flashlight shines red".to_string())
         );
         assert!(
             report
                 .changed
                 .contains(&"the dogs play hunters now".to_string())
         );
-        assert!(d.tuning.world.stranger_color.is_some());
+        assert!(d.tuning.world.flashlight.is_some());
         assert_eq!(d.tuning.world.director, Some(Style::Hunters));
         for full in [false, true] {
             let doc = document(&d.parts(), full);
@@ -246,12 +223,11 @@ mod tests {
             assert_eq!(e.tuning.world, d.tuning.world, "full {full}");
         }
         let saved = document(&d.parts(), false);
-        assert_eq!(saved["world"]["stranger_color"], "white");
+        assert_eq!(saved["world"]["flashlight_color"], "red");
         assert_eq!(saved["world"]["director"], "hunters");
 
         // Back to the design, word by word; nothing left in the saved document.
-        let back = json!({"world": {"stranger_color": "natural",
-            "stranger_eyes": "natural", "flashlight": "natural", "stick_color": "natural",
+        let back = json!({"world": {"flashlight": "natural", "stick_color": "natural",
             "artifacts": "natural", "style": "auto"}});
         let report = apply(&back, &mut d.parts());
         assert!(report.skipped.is_empty(), "{report:?}");
@@ -265,7 +241,7 @@ mod tests {
 
         // Wrong values change nothing and are named.
         let report = apply(
-            &json!({"world": {"stranger_color": "plaid", "director": "chess", "bogus": 1}}),
+            &json!({"world": {"flashlight_color": "plaid", "director": "chess", "bogus": 1}}),
             &mut d.parts(),
         );
         assert_eq!(report.skipped.len(), 3, "{report:?}");
@@ -281,8 +257,8 @@ mod tests {
         assert_eq!(director_of("balanced"), Some(Some(Style::Balanced)));
         assert_eq!(director_of("chess"), None);
         let mut d = Design::default();
-        let schema = WorldSection.schema(&d.parts(), "make the strangers red");
-        assert!(schema.contains("stranger_color"));
+        let schema = WorldSection.schema(&d.parts(), "make the flashlight red");
+        assert!(schema.contains("flashlight_color"));
         assert!(
             WorldSection
                 .schema(&d.parts(), "giant purple spiders")

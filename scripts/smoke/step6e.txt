@@ -1,5 +1,5 @@
 # Step 6 (everything else), part 3a: the world by typed lines the rules read (no AI): weather and clouds,
-# strangers and other players, lights, sound and screen, the dogs' style; questions and remarks left alone;
+# other players, lights, sound and screen, the dogs' style; questions and remarks left alone;
 # undo of a setting; the frame rate with full weather and a flying player.
 say arrange
 agent {"settings": {"god_mode": true, "creature_packs": 0, "rivals": 0}, "say": "Quiet."}
@@ -54,17 +54,7 @@ expect-doc /settings/wind 1.5
 say sunny
 expect-doc /weather/kind clear
 
-# Strangers and other players.
-say giant strangers
-expect-doc /settings/stranger_size 2
-say red strangers
-expect-doc /world/stranger_color red
-say strangers with blue eyes
-expect-doc /world/stranger_eyes blue
-say faster strangers
-expect-doc /settings/stranger_speed 1.5
-say tougher strangers
-expect-doc /settings/stranger_health 1.5
+# Other players.
 say giant soldiers
 expect-doc /settings/rival_size 2
 say small players

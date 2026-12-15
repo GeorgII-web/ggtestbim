@@ -3,8 +3,8 @@
 //! same desktop: the window is hidden (it still updates and renders, `window`), the mouse is never grabbed,
 //! sound is off (global volume 0, no voice), and the AI is off (no proxy call, no download, no speech
 //! recognition). The world seed is fixed (`SEED`; `--seed <n>` picks another, also without a script), the day
-//! starts at noon, and the saved games live in a folder of the run's own, emptied at its start. Creatures,
-//! strangers and other players behave as always.
+//! starts at noon, and the saved games live in a folder of the run's own, emptied at its start. Creatures
+//! and other players behave as always.
 //!
 //! One line is one step. A line starting with `#` is a comment (copied to the log). A line the game does
 //! not understand is a FAIL, so a typo cannot pass.
@@ -17,14 +17,14 @@
 //! | `wait <seconds>` | lets the game run |
 //! | `expect <text>` | the watch's message, or its answer to the last `say` / `agent`, contains the text (any case) |
 //! | `expect-doc <json pointer> <json value>` | the full game document (with its `name`) has this value there; numbers may differ by a thousandth; a bare word is a string |
-//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`; `buildings` in the loaded chunks, `style:ruin` and `roof:spire` those of a style or roof, `trees`, `rebuilds` how often a change of the city's settings or form rebuilt the loaded world; `kind:spider` the living creatures of that kind (dashes for spaces: `kind:robot-ant`), `kind` the kinds that live, `kinds` the kinds the game has, `bodies` the dead creatures still lying; `enemies`, `neutrals`, `friends` every living creature, stranger and other player of that side, pets as friends, and `friends:bear`, `enemies:creatures`, `neutrals:players`, `friends:strangers` those of a kind or group; `near:friends` those of a side and `near:bear` those of a kind within 15 m of the player, pets left out; `helps` how often friendly strangers helped the hunted player; `parts` the parts of the loaded chunks (`boxes` their collision boxes), `falling` the bodies falling now, `rubble` the parts that landed, `carves` how many carves there were, `top:<x>:<z>` the height of the highest standing part over that place in cm; `debris` the debris pieces alive (dust too), `blasts` how many blasts went off; `meteors` the meteors in the air, `demolitions` the blasts and demolitions the player's wishes still have to start, `standing` the buildings of the loaded chunks that still stand; `health` the player's health; `fps` the frames of the last second; `height` the player's feet above 0 in whole metres; `covered` 1 when a floor or roof is above the player's head; `weapons` the weapons carried, `equipped:<name>` 1 when that weapon is in hand (dashes for spaces: `equipped:friend-ray`; `equipped:bombs` and `equipped:light-sticks` while those are), `rounds` the rounds in its magazine, `shots` the shots fired since the start, `projectiles` those in flight; `size:spider` the mean own size of the living spiders in percent (75 to 115 as they come, changed by the shrink and growth rays); `clouds` the clouds; `particles` the weather's living particles; `weather:rain` 1 while that weather (clear, rain, snow, storm) falls; `area:desert` 1 while the player is in a district of that kind (city, downtown, forest, suburbs, desert, winter, craters, autumn, hills); `fov` the camera's field of view in whole degrees; `help` 1 while the help window is open; `supplies` the supplies lying around (`supplies:health`, `supplies:ammo`, `supplies:jetpack`, `supplies:god` those of a kind); `boosts:jetpack` and `boosts:god` 1 while the player has a jetpack's or god mode's time left; `tactics:avoiding` the other players that avoid the fight they see, `tactics:ducking` those running into cover after a hit, `tactics:ducked` how often one did since the start, `tactics:angry` the enemies angry at the player; `size` alone the player's eye height in cm, `health-max` the player's full health, `flying` 1 while flying; `lives` the lives left (0 when endless), `progress` the goal's count, `won` and `lost` the rounds won and lost, `round` the rounds started; `sticks` the light sticks; `loot` the weapons lying in the streets; `biting` the creatures in a bite's lunge now) against a number; op is one of `=` `<` `>` `<=` `>=` |
+//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`; `buildings` in the loaded chunks, `style:ruin` and `roof:spire` those of a style or roof, `trees`, `rebuilds` how often a change of the city's settings or form rebuilt the loaded world; `kind:spider` the living creatures of that kind (dashes for spaces: `kind:robot-ant`), `kind` the kinds that live, `kinds` the kinds the game has, `bodies` the dead creatures still lying; `enemies`, `neutrals`, `friends` every living creature and other player of that side, pets as friends, and `friends:bear`, `enemies:creatures`, `neutrals:players` those of a kind or group; `near:friends` those of a side and `near:bear` those of a kind within 15 m of the player, pets left out; `parts` the parts of the loaded chunks (`boxes` their collision boxes), `falling` the bodies falling now, `rubble` the parts that landed, `carves` how many carves there were, `top:<x>:<z>` the height of the highest standing part over that place in cm; `debris` the debris pieces alive (dust too), `blasts` how many blasts went off; `meteors` the meteors in the air, `demolitions` the blasts and demolitions the player's wishes still have to start, `standing` the buildings of the loaded chunks that still stand; `health` the player's health; `fps` the frames of the last second; `height` the player's feet above 0 in whole metres; `covered` 1 when a floor or roof is above the player's head; `weapons` the weapons carried, `equipped:<name>` 1 when that weapon is in hand (dashes for spaces: `equipped:friend-ray`; `equipped:bombs` and `equipped:light-sticks` while those are), `rounds` the rounds in its magazine, `shots` the shots fired since the start, `projectiles` those in flight; `size:spider` the mean own size of the living spiders in percent (75 to 115 as they come, changed by the shrink and growth rays); `clouds` the clouds; `particles` the weather's living particles; `weather:rain` 1 while that weather (clear, rain, snow, storm) falls; `area:desert` 1 while the player is in a district of that kind (city, downtown, forest, suburbs, desert, winter, craters, autumn, hills); `fov` the camera's field of view in whole degrees; `help` 1 while the help window is open; `supplies` the supplies lying around (`supplies:health`, `supplies:ammo`, `supplies:jetpack`, `supplies:god` those of a kind); `boosts:jetpack` and `boosts:god` 1 while the player has a jetpack's or god mode's time left; `tactics:avoiding` the other players that avoid the fight they see, `tactics:ducking` those running into cover after a hit, `tactics:ducked` how often one did since the start, `tactics:angry` the enemies angry at the player; `size` alone the player's eye height in cm, `health-max` the player's full health, `flying` 1 while flying; `lives` the lives left (0 when endless), `progress` the goal's count, `won` and `lost` the rounds won and lost, `round` the rounds started; `sticks` the light sticks; `loot` the weapons lying in the streets; `biting` the creatures in a bite's lunge now) against a number; op is one of `=` `<` `>` `<=` `>=` |
 //! | `expect-title <text>` | the watch's title line is exactly this |
 //! | `expect-pos <x> <y> <z> [<m>]` | the player's feet are within this many meters of the place (2 without a number) |
 //! | `dump` / `dump full` | the game document (what differs from the design, or everything), the counts and the player into the log |
 //! | `dump buildings` | the standing buildings of the loaded chunks into the log: block corner, the bounds of what stands on it, its top (to place a script's scenes) |
 //! | `tp <x> <y> <z>` | puts the player's feet there |
 //! | `tp-to style:<name>` / `tp-to roof:<name> [top \| view \| above]` | to the nearest loaded building of that style or roof: on its ground floor, 1.3 m from its south-east corner, looking across it (north-west); `top`: 80 m above its middle, to fall onto it; `view`: 9 m above the street crossing at the corner, looking at it; `above`: 30 m above that crossing, looking down at its roof |
-//! | `tp-to stranger` / `tp-to rival` / `tp-to loot` / `tp-to supply` | above and off the nearest living stranger, other player, weapon lying in the street or supply (farther and higher the bigger it is), looking at it; the log says where it was; none there fails; `tp-to loot on` / `tp-to supply on` puts the feet where the weapon or supply lies (it is taken) |
+//! | `tp-to rival` / `tp-to loot` / `tp-to supply` | above and off the nearest living other player, weapon lying in the street or supply (farther and higher the bigger it is), looking at it; the log says where it was; none there fails; `tp-to loot on` / `tp-to supply on` puts the feet where the weapon or supply lies (it is taken) |
 //! | `look <heading> <pitch>` | turns the view: degrees as the compass shows them (0 north, 90 east), pitch up positive |
 //! | `key <KeyCode> [<seconds>]` | presses a key (`KEYS`: `KeyN`, `Digit2`, `Space` ...) for one frame, or holds it that long |
 //! | `click` | a left click: one trigger pull of the weapon in hand (a burst fires all its shots) |
@@ -190,9 +190,9 @@ enum Step {
 }
 
 /// What `tp-to` finds besides buildings: the nearest living one of these.
-const THINGS: [&str; 4] = ["stranger", "rival", "loot", "supply"];
+const THINGS: [&str; 3] = ["rival", "loot", "supply"];
 
-/// Puts the player above and off the nearest living stranger or other player, looking at it (a
+/// Puts the player above and off the nearest living other player, weapon or supply, looking at it (a
 /// screenshot shows it whole whatever its size): its place and how far it was.
 fn view_of(world: &mut World, what: &str, on: bool) -> Option<(Vec3, f32)> {
     let feet = world
@@ -203,11 +203,6 @@ fn view_of(world: &mut World, what: &str, on: bool) -> Option<(Vec3, f32)> {
     let nearest = |list: Vec<(Vec3, f32)>| {
         list.into_iter()
             .min_by(|a, b| a.0.distance(feet).total_cmp(&b.0.distance(feet)))
-    };
-    let kind = if what == "stranger" {
-        Kind::Stranger
-    } else {
-        Kind::Rival
     };
     let living: Vec<(Vec3, f32)> = if what == "supply" {
         world
@@ -225,7 +220,7 @@ fn view_of(world: &mut World, what: &str, on: bool) -> Option<(Vec3, f32)> {
         world
             .query_filtered::<(&Blip, &Transform, &crate::targets::Shootable), Without<Killed>>()
             .iter(world)
-            .filter(|(b, _, _)| b.0 == kind)
+            .filter(|(b, _, _)| b.0 == Kind::Rival)
             .map(|(_, tf, s)| (tf.translation, s.height))
             .collect()
     };
@@ -298,10 +293,9 @@ impl Op {
 type Counter = fn(&mut World, &str) -> usize;
 
 /// The counts an `expect-count` can ask for. A new one is one line here.
-const COUNTERS: [(&str, Counter); 62] = [
+const COUNTERS: [(&str, Counter); 60] = [
     ("creatures", |w, _| blips(w, Kind::Dog)),
     ("pets", |w, _| blips(w, Kind::Pet)),
-    ("strangers", |w, _| blips(w, Kind::Stranger)),
     ("rivals", |w, _| blips(w, Kind::Rival)),
     ("clouds", |w, _| all::<With<crate::clouds::Cloud>>(w)),
     ("particles", |w, _| {
@@ -445,9 +439,6 @@ const COUNTERS: [(&str, Counter); 62] = [
     ("neutrals", |w, of| sided(w, Side::Neutral, of)),
     ("friends", |w, of| sided(w, Side::Friend, of)),
     ("near", near_count),
-    ("helps", |w, _| {
-        w.resource::<crate::watchers::StrangerHelp>().helped as usize
-    }),
     ("fps", |w, _| {
         w.get_resource::<FrameRate>().map_or(0, |f| f.0)
     }),
@@ -549,13 +540,12 @@ fn near_count(world: &mut World, of: &str) -> usize {
         .count()
 }
 
-/// The living things on a side (pets are friends): all, or of a group (`creatures`, `strangers`, `players`)
+/// The living things on a side (pets are friends): all, or of a group (`creatures`, `players`)
 /// or of a kind of creature by its name.
 fn sided(world: &mut World, side: Side, of: &str) -> usize {
     let group = match of {
         "" => None,
         "creatures" => Some(Group::Creature),
-        "strangers" => Some(Group::Stranger),
         "players" | "rivals" => Some(Group::Player),
         _ => {
             return world
@@ -914,7 +904,7 @@ fn step(line: &str) -> Result<Step, String> {
             Ok(Step::Tp(Vec3::new(n[0], n[1], n[2])))
         }
         "tp-to" => {
-            let usage = "it goes: tp-to style:<name> or roof:<name>, then top (to fall onto it), view or above; or tp-to stranger, rival, loot or supply (loot and supply also with on)";
+            let usage = "it goes: tp-to style:<name> or roof:<name>, then top (to fall onto it), view or above; or tp-to rival, loot or supply (loot and supply also with on)";
             let (what, top) = rest
                 .split_once(char::is_whitespace)
                 .map_or((rest, ""), |(w, t)| (w, t.trim()));
@@ -1906,7 +1896,7 @@ mod tests {
         assert!(
             step("expect-count unicorns = 3")
                 .unwrap_err()
-                .contains("creatures, pets, strangers")
+                .contains("creatures, pets, rivals")
         );
     }
 
@@ -1944,7 +1934,6 @@ mod tests {
         for name in [
             "creatures",
             "pets",
-            "strangers",
             "rivals",
             "chunks",
             "boxes",
@@ -1957,7 +1946,6 @@ mod tests {
             "enemies",
             "neutrals",
             "friends",
-            "helps",
             "parts",
             "falling",
             "rubble",

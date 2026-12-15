@@ -8,7 +8,7 @@
 //! material are merged into one mesh with world-space UVs, so textures tile at a fixed size in meters.
 //! The player's building settings (`City`, from `Tuning`: height, density, towers, pits and their depth,
 //! passages, wings, hills) scale every chunk's theme; a change rebuilds the loaded world in place
-//! (`rebuild_city`) and counts up `Level::epoch`, so the player, strangers and artifacts start over there.
+//! (`rebuild_city`) and counts up `Level::epoch`, so the player, other players and artifacts start over there.
 //! The city's form (`form::CityForm`, in `City`) gives each building a style (blocks, stepped, pyramid,
 //! slender, stilts, bunker, ruin) and a roof (flat, tiers, spire, gable, open) by weight, and sizes its windows,
 //! doors, footprint, floors and the parks' trees; a change rebuilds like the settings. The designed form rolls
@@ -72,7 +72,7 @@ pub struct Aabb {
 #[derive(Resource)]
 pub struct Level {
     chunks: HashMap<IVec2, Chunk>,
-    /// Rolls of what happens on a clock (strangers, clouds, haunted props); never a chunk's seed.
+    /// Rolls of what happens on a clock (clouds, haunted props); never a chunk's seed.
     pub(crate) rng: Rng,
     /// Rolls what a landing destroys (apart from `rng`, so damage does not change the chunks' seeds).
     bits: Rng,
@@ -102,9 +102,7 @@ pub struct Level {
     /// Gravity of falling parts (m/s²) and the collapse setting, taken from the settings every frame.
     gravity: f32,
     collapse: u8,
-    /// Watcher spots of the chunks generated since the watchers module last took them.
-    pub(crate) new_spots: Vec<Vec<Spot>>,
-    /// The same spots for the rivals (cover, hiding places, roofs).
+    /// Cover spots of the chunks generated since the rivals last took them (cover, hiding places, roofs).
     pub(crate) rival_spots: Vec<Vec<Spot>>,
     /// Artifact places (pit bottoms) of the chunks generated since the artifacts module last took them.
     pub(crate) new_artifacts: Vec<Vec3>,
@@ -748,7 +746,7 @@ impl Carved {
     }
 }
 
-/// A region of the world changed (carved, or parts fell away or landed there): bullet marks on it go, watcher
+/// A region of the world changed (carved, or parts fell away or landed there): bullet marks on it go, cover
 /// spots there are checked again, ropes tied there let go, light sticks resting there fall.
 #[derive(Message, Clone, Copy, Debug)]
 pub(crate) struct WorldCut(pub(crate) Aabb);
@@ -1062,7 +1060,6 @@ impl Level {
             version: 0,
             gravity: FALL_G,
             collapse: 1,
-            new_spots: Vec::new(),
             rival_spots: Vec::new(),
             new_artifacts: Vec::new(),
             new_chunks: Vec::new(),
@@ -1777,7 +1774,7 @@ impl Level {
             .reduce(f32::max)
     }
 
-    /// A watcher spot after a change near it: the escapes that a box now blocks are dropped; it stays when it
+    /// A cover spot after a change near it: the escapes that a box now blocks are dropped; it stays when it
     /// still has a floor under it and an escape.
     pub(crate) fn keep_spot(&self, spot: &mut Spot) -> bool {
         let floor = self
@@ -2189,8 +2186,8 @@ fn segment_hits(a: Vec3, d: Vec3, bx: &Aabb) -> bool {
     true
 }
 
-/// Where a watcher stands (feet), and its escapes: each a list of waypoints to a place out of sight from
-/// some side; the watcher picks the one that ends hidden from the player.
+/// A cover spot (feet), and its escapes: each a list of waypoints to a place out of sight from some side; a
+/// rival there picks the one that ends hidden from its threat.
 #[derive(Clone)]
 pub(crate) struct Spot {
     pub(crate) pos: Vec3,
@@ -2678,17 +2675,14 @@ fn stream(
         }
         level.chunks.insert(c, chunk);
         level.rival_spots.push(spots.clone());
-        level
-            .new_supplies
-            .push((c, seed, spots.clone(), artifacts.clone()));
-        level.new_spots.push(spots);
+        level.new_supplies.push((c, seed, spots, artifacts.clone()));
         level.new_artifacts.extend(artifacts);
         level.new_chunks.push((c, seed));
     }
 }
 
 /// A changed building setting, or the player's wish to rebuild the city (`Level::repair`): the loaded world is
-/// generated anew around the player with it (the epoch counts up so the player, strangers and artifacts start
+/// generated anew around the player with it (the epoch counts up so the player, other players and artifacts start
 /// over), the nearest chunks at once, the others streamed.
 fn rebuild_city(
     tuning: Res<Tuning>,
@@ -3412,7 +3406,7 @@ struct Builder {
     /// Parts added now are terrain.
     terrain: bool,
     props: Vec<Prop>,
-    /// Places where a watcher can stand, with their escapes.
+    /// Cover spots, with their escapes.
     spots: Vec<Spot>,
     /// Indoor air volumes (inside the outer walls of buildings and covered corridors): faces in them get
     /// the indoor materials.
@@ -3472,7 +3466,7 @@ const PIT_KINDS: [(f32, Range, Range); 3] = [
 ];
 const WING: (f32, f32) = (3.5, 7.0);
 
-/// What `generate` makes of a chunk: the boxes with their materials, the props, the watcher spots, the
+/// What `generate` makes of a chunk: the boxes with their materials, the props, the cover spots, the
 /// indoor volumes, the artifact places, and the style and roof of each building.
 struct Made {
     parts: Vec<(Aabb, Mat)>,
@@ -4649,7 +4643,7 @@ impl Builder {
         let tier = |k: u32| bl.tiers[k.min(bl.floors - 1) as usize];
         let (tx1, tz1) = tier(bl.floors);
         self.building_rooms(bl, e);
-        // Watcher spots outside: at each corner on the terrace, pressed to one of the two walls right at the
+        // Cover spots outside: at each corner on the terrace, pressed to one of the two walls right at the
         // edge (peeking around it; escapes: around the corner 1.5 m along the other wall, or 1.8 m back along
         // its own), and on one random roof corner inside the parapet (not the stairwell's; escape: 3 m back
         // from the edge).
@@ -4748,7 +4742,7 @@ impl Builder {
                     } else {
                         self.openings(u0, u1, doors, bunker)
                     };
-                    // Watcher spots: 0.35 m inside the windows of every floor (close to the glass, in the
+                    // Cover spots: 0.35 m inside the windows of every floor (close to the glass, in the
                     // light from the window), away from the stairwell; escapes: a step to either side behind
                     // the wall, or 1.8 m deeper into the room.
                     if !roof && k < bl.broken {
@@ -5657,16 +5651,16 @@ mod tests {
         assert!(ray_box(Vec3::new(0.0, 1.0, 0.0), Vec3::X, 1.5, &bx).is_none());
     }
 
-    /// Every watcher escape runs through free space, and most spots survive the check.
+    /// Every cover escape runs through free space, and most spots survive the check.
     #[test]
-    fn watcher_escapes_are_clear() {
+    fn cover_escapes_are_clear() {
         for city in [City::default(), formed(CityForm::mixed())] {
-            watcher_escapes_in(&city);
+            cover_escapes_in(&city);
         }
     }
 
-    /// Every watcher escape of 20 chunks of a city runs through free space, and most spots survive the check.
-    fn watcher_escapes_in(city: &City) {
+    /// Every cover escape of 20 chunks of a city runs through free space, and most spots survive the check.
+    fn cover_escapes_in(city: &City) {
         let mut kept = 0;
         for s in 0..20u64 {
             let Made { parts, spots, .. } =
@@ -5871,7 +5865,7 @@ mod tests {
     }
 
     /// A checksum of everything `generate` makes for a few chunks of the designed city: boxes and their
-    /// materials, props, watcher spots, indoor volumes and artifacts.
+    /// materials, props, cover spots, indoor volumes and artifacts.
     fn city_checksum(city: &City) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let mut eat = |v: u64| {
