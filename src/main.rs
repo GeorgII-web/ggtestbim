@@ -21,6 +21,7 @@ mod flashlight;
 mod form;
 mod game;
 mod health;
+mod help;
 mod hud;
 mod knowledge;
 mod level;
@@ -93,6 +94,7 @@ fn main() -> AppExit {
             watchers::WatchersPlugin,
             clouds::CloudsPlugin,
             hud::HudPlugin,
+            help::HelpPlugin,
             optic::OpticPlugin,
             weapon::WeaponPlugin,
             render_scale::RenderScalePlugin,

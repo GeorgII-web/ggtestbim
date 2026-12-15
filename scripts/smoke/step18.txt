@@ -1,0 +1,17 @@
+# Step 18, the help window: ~ opens it in the middle of the screen (the controls as key caps in four groups,
+# tips under them), ~ closes it, ~ and Esc again.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "strangers": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+expect-count help = 0
+shot h-closed
+key Backquote
+expect-count help = 1
+wait 0.3
+shot h-open
+key Backquote
+expect-count help = 0
+key Backquote
+expect-count help = 1
+key Escape
+expect-count help = 0
