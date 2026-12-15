@@ -38,7 +38,8 @@ you from cover and closes the ring, and when you are indoors one comes in while 
 gang of three or more that cannot get you out within 15 s leaves the building and blows it up (the watch \
 warns you: get out, or be buried in the rubble). The enemies read how you fight and change tactics, and \
 now and then the AI reviews it: they besiege a player who hides, fall back into an ambush when you rush \
-them, flank a sniper, cut off a runner and swarm a hurt player; the watch tells when they change. \
+them, flank a sniper, cut off a runner and swarm a hurt player; when they change the watch tells where \
+they wait for you and what to do against it. \
 Neutral and enemy players near each other team up in bands of up to eight that walk in a column behind a \
 leader; when one of a band fights, the others go round its target from both sides; creature packs of \
 their side join a band and keep near its leader. A band shares what it knows of you, and neutrals stand by \

@@ -28,7 +28,8 @@ expect The enemies are leaving your building
 # The coach reads a player holding out indoors as a hider and answers with a siege.
 expect-count coach:hider = 1
 expect-count coach:siege = 1
-expect The enemies change tactics: you hold out indoors, so they besiege you
+expect They see that you hold out indoors: they besiege you
+expect get out by another door before they blow the building up
 shot d-leaving
 wait 12
 expect-count tactics:demolished = 1

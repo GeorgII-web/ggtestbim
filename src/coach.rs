@@ -10,8 +10,11 @@
 //! player, the real AI (the proxy of `ai`, the fast `COACH_MODEL` whatever the watch thinks with) reviews the record and the doctrine
 //! on a thread of its own (it never holds up the watch or the director) and may change it; its choice holds
 //! for one review period, then the rules take over again until the next answer. An answer that does not come
-//! within `coach_ai_wait` s is dropped. A change is told on the watch (`RivalIntel::doctrine_news`) and the
-//! doctrine, the style and the AI's reason are in the watch's facts (`RivalIntel::coach`). A scripted run has
+//! within `coach_ai_wait` s is dropped. A change is told on the watch (`RivalIntel::doctrine_news`, `news`):
+//! where the enemy group is (`Situation`: how many, which way, how far, behind walls or in the open), what
+//! they read in the player and do now, and advice against it (`Doctrine::advice`); a change the AI made is
+//! told in the AI's own words (`Answer::warn`: it gets the situation too), the fixed words when it gave none.
+//! The doctrine, the style and the AI's reason are in the watch's facts (`RivalIntel::coach`). A scripted run has
 //! the AI off: only the rules decide.
 
 use std::sync::{Mutex, mpsc};
@@ -189,6 +192,30 @@ impl Doctrine {
         }
     }
 
+    /// What the player can do against it, for the watch.
+    pub(crate) fn advice(self) -> &'static str {
+        match self {
+            Doctrine::Surround => {
+                "Keep moving and break out before the ring closes; fight from a corner so only one side sees you."
+            }
+            Doctrine::Siege => {
+                "Do not stay put: get out by another door before they blow the building up, or go up and pick them off from a window."
+            }
+            Doctrine::Ambush => {
+                "Do not charge in: stop in cover and let them come to you, or blast them out from behind their wall."
+            }
+            Doctrine::Flank => {
+                "Change your place now and watch your sides; let them come close and fight them at short range."
+            }
+            Doctrine::Cutoff => {
+                "Do not run the open street: double back or cut through a building."
+            }
+            Doctrine::Swarm => {
+                "Heal and fall back to a door or a stairwell, so they come at you one at a time."
+            }
+        }
+    }
+
     /// The rules' answer to a play style.
     pub(crate) fn against(style: Style) -> Doctrine {
         match style {
@@ -241,6 +268,99 @@ impl Doctrine {
             },
         }
     }
+}
+
+/// Where the enemy group is: how many within `SITUATION_RANGE` m, how many of them behind walls (no line of
+/// sight to the player), the compass way to their middle, how far.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct Situation {
+    pub(crate) count: usize,
+    pub(crate) hidden: usize,
+    pub(crate) way: &'static str,
+    pub(crate) distance: f32,
+}
+
+/// Enemies this near make up the group the watch tells of (m).
+const SITUATION_RANGE: f32 = 90.0;
+
+/// The compass way of a flat direction (north is -z, east +x): "north", "north-east", ...
+pub(crate) fn compass(dir: Vec3) -> &'static str {
+    const WAYS: [&str; 8] = [
+        "north",
+        "north-east",
+        "east",
+        "south-east",
+        "south",
+        "south-west",
+        "west",
+        "north-west",
+    ];
+    let deg = dir.x.atan2(-dir.z).to_degrees().rem_euclid(360.0);
+    WAYS[((deg + 22.5) / 45.0) as usize % 8]
+}
+
+impl Situation {
+    /// The group of `enemies` (their eye points) round the player's `feet`; `hidden` says whether one has no
+    /// line of sight to the player.
+    pub(crate) fn of(feet: Vec3, enemies: &[Vec3], hidden: impl Fn(Vec3) -> bool) -> Situation {
+        let near: Vec<Vec3> = enemies
+            .iter()
+            .copied()
+            .filter(|e| e.distance(feet) < SITUATION_RANGE)
+            .collect();
+        if near.is_empty() {
+            return Situation::default();
+        }
+        let mid = near.iter().sum::<Vec3>() / near.len() as f32;
+        Situation {
+            count: near.len(),
+            hidden: near.iter().filter(|e| hidden(**e)).count(),
+            way: compass((mid - feet).with_y(0.0)),
+            distance: (mid - feet).with_y(0.0).length(),
+        }
+    }
+
+    /// The group in words: "Four enemies wait behind the walls to the north-east, about 30 m away." (empty
+    /// without one).
+    pub(crate) fn words(&self) -> String {
+        const NUMBERS: [&str; 7] = ["No", "One", "Two", "Three", "Four", "Five", "Six"];
+        let n = self.count;
+        if n == 0 {
+            return String::new();
+        }
+        let who = match NUMBERS.get(n) {
+            Some(w) if n == 1 => format!("{w} enemy"),
+            Some(w) => format!("{w} enemies"),
+            None => format!("{n} enemies"),
+        };
+        let hidden = self.hidden * 2 >= n;
+        let what = match (n == 1, hidden) {
+            (true, true) => "waits behind a wall",
+            (true, false) => "moves in the open",
+            (false, true) => "wait behind the walls",
+            (false, false) => "move in the open",
+        };
+        if self.distance < 8.0 {
+            return format!("{who} {what} right next to you.");
+        }
+        format!(
+            "{who} {what} to the {}, about {:.0} m away.",
+            self.way,
+            (self.distance / 5.0).round() * 5.0
+        )
+    }
+}
+
+/// The news of a change: where the group is, what they read and do now, the advice.
+pub(crate) fn news(situation: &Situation, style: Style, doctrine: Doctrine) -> String {
+    let at = situation.words();
+    let sep = if at.is_empty() { "" } else { " " };
+    format!(
+        "{at}{sep}They see that {}: {}. {}",
+        style.words(),
+        doctrine.words(),
+        doctrine.advice()
+    )
 }
 
 /// The last minutes of the player's fighting; every value decays (`WINDOW`).
@@ -459,19 +579,32 @@ fn observe(
 }
 
 /// The rules decide, the AI reviews now and then; a change goes to the watch.
+#[allow(clippy::type_complexity)]
 fn coach(
     time: Res<Time>,
     ai: Res<Ai>,
+    level: Res<Level>,
     mut coach: ResMut<Coach>,
     mut intel: ResMut<RivalIntel>,
     player: Single<&Player>,
+    others: Query<(&Transform, &Sided), (Without<Killed>, Without<Player>)>,
 ) {
     let dt = time.delta_secs();
     let c = &mut *coach;
+    // Where the enemy group is (only worked out when it is told or asked about).
+    let situation = || {
+        let enemies: Vec<Vec3> = others
+            .iter()
+            .filter(|(_, s)| s.group == Group::Player && s.side == Side::Enemy)
+            .map(|(t, _)| t.translation + Vec3::Y * 1.4)
+            .collect();
+        let feet = player.feet();
+        Situation::of(feet, &enemies, |e| level.blocked(feet + Vec3::Y * 1.5, e))
+    };
     let health = player.health / player.max_health().max(1.0);
     c.style = c.record.style(health);
     let engaged = intel.mad > 0 || intel.squad >= 2;
-    let mut chosen: Option<(Doctrine, bool, String)> = None;
+    let mut chosen: Option<(Answer, bool)> = None;
     // The AI's answer.
     if let Some(rx) = &c.pending {
         c.waited += dt;
@@ -479,9 +612,9 @@ fn coach(
         match got {
             Some(Ok(answer)) => {
                 c.pending = None;
-                if let Some((d, why)) = read_answer(&answer) {
+                if let Some(a) = read_answer(&answer) {
                     c.reviews += 1;
-                    chosen = Some((d, true, why));
+                    chosen = Some((a, true));
                 }
             }
             Some(Err(_)) => c.pending = None,
@@ -500,7 +633,7 @@ fn coach(
         c.waited = 0.0;
         c.pending = Some(Mutex::new(ask(
             COACH_MODEL,
-            prompt(&c.record, health, c.style, c.doctrine),
+            prompt(&c.record, health, c.style, c.doctrine, &situation()),
         )));
     }
     // The rules, when no AI choice holds.
@@ -508,42 +641,63 @@ fn coach(
     c.rules_in -= dt;
     if chosen.is_none() && c.ai_holds <= 0.0 && c.rules_in <= 0.0 {
         c.rules_in = RULES_EVERY();
-        chosen = Some((Doctrine::against(c.style), false, String::new()));
+        chosen = Some((
+            Answer {
+                doctrine: Doctrine::against(c.style),
+                ..default()
+            },
+            false,
+        ));
     }
-    if let Some((d, by_ai, why)) = chosen {
+    if let Some((a, by_ai)) = chosen {
         if by_ai {
             c.ai_holds = REVIEW();
         }
-        if d != c.doctrine && engaged {
-            intel.doctrine_news = Some(format!(
-                "The enemies change tactics: {}, so {}.",
-                c.style.words(),
-                d.words()
-            ));
+        if a.doctrine != c.doctrine && engaged {
+            // The AI's own warning when it gave one, else the fixed words with the situation.
+            intel.doctrine_news = Some(if a.warn.is_empty() {
+                news(&situation(), c.style, a.doctrine)
+            } else {
+                a.warn.clone()
+            });
         }
-        c.doctrine = d;
+        c.doctrine = a.doctrine;
         c.by_ai = by_ai;
-        c.why = why;
+        c.why = a.why;
     }
     intel.coach = c.text();
 }
 
 /// The AI's instructions.
 const SYSTEM: &str = "You are the tactical commander of a squad of enemy soldiers in a city shooter game. You \
-read how the human player fights and pick the squad's doctrine that beats that play style. Reply with JSON \
-only: {\"doctrine\": \"<one of the options>\", \"why\": \"<one short sentence>\"}.";
+read how the human player fights and pick the squad's doctrine that beats that play style. You also write the \
+warning the player's smart watch speaks when the doctrine changes: two short sentences to the player (\"you\"), \
+first where the enemy group is and what it does now (\"An enemy group waits for you behind the wall to the \
+north.\"), then what the player should do against it; no numbers from the statistics. Reply with JSON only: \
+{\"doctrine\": \"<one of the options>\", \"why\": \"<one short sentence>\", \"warn\": \"<the warning>\"}.";
 
-/// The question for a review: the record, the style the rules read, the doctrine now, the menu.
-pub(crate) fn prompt(record: &Record, health: f32, style: Style, now: Doctrine) -> String {
+/// The question for a review: the record, the style the rules read, where the group is, the doctrine now,
+/// the menu.
+pub(crate) fn prompt(
+    record: &Record,
+    health: f32,
+    style: Style,
+    now: Doctrine,
+    situation: &Situation,
+) -> String {
     let menu: Vec<String> = Doctrine::ALL
         .iter()
         .map(|d| format!("- {}", d.menu()))
         .collect();
     format!(
-        "{} The rules read it as a {} player. The squad's doctrine now: {}. Options:\n{}\nWhich doctrine \
-         beats this player now?",
+        "{} The rules read it as a {} player. The squad: {} The squad's doctrine now: {}. Options:\n{}\nWhich \
+         doctrine beats this player now?",
         record.describe(health),
         style.name(),
+        match situation.words() {
+            w if w.is_empty() => "no enemy near the player.".to_string(),
+            w => w,
+        },
         now.name(),
         menu.join("\n")
     )
@@ -560,20 +714,27 @@ fn ask(model: &'static str, user: String) -> mpsc::Receiver<Result<String, Strin
     rx
 }
 
-/// A reason cut to about `WHY_MOST` characters at a word.
-fn short(why: &str) -> String {
-    const WHY_MOST: usize = 160;
+/// A text cut to about `most` characters at a word.
+fn short(why: &str, most: usize) -> String {
     let why = why.trim();
-    if why.chars().count() <= WHY_MOST {
+    if why.chars().count() <= most {
         return why.to_string();
     }
-    let cut: String = why.chars().take(WHY_MOST).collect();
+    let cut: String = why.chars().take(most).collect();
     let end = cut.rfind(' ').unwrap_or(cut.len());
     format!("{}...", cut[..end].trim_end_matches([',', ';', ' ']))
 }
 
-/// The doctrine and the reason in an answer: its JSON (`doctrine`, `why`), else the first doctrine it names.
-pub(crate) fn read_answer(answer: &str) -> Option<(Doctrine, String)> {
+/// An AI's review: the doctrine, why, and the watch's warning (empty when it gave none).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(crate) struct Answer {
+    pub(crate) doctrine: Doctrine,
+    pub(crate) why: String,
+    pub(crate) warn: String,
+}
+
+/// The review in an answer: its JSON (`doctrine`, `why`, `warn`), else the first doctrine it names.
+pub(crate) fn read_answer(answer: &str) -> Option<Answer> {
     let by_name = |s: &str| {
         let s = s.trim().to_lowercase();
         Doctrine::ALL
@@ -586,11 +747,19 @@ pub(crate) fn read_answer(answer: &str) -> Option<(Doctrine, String)> {
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&answer[a..=b])
         && let Some(d) = v.get("doctrine").and_then(|d| d.as_str()).and_then(by_name)
     {
-        let why = short(v.get("why").and_then(|w| w.as_str()).unwrap_or(""));
-        return Some((d, why));
+        let text =
+            |key: &str, most: usize| short(v.get(key).and_then(|w| w.as_str()).unwrap_or(""), most);
+        return Some(Answer {
+            doctrine: d,
+            why: text("why", 160),
+            warn: text("warn", 260),
+        });
     }
     let names: Vec<String> = Doctrine::ALL.iter().map(|d| d.name().into()).collect();
-    crate::ai::pick_option(answer, &names).map(|i| (Doctrine::ALL[i], String::new()))
+    crate::ai::pick_option(answer, &names).map(|i| Answer {
+        doctrine: Doctrine::ALL[i],
+        ..default()
+    })
 }
 
 #[cfg(test)]
@@ -660,24 +829,83 @@ mod tests {
     fn answers() {
         assert_eq!(
             read_answer(r#"{"doctrine": "ambush", "why": "It charges in."}"#),
-            Some((Doctrine::Ambush, "It charges in.".into()))
+            Some(Answer {
+                doctrine: Doctrine::Ambush,
+                why: "It charges in.".into(),
+                ..default()
+            })
         );
         assert_eq!(
-            read_answer("Sure! ```json\n{\"doctrine\": \"Siege\", \"why\": \"hides\"}\n```"),
-            Some((Doctrine::Siege, "hides".into()))
+            read_answer(
+                "Sure! ```json\n{\"doctrine\": \"Siege\", \"why\": \"hides\", \"warn\": \"Get out!\"}\n```"
+            ),
+            Some(Answer {
+                doctrine: Doctrine::Siege,
+                why: "hides".into(),
+                warn: "Get out!".into(),
+            })
         );
         assert_eq!(
             read_answer("I would flank this one."),
-            Some((Doctrine::Flank, String::new()))
+            Some(Answer {
+                doctrine: Doctrine::Flank,
+                ..default()
+            })
         );
         assert_eq!(read_answer("No idea."), None);
-        let long = short(&"word ".repeat(60));
+        let long = short(&"word ".repeat(60), 160);
         assert!(long.len() <= 163 && long.ends_with("word..."), "{long}");
-        let p = prompt(&minutes(1.0), 0.8, Style::Balanced, Doctrine::Surround);
+        let p = prompt(
+            &minutes(1.0),
+            0.8,
+            Style::Balanced,
+            Doctrine::Surround,
+            &Situation::default(),
+        );
         assert!(
-            p.contains("cutoff:") && p.contains("80% of its health"),
+            p.contains("cutoff:") && p.contains("80% of its health") && p.contains("no enemy near"),
             "{p}"
         );
+    }
+
+    /// Where the enemy group is, in words, and the watch's news with the advice.
+    #[test]
+    fn situation_and_advice() {
+        assert_eq!(compass(Vec3::NEG_Z), "north");
+        assert_eq!(compass(Vec3::new(1.0, 0.0, -1.0)), "north-east");
+        assert_eq!(compass(Vec3::X), "east");
+        assert_eq!(compass(Vec3::Z), "south");
+        assert_eq!(compass(Vec3::new(-1.0, 0.0, -1.0)), "north-west");
+        // Four to the north-east, three of them behind a wall; one far away is not in the group.
+        let enemies = [
+            Vec3::new(20.0, 1.4, -20.0),
+            Vec3::new(22.0, 1.4, -22.0),
+            Vec3::new(18.0, 1.4, -24.0),
+            Vec3::new(24.0, 1.4, -18.0),
+            Vec3::new(200.0, 1.4, 0.0),
+        ];
+        let s = Situation::of(Vec3::ZERO, &enemies, |e| e.x < 23.0);
+        assert_eq!((s.count, s.hidden, s.way), (4, 3, "north-east"));
+        assert_eq!(
+            s.words(),
+            "Four enemies wait behind the walls to the north-east, about 30 m away."
+        );
+        let one = Situation::of(Vec3::ZERO, &[Vec3::new(0.0, 1.4, 3.0)], |_| false);
+        assert_eq!(
+            one.words(),
+            "One enemy moves in the open right next to you."
+        );
+        assert_eq!(Situation::of(Vec3::ZERO, &[], |_| true).words(), "");
+        let n = news(&s, Style::Rusher, Doctrine::Ambush);
+        assert!(
+            n.starts_with("Four enemies wait behind the walls")
+                && n.contains("They see that you rush them")
+                && n.ends_with(Doctrine::Ambush.advice()),
+            "{n}"
+        );
+        for d in Doctrine::ALL {
+            assert!(d.advice().ends_with('.'), "{d:?}");
+        }
     }
 
     /// A real review by the AI proxy (needs it running): `t.exe coach_asks_the_proxy --ignored --nocapture`.
@@ -692,7 +920,13 @@ mod tests {
             damage: 40.0,
             ..minutes(2.0)
         };
-        let user = prompt(&rusher, 0.7, rusher.style(0.7), Doctrine::Surround);
+        let near = Situation {
+            count: 4,
+            hidden: 4,
+            way: "north-east",
+            distance: 30.0,
+        };
+        let user = prompt(&rusher, 0.7, rusher.style(0.7), Doctrine::Surround, &near);
         let started = std::time::Instant::now();
         let answer = ask(COACH_MODEL, user)
             .recv_timeout(std::time::Duration::from_secs(90))
@@ -702,7 +936,13 @@ mod tests {
             "AI answer in {:.1} s: {answer}",
             started.elapsed().as_secs_f32()
         );
-        let (d, why) = read_answer(&answer).expect("a doctrine in the answer");
-        println!("doctrine {}, why: {why}", d.name());
+        let a = read_answer(&answer).expect("a doctrine in the answer");
+        println!(
+            "doctrine {}, why: {}\nwatch: {}",
+            a.doctrine.name(),
+            a.why,
+            a.warn
+        );
+        assert!(!a.warn.is_empty(), "a warning for the watch");
     }
 }
