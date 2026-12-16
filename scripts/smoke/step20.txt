@@ -14,11 +14,13 @@ tp-to supply on
 wait 0.5
 expect-count boosts >= 1
 expect-count supplies = 126
+# One shot kills (whatever health it was born with), at once where it stands, before it gets off the line
+# of fire.
+say make my gun kill with one shot
 look 0 -6
 agent {"do": [{"spawn": {"what": "players", "count": 1, "side": "enemy"}}], "say": "One enemy."}
 expect One enemy.
-wait 0.5
-look 352 -6
+wait 0.1
 expect-count rivals = 1
 click
 wait 0.3

@@ -478,7 +478,9 @@ impl Knob {
             Knob::RivalSmart => "how well other players find paths, cover and react",
             Knob::RivalRopes => "how often other players use ropes (0 = never)",
             Knob::RivalHide => "share of other players that hide in buildings at night",
-            Knob::FriendlyFire => "the player's bullets hit friends too",
+            Knob::FriendlyFire => {
+                "the player's shots and blasts hit friends too; hit often, they turn hostile"
+            }
             Knob::Provoke => "a neutral the player hits turns hostile (off: it flees)",
             Knob::RivalNeutral => "share of other players that are neutral",
             Knob::Collapse => "what falls: 0 nothing, 1 parts cut off, 2 weak overhangs too",
@@ -513,7 +515,7 @@ impl Knob {
             Knob::ArtifactCount => "artifacts in each new pit (0 = none)",
             Knob::Loot => "random weapons lying in the streets to find and take (0 = none)",
             Knob::Supplies => {
-                "health packs, ammo boxes, jetpacks and god mode lying in buildings, pits and streets (0 = none)"
+                "health packs, ammo boxes, jetpacks, god mode and scope boxes lying in buildings, pits and streets (0 = none)"
             }
             Knob::Volume => "volume of the game's sounds (0 = mute)",
             Knob::Voice => "the watch reads its messages aloud (off: text only)",
@@ -619,6 +621,7 @@ impl Knob {
             Knob::RivalTeam => return 0.6,
             Knob::RivalHide => return 0.7,
             Knob::Provoke
+            | Knob::FriendlyFire
             | Knob::Collapse
             | Knob::Destructible
             | Knob::SelfDamage

@@ -1,6 +1,9 @@
 //! Dogs: stray dogs in packs (`PACK` dogs each, up to `MAX_PACKS` packs) roam the streets around the player;
-//! a pack is spawned out of sight on a street and removed when far behind. None come during the first
-//! `GRACE` seconds after a (re)spawn or new world.
+//! a pack is spawned out of sight on a street, of a few such places the one farthest from the bodies about
+//! (`spread_spot`), so they spread over the map. One the player leaves far behind (or whose chunk unloads)
+//! is remembered (`Away`) and comes back where it was when the player returns (`return_spot`: on the street
+//! nearby when the rebuilt chunk put a wall there). None come during the first `GRACE` seconds after a
+//! (re)spawn or new world.
 //! A pack wanders together (each dog steers toward its pack's center and keeps a little apart). When one dog
 //! sees the player (line of sight within `Exposure`), hears a noise the player made (`Noises`: steps,
 //! landings, shots), the whole pack barks and gives chase. Sightings are
@@ -14,6 +17,8 @@
 //! see first, else one it smells behind walls, searching a path to it) toward the newest, and so takes the way the player came, also into buildings and up stairs. Without a
 //! sight, a sound or a fresh crumb for `LOSE` seconds it gives up; at the end of a cold trail it sniffs
 //! around (wanders).
+//! A flyer (wings) neither paths nor leaps: it flies straight at its goal and changes height with it, up to a
+//! roof or down to the street (`fly`), and rests on rooftops between flights.
 //! A chasing dog that is blocked, makes no progress for `STUCK_CHECK` seconds, or has its target above or
 //! below it (a roof, an upper floor, a pit) searches a path (`find_path`: A* over a walkable grid within
 //! `SEARCH_RADIUS`, through doors, around buildings, up and down stairs) and follows it. A search that
@@ -71,9 +76,10 @@
 //! for the attackers within `TROUBLE` m), and never bite the player. Enemies take on the friends they meet when nearer than the player (pets, friend creatures,
 //! friendly players). Each creature chooses its foe every 0.3-0.5 s (`choose_foe`) and bites it with its kind's
 //! bite, reach and size (`Form::fight`); bites on other players go through `targets::Hits`. A
-//! neutral or friendly pack the player hits (a friend only with friendly fire) is provoked: enemies for good
-//! (with `provoke` off it runs away for `FLEE_TIME` s); a neutral pack bitten or shot by another fights that
-//! attacker for `GRUDGE` s.
+//! neutral pack the player hits is provoked: enemies for good (with `provoke` off it runs away for
+//! `FLEE_TIME` s); a friendly pack minds the player's hits (`targets::Temper` in `Tempers`, a frame's hits on
+//! it as one, the health taken a share of the pack's): it warns the player (`DogIntel::warned`) and, fed up,
+//! turns the same way; a neutral pack bitten or shot by another fights that attacker for `GRUDGE` s.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
@@ -90,8 +96,8 @@ use crate::level::{Aabb, Level, PITCH, Rng, segment_blocked};
 use crate::player::{HANG, Player, Ride};
 use crate::sound::{Noises, Sfx, SoundQueue};
 use crate::targets::{
-    Attacker, Blip, Group, Hits, Killed, Kind, RALLY_NEAR, RALLY_RANGE, RALLY_TIME, Rally,
-    Reaction, Shootable, Side, Sided, Sides, foe, hit_by_player,
+    Attacker, Blip, Group, Harm, Hits, Killed, Kind, Mood, RALLY_NEAR, RALLY_RANGE, RALLY_TIME,
+    Rally, Reaction, Shootable, Side, Sided, Sides, Temper, foe, hit_by_player,
 };
 use crate::tuning::{Knob, Tuning};
 
@@ -102,7 +108,9 @@ impl Plugin for DogsPlugin {
         app.insert_resource(DogRng(Rng(0xD065)))
             .insert_resource(Trail::default())
             .insert_resource(DogIntel::default())
+            .init_resource::<Tempers>()
             .insert_resource(Orders::default())
+            .init_resource::<Away>()
             .add_systems(Startup, setup_dogs)
             .add_systems(
                 Update,
@@ -638,6 +646,9 @@ fn EYE() -> f32 {
 fn SIGHT_EVERY() -> f32 {
     crate::params::get(crate::params::DOGS_SIGHT_EVERY)
 }
+/// How loud a creature's step is running and walking (a big one up to twice as loud, `Form::loud`).
+const PAW_RUN_VOLUME: f32 = 0.2;
+const PAW_WALK_VOLUME: f32 = 0.1;
 /// A paw sound every this many meters, walking and running.
 #[allow(non_snake_case)]
 #[inline]
@@ -896,7 +907,14 @@ pub(crate) struct DogIntel {
     pub(crate) living: Vec<String>,
     /// The kinds of the packs the player provoked lately (the watch tells it once and takes them).
     pub(crate) angry: Vec<String>,
+    /// The kinds of the friendly packs that warn the player of its hits (friendly fire), the same way.
+    pub(crate) warned: Vec<String>,
 }
+
+/// The friendly packs' heat at the player's hits (friendly fire, `targets::Temper`), by pack; the cool ones
+/// drop out.
+#[derive(Resource, Default)]
+pub(crate) struct Tempers(pub(crate) HashMap<u32, Temper>);
 
 /// What the watch orders of the creatures now (`watch::carry_out`); `spawn_dogs` carries the orders out, so
 /// creatures are made in one place only.
@@ -1114,8 +1132,10 @@ struct Form {
     gap: f32,
     /// Big enough to live alone (`SOLO_SIZE`): it never joins a pack and attacks by itself.
     solo: bool,
-    /// Crawls up and down walls (its preset climbs and it does not hover).
+    /// Crawls up and down walls (its preset climbs and it does not hover or fly).
     climbs: bool,
+    /// Flies (it has wings): through the air at the height its way and its target need (`fly`).
+    flies: bool,
 }
 
 impl Default for Form {
@@ -1138,6 +1158,7 @@ impl Default for Form {
             gap: 1.0,
             solo: false,
             climbs: false,
+            flies: false,
         }
     }
 }
@@ -1358,6 +1379,11 @@ pub(crate) struct Dog {
     climb: VecDeque<Vec3>,
     wall: Vec3,
     climb_cd: f32,
+    /// A flyer: where it rests when it wanders (a rooftop or a street spot) and the seconds it still rests
+    /// there; its cruise height and the seconds until it is worked out again (`cruise_height`); in the air.
+    perch: Option<(Vec3, f32)>,
+    cruise: (f32, f32),
+    aloft: bool,
     /// A bite or a flinch under way, and the pose it added this frame (taken off at the start of the next).
     act: Option<Act>,
     posed: Option<(Vec3, Quat)>,
@@ -1528,6 +1554,11 @@ fn creature_side(
 
 impl Dog {
     /// The name of its kind.
+    /// Its most health.
+    pub(crate) fn max_hp(&self) -> f32 {
+        self.max_hp
+    }
+
     pub(crate) fn kind(&self) -> &str {
         &self.kind
     }
@@ -1544,7 +1575,19 @@ impl Dog {
 
     /// Holding on by itself: climbing a wall or leaping (the ground under it does not count).
     pub(crate) fn clings(&self) -> bool {
-        !self.climb.is_empty() || self.leap.is_some()
+        !self.climb.is_empty() || self.leap.is_some() || self.form.flies
+    }
+
+    /// A flyer in the air now.
+    pub(crate) fn aloft(&self) -> bool {
+        self.aloft
+    }
+
+    /// A flyer resting where it landed when wandering (`perch`), this high up (m).
+    pub(crate) fn perched(&self) -> Option<f32> {
+        self.perch
+            .filter(|p| p.1 > 0.0 && !self.aloft)
+            .map(|p| p.0.y)
     }
 
     /// In a bite's lunge now.
@@ -1684,7 +1727,8 @@ fn spawn_dogs(
     keys: Res<ButtonInput<KeyCode>>,
     camera: Single<(&Transform, &Player)>,
     dogs: Query<(Entity, &Transform, &Dog, Has<Killed>)>,
-    sides: Query<&Sided>,
+    bodies: Query<(&Sided, &Shootable, &Transform, Has<Killed>)>,
+    mut away: ResMut<Away>,
     mut rng: ResMut<DogRng>,
     mut orders: ResMut<Orders>,
     mut timer: Local<f32>,
@@ -1697,20 +1741,30 @@ fn spawn_dogs(
     // Grace after a spawn, or dogs switched off by the player.
     let grace = player.since_spawn < GRACE();
     let packs_off = tuning.get(Knob::Dogs) <= 0.0;
+    // A new world or a rebuilt city forgets the creatures left far behind.
+    if new_world || away.epoch != level.epoch {
+        away.list.clear();
+        away.epoch = level.epoch;
+    }
     // Spawn grace, death, new world or far away: gone (pets only in a new world; the player's friends and
     // neutrals stay through a death, called ones through the grace and with packs off; enemies go at a death).
+    // A living one gone only for being far is remembered.
     let mut left: Vec<Entity> = Vec::new();
-    for (e, tf, dog, _) in &dogs {
-        let side = sides.get(e).map_or(Side::Enemy, |s| s.side);
+    for (e, tf, dog, dead) in &dogs {
+        let (side, hp) = bodies
+            .get(e)
+            .map_or((Side::Enemy, 0.0), |b| (b.0.side, b.1.hp));
+        let far = tf.translation.distance(eye) > DESPAWN_DIST() || !level.loaded(tf.translation);
+        let quiet = quiet_gone(player.dead, grace, packs_off, dog.called, side) || new_world;
         let gone = if dog.pet {
             new_world || !level.loaded(tf.translation)
         } else {
-            quiet_gone(player.dead, grace, packs_off, dog.called, side)
-                || new_world
-                || tf.translation.distance(eye) > DESPAWN_DIST()
-                || !level.loaded(tf.translation)
+            quiet || far
         };
         if gone {
+            if far && !quiet && !dog.pet && !dead {
+                away.keep(Gone::of(dog, tf, hp, side));
+            }
             commands.entity(e).despawn();
             left.push(e);
         }
@@ -1718,6 +1772,31 @@ fn spawn_dogs(
     let rng = &mut rng.0;
     // The watch's orders: creatures called in front of the player, the living ones dead.
     let mut living = dogs.iter().filter(|d| !d.3 && !left.contains(&d.0)).count();
+    // The remembered ones go as the living would (a death the enemies, packs off those not called), and come
+    // back at their place when the player is near again; in the quiet time after a spawn only those it lets
+    // stay (called ones, friends).
+    away.list
+        .retain(|g| !(player.dead && g.side == Side::Enemy) && !(packs_off && !g.new.called));
+    let back_within = DESPAWN_DIST() - RETURN_GAP;
+    let mut i = 0;
+    while i < away.list.len() {
+        let g = &away.list[i];
+        let back = living < MOST_LIVING
+            && !quiet_gone(player.dead, grace, packs_off, g.new.called, g.side)
+            && g.new.at.distance(eye) < back_within
+            && level.loaded(g.new.at);
+        let spot = back
+            .then(|| return_spot(&level, g.new.at, RETURN_ROOM))
+            .flatten();
+        match spot.and_then(|p| away.list.remove(i).map(|g| (p, g))) {
+            Some((p, mut g)) => {
+                g.new.at = p;
+                put_dog(&mut commands, g.new, g.own, g.side);
+                living += 1;
+            }
+            None => i += 1,
+        }
+    }
     let orders = orders.bypass_change_detection();
     // The kinds and sides of the creatures made now with a side of their own.
     let mut made: Vec<(String, Side)> = Vec::new();
@@ -1895,7 +1974,12 @@ fn spawn_dogs(
     let gap = pack_gap(&kind.body.extent(), kind_size);
     let kind_roll = rng.unit();
     let side_roll = rng.unit();
-    if let Some((p, along_z)) = street_spot(&level, eye, rng, SPAWN_DIST()) {
+    let others: Vec<Vec3> = bodies
+        .iter()
+        .filter(|b| !b.3)
+        .map(|b| b.2.translation)
+        .collect();
+    if let Some((p, along_z)) = spread_spot(&level, eye, rng, SPAWN_DIST(), &others) {
         // The pack: dogs a meter or two apart along the street.
         let pack = *next_pack;
         *next_pack += 1;
@@ -2006,6 +2090,151 @@ pub(crate) fn street_spot(
     None
 }
 
+/// How many street places a new pack or player picks from (`spread_spot`).
+const SPREAD_TRIES: usize = 6;
+
+/// As `street_spot`, the best of `SPREAD_TRIES`: the one farthest from the bodies already about (`others`),
+/// so packs and other players spread over the map instead of bunching round the player.
+pub(crate) fn spread_spot(
+    level: &Level,
+    eye: Vec3,
+    rng: &mut Rng,
+    dist: (f32, f32),
+    others: &[Vec3],
+) -> Option<(Vec3, bool)> {
+    let room = |p: Vec3| {
+        others
+            .iter()
+            .map(|o| o.distance(p))
+            .fold(f32::MAX, f32::min)
+    };
+    (0..SPREAD_TRIES)
+        .filter_map(|_| street_spot(level, eye, rng, dist))
+        .max_by(|a, b| room(a.0).total_cmp(&room(b.0)))
+}
+
+/// A remembered body comes back this much nearer than it was forgotten (m), so it does not flicker at the
+/// edge; it wants this much room round its feet (m).
+pub(crate) const RETURN_GAP: f32 = 25.0;
+pub(crate) const RETURN_ROOM: f32 = 0.6;
+
+/// Where a body remembered at `at` (its feet) comes back: there when the ground is about as high and no wall
+/// stands there (the chunk may have been built anew since), else on the nearest street, half a metre off its
+/// middle to the place's side (a chunk's ground ends on some middles), else on the other street near it.
+pub(crate) fn return_spot(level: &Level, at: Vec3, room: f32) -> Option<Vec3> {
+    if let Some(g) = ground(level, at, 1.5)
+        && (g - at.y).abs() < 2.0
+    {
+        let q = Vec3::new(at.x, g, at.z);
+        let mid = q + Vec3::Y * 0.5;
+        // From outside in: a wall the place is in stops every way to it.
+        let free = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+            .iter()
+            .all(|side| !level.blocked(mid + *side * room, mid));
+        if free {
+            return Some(q);
+        }
+    }
+    let (dx, dz) = (
+        at.x - (at.x / PITCH).round() * PITCH,
+        at.z - (at.z / PITCH).round() * PITCH,
+    );
+    let across_x = Vec3::new(at.x - dx + 0.5 * dx.signum(), 0.0, at.z);
+    let across_z = Vec3::new(at.x, 0.0, at.z - dz + 0.5 * dz.signum());
+    let order = if dx.abs() < dz.abs() {
+        [across_x, across_z]
+    } else {
+        [across_z, across_x]
+    };
+    order
+        .into_iter()
+        .find_map(|p| ground(level, p, 0.5).map(|g| Vec3::new(p.x, g, p.z)))
+}
+
+/// The most creatures remembered at once (`Away`); the oldest are forgotten first.
+const AWAY_MOST: usize = 300;
+
+/// The creatures the player left far behind (beyond `DESPAWN_DIST`, or their chunk unloaded), oldest first,
+/// and the city's epoch they belong to. Each comes back as it was (kind, pack, side, health, traits) when the
+/// player is within `DESPAWN_DIST` - `RETURN_GAP` of its place again and its chunk is loaded (`spawn_dogs`).
+#[derive(Resource, Default)]
+pub(crate) struct Away {
+    list: VecDeque<Gone>,
+    epoch: u32,
+}
+
+impl Away {
+    /// How many are remembered (`script` counts them).
+    pub(crate) fn count(&self) -> usize {
+        self.list.len()
+    }
+
+    fn keep(&mut self, gone: Gone) {
+        self.list.push_back(gone);
+        if self.list.len() > AWAY_MOST {
+            self.list.pop_front();
+        }
+    }
+}
+
+/// A creature left behind: how it starts again (its place updated on its return), what makes it itself, and
+/// its side when it went.
+struct Gone {
+    new: NewDog,
+    own: Own,
+    side: Side,
+}
+
+impl Gone {
+    fn of(dog: &Dog, tf: &Transform, hp: f32, side: Side) -> Gone {
+        Gone {
+            new: NewDog {
+                at: tf.translation,
+                heading: tf.rotation.to_euler(EulerRot::YXZ).0,
+                pack: dog.pack,
+                slot: dog.slot,
+                night: dog.traits.night,
+                pet: false,
+                kind: dog.kind.clone(),
+                kind_roll: dog.kind_roll,
+                side_roll: dog.side_roll,
+                called_as: dog.called_as,
+                called: dog.called,
+                rally: 0.0,
+            },
+            own: Own {
+                traits: dog.traits,
+                hp,
+                max_hp: dog.max_hp,
+                health_factor: dog.health_factor,
+                size: dog.size,
+                born: dog.born,
+                weave: dog.weave,
+                tame_roll: dog.tame_roll,
+                fur: dog.fur,
+                provoked: dog.provoked,
+            },
+            side,
+        }
+    }
+}
+
+/// What makes a creature itself besides its kind, pack and place: rolled at its birth (`spawn_dog`), kept
+/// while it is away (`Gone`).
+#[derive(Clone, Copy)]
+struct Own {
+    traits: Traits,
+    hp: f32,
+    max_hp: f32,
+    health_factor: f32,
+    size: f32,
+    born: f32,
+    weave: (f32, f32),
+    tame_roll: f32,
+    fur: (u32, f32),
+    provoked: bool,
+}
+
 /// Where and how a new dog starts: place, heading, pack, place in the pack (index, size), night 0..1, a pet,
 /// its kind and the roll for another kind when that one is removed, the roll of its kind's sides (one of each
 /// per pack) and the side it was called as.
@@ -2042,20 +2271,7 @@ fn near(level: &Level, feet: Vec3, rng: &mut Rng) -> Vec3 {
 }
 
 fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
-    let NewDog {
-        at,
-        heading,
-        pack,
-        slot,
-        night,
-        pet,
-        kind,
-        kind_roll,
-        side_roll,
-        called_as,
-        called,
-        rally,
-    } = new;
+    let (night, pet) = (new.night, new.pet);
     let traits = Traits {
         strength: rng.range(STRENGTH().0, STRENGTH().1),
         speed: rng.range(SPEED.0, SPEED.1) * (0.9 + 0.15 * night),
@@ -2067,6 +2283,58 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
         rng.range(HEALTH().0, HEALTH().1) * (0.6 + 0.4 * traits.strength) * (0.7 + 0.5 * night);
     // Stronger dogs are bigger; the body is built by `dress_dogs`.
     let size = 0.75 + 0.4 * (traits.strength - STRENGTH().0) / (STRENGTH().1 - STRENGTH().0);
+    // In this order, as they always were drawn.
+    let weave = (rng.range(1.2, 2.2), rng.range(0.0, std::f32::consts::TAU));
+    let tame_roll = rng.unit();
+    let fur = (rng.below(64), rng.range(0.8, 1.2));
+    let own = Own {
+        traits,
+        hp,
+        max_hp: hp,
+        health_factor: 1.0,
+        size,
+        born: size,
+        weave,
+        tame_roll,
+        fur,
+        provoked: false,
+    };
+    put_dog(
+        commands,
+        new,
+        own,
+        if pet { Side::Friend } else { Side::Enemy },
+    );
+}
+
+/// A creature into the world: how it starts, what makes it itself and its side until `dress_dogs` reads it.
+fn put_dog(commands: &mut Commands, new: NewDog, own: Own, side: Side) {
+    let NewDog {
+        at,
+        heading,
+        pack,
+        slot,
+        night: _,
+        pet,
+        kind,
+        kind_roll,
+        side_roll,
+        called_as,
+        called,
+        rally,
+    } = new;
+    let Own {
+        traits,
+        hp,
+        max_hp,
+        health_factor,
+        size,
+        born,
+        weave,
+        tame_roll,
+        fur,
+        provoked,
+    } = own;
     let mut e = commands.spawn((
         Transform::from_translation(at)
             .with_rotation(Quat::from_rotation_y(heading))
@@ -2111,41 +2379,41 @@ fn spawn_dog(commands: &mut Commands, rng: &mut Rng, new: NewDog) {
             exploring: false,
             unstick: false,
             slot,
-            weave: (rng.range(1.2, 2.2), rng.range(0.0, std::f32::consts::TAU)),
+            weave,
             leap: None,
             leap_cd: 0.0,
             leap_roll: None,
             chew: 0.0,
-            max_hp: hp,
+            max_hp,
             pet,
-            tame_roll: rng.unit(),
+            tame_roll,
             side_roll,
             called_as,
             role: if pet { Role::Pet } else { Role::Enemy },
-            provoked: false,
+            provoked,
             foe: None,
             foe_in: 0.0,
             grudge: None,
             flee: 0.0,
-            fur: (rng.below(64), rng.range(0.8, 1.2)),
+            fur,
             size,
-            born: size,
-            health_factor: 1.0,
+            born,
+            health_factor,
             dressed: None,
             sides_seen: None,
             rally,
             climb: VecDeque::new(),
             wall: Vec3::Z,
             climb_cd: 0.0,
+            perch: None,
+            cruise: (0.0, 0.0),
+            aloft: false,
             act: None,
             posed: None,
         },
         Shootable::new(Kind::Dog, 0.4 * size, 0.9 * size, hp),
         Blip(Kind::Dog, false),
-        Sided::new(
-            Group::Creature,
-            if pet { Side::Friend } else { Side::Enemy },
-        ),
+        Sided::new(Group::Creature, side),
     ));
     if pet {
         e.insert(Pet);
@@ -2417,7 +2685,7 @@ fn dress_dogs(
             reach: dog.extent.reach * scale - DOG_REACH,
             tall: (tall / DOG_TALL).clamp(0.1, 60.0),
             stride: scale.clamp(0.3, 12.0),
-            loud: scale.clamp(0.15, 3.0),
+            loud: scale.clamp(0.15, 2.0),
             pitch: kind.pitch(tall),
             paws: look.body.get(BodyField::Legs) > 0.0 && look.body.get(BodyField::Hover) == 0.0,
             hover: look.body.get(BodyField::Hover),
@@ -2425,7 +2693,10 @@ fn dress_dogs(
             tier: rank,
             gap: pack_gap(&dog.extent, scale),
             solo: SOLO_SIZE() > 0.0 && scale >= SOLO_SIZE(),
-            climbs: look.body.base.climbs() && look.body.get(BodyField::Hover) == 0.0,
+            climbs: look.body.base.climbs()
+                && look.body.get(BodyField::Hover) == 0.0
+                && look.body.get(BodyField::Wings) == 0.0,
+            flies: look.body.get(BodyField::Wings) > 0.0,
         };
     }
 }
@@ -2458,6 +2729,143 @@ fn sway_dogs(
 
 /// Tries to move `step` meters along `dir`, turning up to 110 degrees around obstacles (first to the side
 /// of `bias`); the new position (on the ground) and the direction taken, or None when every way is blocked.
+/// Flying: a flyer is `FLY_PACE` times as fast as it runs; it climbs and sinks at most `CLIMB_SHARE` of its
+/// speed (sinks a third faster); it cruises `CRUISE_CLEAR` m (times its height, at least) over the highest
+/// top along its way (`cruise_height`, sampled every `CRUISE_STEP` m up to `CRUISE_LOOK` m ahead, worked out
+/// every `CRUISE_EVERY` s), and comes down to its goal's height within `DESCEND` m of it (farther the higher
+/// it is over it); it is in the air above `ALOFT` m over what is under it. Wandering it rests `PERCH_REST` s
+/// where it landed, a rooftop `ROOF_LOVE` of the time (`pick_perch`, `PERCH_DIST` m from its pack).
+const FLY_PACE: f32 = 1.3;
+const CLIMB_SHARE: f32 = 0.6;
+const CRUISE_CLEAR: f32 = 3.0;
+const CRUISE_STEP: f32 = 4.0;
+const CRUISE_LOOK: f32 = 40.0;
+const CRUISE_EVERY: f32 = 0.5;
+const DESCEND: f32 = 6.0;
+const ALOFT: f32 = 0.25;
+const PERCH_REST: (f32, f32) = (8.0, 20.0);
+const ROOF_LOVE: f32 = 0.7;
+const PERCH_DIST: (f32, f32) = (10.0, 40.0);
+
+/// One frame of a flight: where it is now, which way it heads (flat; zero: it only rose or sank), how its
+/// nose is pitched (rad, up positive) and whether it is in the air.
+struct Flight {
+    at: Vec3,
+    heading: Vec3,
+    pitch: f32,
+    aloft: bool,
+}
+
+/// How high a flyer cruises from `pos` toward `goal`: `CRUISE_CLEAR` m (times its height) over the highest
+/// top under it and along the way (every `CRUISE_STEP` m, up to `CRUISE_LOOK` m, stopping `DESCEND` m short of
+/// the goal, where it comes down to it anyway).
+fn cruise_height(level: &Level, pos: Vec3, goal: Vec3, tall: f32) -> f32 {
+    let to = (goal - pos).with_y(0.0);
+    let d = to.length();
+    let dir = to.normalize_or_zero();
+    let reach = (d - DESCEND).clamp(0.0, CRUISE_LOOK);
+    let mut top = level.top(pos.x, pos.z).unwrap_or(pos.y).min(pos.y + 0.5);
+    let mut k = CRUISE_STEP;
+    while k <= reach {
+        let p = pos + dir * k;
+        if let Some(t) = level.top(p.x, p.z) {
+            top = top.max(t);
+        }
+        k += CRUISE_STEP;
+    }
+    top + CRUISE_CLEAR * tall.max(1.0)
+}
+
+/// A flyer at `pos` flies `dt` toward `goal` at `speed` m/s (0: it holds its place in the air or on the
+/// ground). Far from the goal it rises or sinks to `cruise`, within `DESCEND` m (more when high over it) to
+/// the goal's height; across first, but when something is in the way it climbs on the spot (up over a
+/// parapet even when it wants to come down), else it turns aside (`bias`), else it waits. It never goes into what is under it: it lands there.
+fn fly(
+    level: &Level,
+    pos: Vec3,
+    goal: Vec3,
+    speed: f32,
+    dt: f32,
+    cruise: f32,
+    bias: f32,
+) -> Flight {
+    let to = (goal - pos).with_y(0.0);
+    let d = to.length();
+    let near = d < DESCEND + (pos.y - goal.y).max(0.0);
+    let want_y = if near || speed <= 0.0 {
+        goal.y
+    } else {
+        cruise.max(goal.y)
+    };
+    let climb = speed.max(1.0) * CLIMB_SHARE;
+    let vy = ((want_y - pos.y) * 2.0).clamp(-climb * 1.3, climb);
+    let across = if d > 1e-3 && speed > 0.0 {
+        to / d * speed.min(d / dt.max(1e-4))
+    } else {
+        Vec3::ZERO
+    };
+    let body = Vec3::Y * 0.4;
+    let free = |next: Vec3| !level.blocked(pos + body, next + body);
+    let mut moves: Vec<Vec3> = vec![across + Vec3::Y * vy];
+    if vy > 0.0 {
+        moves.push(Vec3::Y * vy);
+    }
+    // Something in the way (a parapet, a wall it wants to come down past): up over it.
+    if across != Vec3::ZERO {
+        moves.push(Vec3::Y * climb);
+    }
+    for turn in [35.0f32, -35.0, 70.0, -70.0, 110.0, -110.0] {
+        moves.push(
+            Quat::from_rotation_y((turn * bias).to_radians()) * across + Vec3::Y * vy.max(0.0),
+        );
+    }
+    let v = moves
+        .into_iter()
+        .find(|v| *v != Vec3::ZERO && free(pos + *v * dt))
+        .unwrap_or(Vec3::ZERO);
+    let mut at = pos + v * dt;
+    // On what is under it: a floor met is landed on (`ALOFT` over it is in the air).
+    let floor = level
+        .raycast(at + Vec3::Y * 0.6, Vec3::NEG_Y, 400.0)
+        .map(|(t, _)| at.y + 0.6 - t);
+    // Coming down to it (or into it): it lands.
+    if let Some(f) = floor
+        && (at.y < f || ((want_y - f).abs() < ALOFT && at.y < f + ALOFT))
+    {
+        at.y = f;
+    }
+    let flat = v.with_y(0.0);
+    let heading = flat.normalize_or_zero();
+    Flight {
+        at,
+        heading,
+        pitch: (v.y.atan2(flat.length().max(0.5)) * 0.6).clamp(-0.6, 0.6),
+        aloft: floor.is_none_or(|f| at.y > f + ALOFT),
+    }
+}
+
+/// Where a wandering flyer rests next: a place `PERCH_DIST` m from `home`, on top of what stands there; a
+/// rooftop (higher than 2.5 m over `home`) `ROOF_LOVE` of the time when one is found. None: nothing loaded
+/// there.
+fn pick_perch(level: &Level, home: Vec3, rng: &mut crate::level::Rng) -> Option<Vec3> {
+    let roof = rng.chance(ROOF_LOVE);
+    let mut any = None;
+    for _ in 0..8 {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let r = rng.range(PERCH_DIST.0, PERCH_DIST.1);
+        let (x, z) = (home.x + a.cos() * r, home.z + a.sin() * r);
+        let Some(top) = level.top(x, z) else {
+            continue;
+        };
+        let p = Vec3::new(x, top, z);
+        if !roof || top > home.y + 2.5 {
+            return Some(p);
+        }
+        any.get_or_insert(p);
+    }
+    any
+}
+
 pub(crate) fn step_toward(
     level: &Level,
     pos: Vec3,
@@ -2961,7 +3369,11 @@ fn run_dogs(
     mut legs: Query<(&Leg, &mut Transform), (Without<Dog>, Without<Player>, Without<Sided>)>,
     mut rng: ResMut<DogRng>,
     mut sound: ResMut<SoundQueue>,
-    (mut gather_t, mut sighting): (Local<HashMap<u32, f32>>, Local<Option<(Vec3, f32)>>),
+    (mut gather_t, mut sighting, mut tempers): (
+        Local<HashMap<u32, f32>>,
+        Local<Option<(Vec3, f32)>>,
+        ResMut<Tempers>,
+    ),
     mut brain: Local<HashMap<u32, (Strategy, f32)>>,
     (director, found, mut intel, tuning): (
         Res<Director>,
@@ -3002,7 +3414,12 @@ fn run_dogs(
     let indoor = level.raycast(eye, Vec3::Y, 8.0).is_some();
     let silent = director.style == Style::Stalkers;
     let barking = tuning.get(Knob::Barking);
-    let (provoke, friendly_fire) = (tuning.on(Knob::Provoke), tuning.on(Knob::FriendlyFire));
+    let provoke = tuning.on(Knob::Provoke);
+    // A friendly pack's heat at the player's hits (`Temper`) cools.
+    for t in tempers.0.values_mut() {
+        t.cool(dt);
+    }
+    tempers.0.retain(|_, t| t.heat > 0.0);
     // Everything alive that takes sides (creatures, other players): who, where, its group and side,
     // whether it hunts the player. Foes are chosen from these.
     let mut beings: Vec<(Entity, Vec3, Group, Side, bool)> = others
@@ -3022,6 +3439,8 @@ fn run_dogs(
     let mut scared_packs: HashSet<u32> = HashSet::new();
     let mut grudges: HashMap<u32, Entity> = HashMap::new();
     let mut enemy_packs: HashSet<u32> = HashSet::new();
+    // The player's hits on each friendly pack this frame (the most on one of it, the shares of health taken).
+    let mut pack_harm: HashMap<u32, (Harm, String)> = HashMap::new();
 
     // The pose of the last frame (a bite, a flinch) comes off first: what follows sees where each stands.
     for (_, mut dog, mut tf, _, _) in &mut dogs {
@@ -3051,24 +3470,32 @@ fn run_dogs(
             role.side(),
             role == Role::Enemy && hunting,
         ));
-        // Who hit it: the player provokes a neutral pack (a friend with friendly fire) or scares it off;
-        // another's bite or shot makes a neutral pack fight that attacker.
-        match body.hurt_by.take() {
-            Some(Attacker::Player) if role != Role::Pet => {
-                match hit_by_player(role.side(), provoke, friendly_fire) {
-                    Reaction::Provoked => {
-                        provoked_packs.insert(dog.pack);
-                    }
-                    Reaction::Flee => {
-                        scared_packs.insert(dog.pack);
-                    }
-                    Reaction::None => {}
-                }
-            }
+        // Who hit it: the player provokes a neutral pack or scares it off (a friendly pack minds its hits
+        // below); another's bite or shot makes a neutral pack fight that attacker.
+        let harm = std::mem::take(&mut body.harm);
+        if role == Role::Friend && harm != Harm::default() {
+            let (h, _) = pack_harm
+                .entry(dog.pack)
+                .or_insert((Harm::default(), dog.kind.clone()));
+            h.hits = h.hits.max(harm.hits);
+            h.damage += harm.damage / dog.max_hp.max(1.0e-3);
+        }
+        let reaction = match body.hurt_by.take() {
+            Some(Attacker::Player) if role != Role::Pet => hit_by_player(role.side(), provoke),
             Some(Attacker::Ent(by)) if role == Role::Neutral => {
                 grudges.insert(dog.pack, by);
+                Reaction::None
             }
-            _ => {}
+            _ => Reaction::None,
+        };
+        match reaction {
+            Reaction::Provoked => {
+                provoked_packs.insert(dog.pack);
+            }
+            Reaction::Flee => {
+                scared_packs.insert(dog.pack);
+            }
+            Reaction::None => {}
         }
         if role == Role::Pet {
             continue;
@@ -3161,6 +3588,26 @@ fn run_dogs(
             && now - at < MEMORY()
         {
             pack_alert.entry(pack).or_insert((place, false));
+        }
+    }
+    // A friendly pack takes the player's hits of a frame as one (`Temper`): a blast on all of it is one hit,
+    // the health taken a share of the pack's. It warns the player, and fed up it turns on the player (or runs
+    // off with provoking off).
+    for (pack, (harm, kind)) in pack_harm {
+        let members = pack_pos.get(&pack).map_or(1.0, |p| p.1.max(1.0));
+        let harm = Harm {
+            hits: harm.hits,
+            damage: harm.damage / members,
+        };
+        match tempers.0.entry(pack).or_default().feel(harm, 1.0) {
+            Mood::FedUp if provoke => {
+                provoked_packs.insert(pack);
+            }
+            Mood::FedUp => {
+                scared_packs.insert(pack);
+            }
+            Mood::Warns if !intel.warned.contains(&kind) => intel.warned.push(kind),
+            _ => {}
         }
     }
     // A provoked pack knows where the player is at once.
@@ -3513,8 +3960,38 @@ fn run_dogs(
         // A target above or below that a climber goes for straight over a wall (`climb_up`, `climb_down`).
         let mut wall_up: Option<f32> = None;
         let mut wall_down = false;
+        // Where a flyer flies (its target, or where it rests when wandering).
+        let mut fly_goal: Option<Vec3> = None;
         let (want, speed) = match &mut dog.mode {
             Mode::Wander { .. } if staying => (Vec3::ZERO, 0.0),
+            Mode::Wander { .. } if form.flies => {
+                // A flyer wanders from rest to rest: a rooftop (mostly) or a street spot near its pack,
+                // resting there a while.
+                let home = pack_pos.get(&dog.pack).map_or(pos, |(sum, n)| *sum / *n);
+                if dog.perch.is_none() {
+                    dog.perch = pick_perch(&level, home, &mut rng.0).map(|p| (p, 0.0));
+                }
+                match &mut dog.perch {
+                    Some((at, rest)) => {
+                        let to = (*at - pos).with_y(0.0);
+                        let there = to.length() < 0.8 && (at.y - pos.y).abs() < 0.6;
+                        if *rest > 0.0 {
+                            *rest -= dt;
+                            if *rest <= 0.0 {
+                                dog.perch = None;
+                            }
+                            (Vec3::ZERO, 0.0)
+                        } else if there {
+                            *rest = rng.0.range(PERCH_REST.0, PERCH_REST.1);
+                            (Vec3::ZERO, 0.0)
+                        } else {
+                            fly_goal = Some(*at);
+                            (to.normalize_or_zero(), wander_speed * FLY_PACE)
+                        }
+                    }
+                    None => (Vec3::ZERO, 0.0),
+                }
+            }
             Mode::Wander { heading, turn_in } => {
                 *turn_in -= dt;
                 if *turn_in <= 0.0 {
@@ -3665,6 +4142,10 @@ fn run_dogs(
                     _ => None,
                 };
                 let target = post.map_or(target, |p| p.0);
+                if form.flies {
+                    fly_goal = Some(target);
+                    dog.perch = None;
+                }
                 let hold = post.is_some_and(|p| p.1);
                 if hold && strategy == Some(Strategy::Decoy) && *bark_in > 1.2 {
                     *bark_in = 1.2;
@@ -3736,6 +4217,12 @@ fn run_dogs(
                     if hold && d < 2.0 && level_diff < 1.5 {
                         let a = now * 1.5 + dog.slot.0 as f32;
                         break 'decide (Vec3::new(a.cos(), 0.0, a.sin()), wander_speed * 0.6);
+                    }
+                    // A flyer goes straight for the target through the air, no path, no leap (`fly`).
+                    if form.flies {
+                        dog.path.clear();
+                        dog.search = None;
+                        break 'decide (to.normalize_or_zero(), chase_speed * FLY_PACE);
                     }
                     // Close to the player on open ground: half of the approaches end in a leap at the face
                     // (an enemy's only: a friend called to the player never leaps at it).
@@ -4106,7 +4593,39 @@ fn run_dogs(
             dog.climb = way.into();
             dog.wall = out;
         }
-        if !dog.climb.is_empty() {
+        if form.flies {
+            // In the air: toward its goal (or where its wish points, at its goal's height); still, it hovers
+            // where it is in a fight and else settles on what is under it. A flyer flaps while in the air.
+            let goal = match fly_goal {
+                Some(t) if speed > 0.0 && want != Vec3::ZERO => {
+                    let to = (t - pos).with_y(0.0).normalize_or_zero();
+                    if to == Vec3::ZERO || want.dot(to) > 0.7 {
+                        t
+                    } else {
+                        Vec3::new(pos.x + want.x * 6.0, t.y, pos.z + want.z * 6.0)
+                    }
+                }
+                _ if speed > 0.0 && want != Vec3::ZERO => pos + want * 6.0,
+                _ if matches!(dog.mode, Mode::Chase { .. }) => pos,
+                _ => pos.with_y(f32::MIN),
+            };
+            dog.cruise.1 -= dt;
+            if dog.cruise.1 <= 0.0 {
+                dog.cruise = (cruise_height(&level, pos, goal, form.tall), CRUISE_EVERY);
+            }
+            let flight = fly(&level, pos, goal, speed, dt, dog.cruise.0, dog.bias);
+            tf.translation = flight.at;
+            dog.aloft = flight.aloft;
+            if flight.heading != Vec3::ZERO {
+                let yaw = (-flight.heading.x).atan2(-flight.heading.z);
+                tf.rotation = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(flight.pitch);
+            }
+            moving = flight.aloft || flight.at.distance(pos) > 1e-3;
+            if moving {
+                dog.idle_from = tf.translation;
+                dog.idle_t = 0.0;
+            }
+        } else if !dog.climb.is_empty() {
             // On a wall: it crawls along its climb, nothing else moves it.
             let pace = speed.max(wander_speed) * CLIMB_PACE;
             tf.rotation = crawl(&mut tf.translation, &mut dog.climb, dog.wall, pace * dt);
@@ -4190,12 +4709,18 @@ fn run_dogs(
         }
         // Legs swing in a trot, faster when running; a paw pat every stride (longer when running).
         if moving {
-            dog.gait += dt * speed * 4.0;
+            // A flyer in the air beats its wings at least as when walking (also hanging in the air).
+            let beat = if dog.aloft {
+                speed.max(wander_speed)
+            } else {
+                speed
+            };
+            dog.gait += dt * beat * 4.0;
             dog.walked += speed * dt;
             let (stride, volume) = if speed > wander_speed {
-                (PAW_STRIDE_RUN(), 0.5)
+                (PAW_STRIDE_RUN(), PAW_RUN_VOLUME)
             } else {
-                (PAW_STRIDE_WALK(), 0.25)
+                (PAW_STRIDE_WALK(), PAW_WALK_VOLUME)
             };
             // A big creature takes long, loud, deep steps; one without legs on the ground none.
             let (stride, volume) = (stride * form.stride, volume * form.loud);
@@ -4209,7 +4734,7 @@ fn run_dogs(
                 } else {
                     1.0
                 };
-                if form.paws {
+                if form.paws && !dog.aloft {
                     sound.play_pitched(Sfx::Paw, Some(tf.translation), volume * soft, form.pitch);
                 }
             }
@@ -4343,25 +4868,21 @@ fn seen_foe(c: &Chooser, limit: f32) -> Option<Entity> {
         .map(|f| f.0)
 }
 
-/// Falls on its side, lies, sinks, removed.
+/// Seconds after its death a creature's body starts sinking into the ground.
+pub(crate) const SINK_AFTER: f32 = 2.0;
+
+/// Falls on its side, lies, sinks, removed. Killed on a wall or in the air it drops to the ground first
+/// (`destruction::fall_in`).
 fn dog_death(
     time: Res<Time>,
-    level: Res<Level>,
     mut commands: Commands,
-    mut dead: Query<(Entity, &mut Killed, &mut Transform, &Dog)>,
+    mut dead: Query<(Entity, &mut Killed, &mut Transform), With<Dog>>,
 ) {
-    for (e, mut k, mut tf, dog) in &mut dead {
+    for (e, mut k, mut tf) in &mut dead {
         if k.from.is_none() {
             k.from = Some(tf.rotation);
         }
         k.t += time.delta_secs();
-        // Killed on a wall: it drops to the ground first.
-        if !dog.climb.is_empty() && k.t < 2.0 {
-            let floor = level
-                .raycast(tf.translation + Vec3::Y * 0.1, Vec3::NEG_Y, CLIMB_MAX)
-                .map_or(f32::MIN, |(d, _)| tf.translation.y + 0.1 - d);
-            tf.translation.y = (tf.translation.y - 9.8 * k.t * time.delta_secs()).max(floor);
-        }
         if k.t > 4.0 {
             commands.entity(e).despawn();
             continue;
@@ -4369,7 +4890,7 @@ fn dog_death(
         let fall = (k.t / 0.4).min(1.0);
         tf.rotation = k.from.unwrap_or(tf.rotation)
             * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 * fall);
-        if k.t > 2.0 {
+        if k.t > SINK_AFTER {
             tf.translation.y -= 0.2 * time.delta_secs();
         }
     }
@@ -4378,6 +4899,70 @@ fn dog_death(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body remembered in the street comes back right there; one whose place a rebuilt chunk filled with a
+    /// wall comes back on the middle of the nearest street, out of the wall.
+    #[test]
+    fn the_remembered_come_back_clear_of_walls() {
+        let level = crate::level::test_world(11, 1, &crate::level::City::default());
+        let street = Vec3::new(30.0, 0.0, 45.0);
+        let street = Vec3::new(street.x, ground(&level, street, 0.5).unwrap(), street.z);
+        assert_eq!(return_spot(&level, street, RETURN_ROOM), Some(street));
+        let on_line = |v: f32| ((v / PITCH).round() * PITCH - v).abs() < 0.51;
+        let walls: Vec<Aabb> = level
+            .boxes_in(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(120.0, 3.0, 120.0))
+            .into_iter()
+            .filter(|b| {
+                let size = b.max - b.min;
+                b.min.y < 0.5
+                    && b.max.y > 2.5
+                    && (size.x < 0.8) != (size.z < 0.8)
+                    && size.x.max(size.z) > 3.0
+            })
+            .collect();
+        assert!(walls.len() > 10, "{} walls", walls.len());
+        for w in walls.iter().take(40) {
+            let mid = (w.min + w.max) * 0.5;
+            let at = Vec3::new(mid.x, w.min.y.max(0.0), mid.z);
+            let p = return_spot(&level, at, RETURN_ROOM).expect("a place");
+            let inside = p.x > w.min.x && p.x < w.max.x && p.z > w.min.z && p.z < w.max.z;
+            assert!(!inside, "{at} came back in its wall at {p}");
+            assert!(
+                on_line(p.x) || on_line(p.z),
+                "{at} came back off the street at {p}"
+            );
+        }
+    }
+
+    /// New packs and players keep away from the crowd: of a few street places the one farthest from the bodies
+    /// about, so on average far farther from them than a plain street place.
+    #[test]
+    fn spawns_spread_from_the_bodies_about() {
+        let level = crate::level::test_world(5, 2, &crate::level::City::default());
+        let eye = Vec3::new(30.0, 1.6, 30.0);
+        let crowd = [Vec3::new(110.0, 0.0, 30.0)];
+        let mut rng = Rng(9);
+        let mean = |spots: Vec<Vec3>| {
+            assert!(spots.len() > 20, "{} spots", spots.len());
+            spots.iter().map(|p| p.distance(crowd[0])).sum::<f32>() / spots.len() as f32
+        };
+        let plain = mean(
+            (0..40)
+                .filter_map(|_| street_spot(&level, eye, &mut rng, (60.0, 140.0)))
+                .map(|s| s.0)
+                .collect(),
+        );
+        let spread = mean(
+            (0..40)
+                .filter_map(|_| spread_spot(&level, eye, &mut rng, (60.0, 140.0), &crowd))
+                .map(|s| s.0)
+                .collect(),
+        );
+        assert!(
+            spread > plain + 30.0,
+            "spread {spread:.0} m, plain {plain:.0} m"
+        );
+    }
 
     /// A bite starts and ends where the creature stands, rears back with the head up first, strikes past
     /// where it stood with the head down; a flinch jerks back with the head up.
@@ -4449,6 +5034,61 @@ mod tests {
         assert!((0.8..1.3).contains(&gap), "{gap}");
         assert!((pack_gap(&e, 0.1) - gap * 0.1).abs() < 1e-3);
         assert!(pack_gap(&e, 8.0) > 6.0);
+    }
+
+    /// A flyer on the street flies to the middle of a 4-storey roof: it rises over the street on its way,
+    /// climbs over the wall instead of into it, and lands on the roof; from there it flies down to a street
+    /// spot on the other side, over the building, never through it, and lands there.
+    #[test]
+    fn flyers_rise_to_roofs_and_come_down() {
+        let boxes = crate::level::test_building(4);
+        let level = crate::level::test_level(&boxes);
+        let roof_goal = Vec3::new(9.0, level.top(9.0, 8.0).unwrap(), 8.0);
+        assert!(roof_goal.y > 3.0 * crate::level::FH, "{roof_goal}");
+        let run = |from: Vec3, goal: Vec3| {
+            let (mut pos, mut highest, mut cruise) = (from, from.y, (0.0, 0.0));
+            for _ in 0..60 * 30 {
+                cruise.1 -= 1.0 / 60.0;
+                if cruise.1 <= 0.0 {
+                    cruise = (cruise_height(&level, pos, goal, 1.0), CRUISE_EVERY);
+                }
+                let f = fly(&level, pos, goal, 6.0, 1.0 / 60.0, cruise.0, 1.0);
+                assert!(
+                    !level.blocked(pos + Vec3::Y * 0.4, f.at + Vec3::Y * 0.4),
+                    "through a wall at {pos}"
+                );
+                pos = f.at;
+                highest = highest.max(pos.y);
+                if pos.distance(goal) < 0.3 && !f.aloft {
+                    return (pos, highest);
+                }
+            }
+            panic!("never got from {from} to {goal}: at {pos}");
+        };
+        let (on_roof, high) = run(Vec3::new(9.0, 0.0, -15.0), roof_goal);
+        assert!(on_roof.y > 3.0 * crate::level::FH, "{on_roof}");
+        assert!(high >= roof_goal.y, "{high}");
+        let street = Vec3::new(9.0, 0.0, 30.0);
+        let (down, high) = run(on_roof, street);
+        assert!(down.y.abs() < 0.1, "{down}");
+        assert!(
+            high > roof_goal.y,
+            "it must rise over the roof's parapet first: {high}"
+        );
+    }
+
+    /// A wandering flyer rests mostly on rooftops near its pack.
+    #[test]
+    fn perches_are_mostly_roofs() {
+        let boxes = crate::level::test_building(4);
+        let level = crate::level::test_level(&boxes);
+        let mut rng = crate::level::Rng(5);
+        let home = Vec3::new(9.0, 0.0, -12.0);
+        let roofs = (0..100)
+            .filter_map(|_| pick_perch(&level, home, &mut rng))
+            .filter(|p| p.y > 2.5)
+            .count();
+        assert!(roofs > 40, "{roofs} of 100 on roofs");
     }
 
     /// A climber goes up a building's wall to its roof (past the windows when the roof is wanted), crawls

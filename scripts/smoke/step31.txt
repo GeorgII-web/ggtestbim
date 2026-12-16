@@ -1,0 +1,26 @@
+# Step 31, the other players fight from posts: ten enemies called in front of the player, then ten friends
+# called 35 m back down the street, fight each other; they take places behind walls and trees next to a
+# place that sees the foe, step out only to shoot and hide again (`tactics:posts` taken since the start),
+# hardly one stands open in the street while fighting (`tactics:open`), and mates keep apart
+# (`tactics:crowded`, pairs closer than 2.5 m).
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+wait 1
+look 0 -6
+expect-count tactics:posts = 0
+agent {"do": [{"spawn": {"what": "players", "count": 10, "side": "enemy"}}], "say": "Enemies."}
+expect Enemies.
+tp 0 0.5 35
+look 0 -6
+agent {"do": [{"spawn": {"what": "players", "count": 10, "side": "friend"}}], "say": "Friends."}
+expect Friends.
+expect-count tactics:fighting >= 2
+shot sides
+wait 6
+shot posts
+expect-count tactics:open <= 1
+expect-count tactics:crowded <= 4
+wait 8
+expect-count tactics:posts >= 8
+shot posts-later

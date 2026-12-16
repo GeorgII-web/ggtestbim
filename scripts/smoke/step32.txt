@@ -1,0 +1,61 @@
+# Step 32, scope modules: four scope boxes at the player's feet give the optic all four modules. At night in the
+# optic V goes through night vision (bright and green), heat vision (the three dogs glow as boxes, the three
+# spiders are cold-blooded and not seen), x-ray (all six as boxes in their side's colour over everything) and
+# back to the plain view; the readout names the creature under the crosshair and shows its picture. The
+# creatures are neutral, so they stand where they appeared and `look-at` keeps one under the crosshair.
+# Down, the optic shows no vision. A new world (N) takes the modules away.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+say make it night
+tp 60 0.5 30
+look 90 -12
+wait 1
+expect-count scope = 0
+supply scope 60 0 30
+supply scope 60 0 30
+supply scope 60 0 30
+supply scope 60 0 30
+wait 0.5
+expect-count scope = 4
+expect-count supplies:scope = 0
+say add spiders
+say spawn three neutral spiders
+expect-count kind:spider = 3
+say spawn three neutral dogs
+expect-count kind:dog = 3
+look-at dog
+rclick
+wait 0.4
+look-at dog
+wait 0.1
+expect-count vision:plain = 1
+expect-count readout = 1
+shot optic-readout
+key KeyV
+expect-count vision:night = 1
+look-at dog
+wait 0.2
+shot night
+key KeyV
+expect-count vision:heat = 1
+expect-count scope-marks = 3
+look-at spider
+wait 0.2
+shot heat
+key KeyV
+expect-count vision:x-ray = 1
+expect-count scope-marks = 6
+look-at spider
+wait 0.2
+shot xray
+key KeyV
+expect-count vision:plain = 1
+expect-count scope-marks = 0
+rclick
+wait 0.3
+expect-count readout = 0
+shot optic-down
+key KeyN
+wait 1
+expect-count scope = 0

@@ -1,0 +1,33 @@
+# Step 22, the other players get off the line of aim and regroup: enemies called in front of the player get
+# out of the crosshair when it rests on them (into cover or sideways, never standing in it), and a band that
+# loses a mate falls back together to a place hidden from the player.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "rival_speed": 0.1}, "say": "Stage set."}
+expect Stage set.
+wait 1
+look 0 -6
+agent {"do": [{"spawn": {"what": "players", "count": 5, "side": "enemy"}}], "say": "Five enemies."}
+expect Five enemies.
+expect-count tactics:dodged = 0
+shot aim-before
+wait 2.5
+expect-count tactics:dodged >= 1
+shot aim-after
+say remove the soldiers
+expect-count enemies:players = 0
+# One shot kills: the one in the crosshair falls before it can move, its band falls back.
+say make my gun kill with one shot
+look 0 -6
+agent {"do": [{"spawn": {"what": "players", "count": 5, "side": "enemy"}}], "say": "Five more."}
+expect Five more.
+wait 0.1
+click
+wait 0.3
+expect-count enemies:players = 4
+agent {"settings": {"rival_speed": 1}, "say": "Run."}
+expect Run.
+wait 1.5
+expect-count tactics:regrouping >= 1
+shot regroup
+wait 3
+shot regroup-later

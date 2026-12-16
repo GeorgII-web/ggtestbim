@@ -1,6 +1,6 @@
-//! Clouds: flat boxes high above the city (a slab and up to two smaller ones on or beside it), drifting with
-//! the wind and casting moving shadows. A cloud that drifts or is left too far from the player comes back on the opposite
-//! side with a new random shape. Their color follows the time of day: white by day, orange at dawn and
+//! Clouds: flat square slabs high above the city (one box each, the side random, `THICK` thick), drifting with
+//! the wind and casting moving square shadows. A cloud that drifts or is left too far from the player comes back on the
+//! opposite side with a new random size. Their color follows the time of day: white by day, orange at dawn and
 //! dusk, dark slate at night; or the colour the city's look gives them (`look`); the weather greys them.
 //! The settings (`tuning`): how many (`Knob::Clouds`, 45 as designed, 0-200: clouds are added or taken away
 //! at once), their size and height (factors on every cloud, applied on a change) and the wind
@@ -29,10 +29,29 @@ fn RANGE() -> f32 {
     crate::params::get(crate::params::CLOUDS_RANGE)
 }
 
-/// A cloud and the height it floats at as designed (the height setting multiplies it).
+/// A cloud slab's thickness as designed (m; the size setting multiplies it with the side).
+const THICK: f32 = 2.0;
+
+/// A cloud, the height it floats at and its side as designed (the height and size settings multiply them).
 #[derive(Component)]
 pub(crate) struct Cloud {
     height: f32,
+    side: f32,
+}
+
+impl Cloud {
+    /// A cloud at this height with a random side.
+    fn new(height: f32, rng: &mut Rng) -> Cloud {
+        Cloud {
+            height,
+            side: rng.range(18.0, 38.0) * rng.range(0.6, 1.6),
+        }
+    }
+
+    /// The slab's scale for the size setting.
+    fn scale(&self, size: f32) -> Vec3 {
+        Vec3::new(self.side, THICK, self.side) * size
+    }
 }
 
 #[derive(Resource)]
@@ -64,53 +83,20 @@ fn setup_clouds(
         let x = rng.range(-RANGE(), RANGE());
         let height = rng.range(90.0, 140.0);
         let at = Vec3::new(x, height, rng.range(-RANGE(), RANGE()));
-        let root = commands
-            .spawn((
-                Transform::from_translation(at),
-                Visibility::default(),
-                Cloud { height },
-            ))
-            .id();
-        shape(&mut commands, &assets, root, rng);
+        let cloud = Cloud::new(height, rng);
+        commands.spawn(slab(&assets, at, cloud, 1.0));
     }
     commands.insert_resource(assets);
 }
 
-/// A flat slab round the cloud center and up to two smaller boxes on it or beside it.
-fn shape(commands: &mut Commands, a: &CloudAssets, root: Entity, rng: &mut Rng) {
-    commands.entity(root).despawn_related::<Children>();
-    let size = rng.range(0.6, 1.6);
-    let slab = Vec3::new(
-        rng.range(24.0, 44.0),
-        rng.range(4.0, 7.0),
-        rng.range(16.0, 30.0),
-    ) * size;
-    let mut boxes = vec![(Vec3::ZERO, slab)];
-    for _ in 0..rng.below(3) {
-        let s = slab
-            * Vec3::new(
-                rng.range(0.3, 0.6),
-                rng.range(0.6, 1.0),
-                rng.range(0.3, 0.6),
-            );
-        let offset = slab
-            * Vec3::new(
-                rng.range(-0.5, 0.5),
-                rng.range(-0.2, 0.6),
-                rng.range(-0.5, 0.5),
-            );
-        boxes.push((offset, s));
-    }
-    for (offset, s) in boxes {
-        let part = commands
-            .spawn((
-                Mesh3d(a.cube.clone()),
-                MeshMaterial3d(a.white.clone()),
-                Transform::from_translation(offset).with_scale(s),
-            ))
-            .id();
-        commands.entity(root).add_child(part);
-    }
+/// A cloud: one flat square box, axis-aligned like the city.
+fn slab(a: &CloudAssets, at: Vec3, cloud: Cloud, size: f32) -> impl Bundle {
+    (
+        Mesh3d(a.cube.clone()),
+        MeshMaterial3d(a.white.clone()),
+        Transform::from_translation(at).with_scale(cloud.scale(size)),
+        cloud,
+    )
 }
 
 /// How many clouds there should be, their size and height factors: the settings, read on a change.
@@ -133,7 +119,7 @@ fn follow(
             commands.entity(e).despawn();
             continue;
         }
-        let scale = Vec3::splat(size);
+        let scale = cloud.scale(size);
         if tf.scale != scale {
             tf.scale = scale;
         }
@@ -152,30 +138,22 @@ fn follow(
             height * high,
             center.z + rng.range(-RANGE(), RANGE()),
         );
-        let root = commands
-            .spawn((
-                Transform::from_translation(at).with_scale(Vec3::splat(size)),
-                Visibility::default(),
-                Cloud { height },
-            ))
-            .id();
-        shape(&mut commands, a, root, &mut rng);
+        let cloud = Cloud::new(height, &mut rng);
+        commands.spawn(slab(a, at, cloud, size));
     }
 }
 
 fn drift(
     time: Res<Time>,
-    mut commands: Commands,
-    assets: Res<CloudAssets>,
     tuning: Res<Tuning>,
     player: Single<&Transform, (With<Player>, Without<Cloud>)>,
-    mut clouds: Query<(Entity, &mut Cloud, &mut Transform)>,
+    mut clouds: Query<(&mut Cloud, &mut Transform)>,
     mut level: ResMut<Level>,
 ) {
     let center = Vec3::new(player.translation.x, 0.0, player.translation.z);
     let wind = crate::weather::wind(&tuning);
-    let high = tuning.get(Knob::CloudHeight);
-    for (e, mut cloud, mut tf) in &mut clouds {
+    let (size, high) = (tuning.get(Knob::CloudSize), tuning.get(Knob::CloudHeight));
+    for (mut cloud, mut tf) in &mut clouds {
         tf.translation += wind * time.delta_secs();
         let rel = Vec3::new(tf.translation.x, 0.0, tf.translation.z) - center;
         if rel.length() > RANGE() + 40.0 {
@@ -183,13 +161,13 @@ fn drift(
             let rng = &mut level.rng;
             let side =
                 Vec3::new(-back.z, 0.0, back.x).normalize() * rng.range(-RANGE(), RANGE()) * 0.5;
-            cloud.height = rng.range(90.0, 140.0);
+            *cloud = Cloud::new(rng.range(90.0, 140.0), rng);
             tf.translation = Vec3::new(
                 center.x + back.x + side.x,
                 cloud.height * high,
                 center.z + back.z + side.z,
             );
-            shape(&mut commands, &assets, e, rng);
+            tf.scale = cloud.scale(size);
         }
     }
 }

@@ -52,7 +52,7 @@ fn target_size(window: &Window, height: u32) -> UVec2 {
     UVec2::new(width.max(1), height)
 }
 
-fn setup_scale(
+pub(crate) fn setup_scale(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     window: Single<&Window>,
@@ -71,11 +71,12 @@ fn setup_scale(
             handle: image.clone(),
             scale_factor: 1.0,
         }));
-    // The window camera: draws the scene image and all UI on top of it.
+    // The window camera: draws the scene image and all UI on top of it, after every camera that draws into the
+    // image (the scope's x-ray camera is order 1).
     commands.spawn((
         Camera2d,
         Camera {
-            order: 1,
+            order: 2,
             ..default()
         },
         Msaa::Off,

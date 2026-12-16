@@ -1243,6 +1243,8 @@ fn kind_words(kind: &Kind, who: &str, id: &str, glow: f32) -> Option<String> {
         "share" if kind.share == 0.0 => format!("the {who} come only when called"),
         "metal" if body.metal() => format!("the {who} are metal now"),
         "metal" => format!("the {who} have their skin back"),
+        "cold" if body.cold() => format!("the {who} are cold-blooded now"),
+        "cold" => format!("the {who} are warm-blooded now"),
         "glow" if glow > 0.0 && body.get(BodyField::Glow) > glow => {
             format!("the {who} glow more now")
         }
@@ -2772,7 +2774,7 @@ mod tests {
         let r = apply(
             &json!({"creatures": [{"name": "bear"}], "sides": {"creatures": "neutral",
                 "players": {"enemy": 1, "neutral": 2, "friend": 1},
-                "friendly_fire": true, "provoke": false, "bogus": 1}}),
+                "friendly_fire": false, "provoke": false, "bogus": 1}}),
             &mut a.parts(),
         );
         assert_eq!(r.skipped, vec!["unknown sides field bogus".to_string()]);
@@ -2789,7 +2791,7 @@ mod tests {
             "{:?}",
             r.changed
         );
-        assert!(r.changed.contains(&"friendly fire is on".to_string()));
+        assert!(r.changed.contains(&"friendly fire is off".to_string()));
         assert!(
             a.tuning
                 .kinds()
@@ -2798,7 +2800,7 @@ mod tests {
         );
         assert_eq!(a.tuning.get(Knob::RivalNeutral), 0.5);
         assert_eq!(a.tuning.get(Knob::RivalEnemy), 0.5);
-        assert!(a.tuning.on(Knob::FriendlyFire) && !a.tuning.on(Knob::Provoke));
+        assert!(!a.tuning.on(Knob::FriendlyFire) && !a.tuning.on(Knob::Provoke));
         // Saved where each value lives: the players and switches in `settings`, nothing in `sides`.
         let saved: Value = serde_json::from_str(&document(&a.parts(), false).to_string()).unwrap();
         assert!(saved.get("sides").is_none(), "{saved}");
@@ -2806,7 +2808,10 @@ mod tests {
             saved.pointer("/settings/rival_neutral_share"),
             Some(&json!(0.5))
         );
-        assert_eq!(saved.pointer("/settings/friendly_fire"), Some(&json!(true)));
+        assert_eq!(
+            saved.pointer("/settings/friendly_fire"),
+            Some(&json!(false))
+        );
         assert_eq!(saved.pointer("/settings/provoke"), Some(&json!(false)));
         assert_eq!(
             saved.pointer("/creatures/kinds/2/side"),
@@ -2831,7 +2836,7 @@ mod tests {
             a.tuning.players(),
             Sides::new(0.6, 0.0, 0.4).unwrap()
         ));
-        assert!(a.tuning.on(Knob::Provoke) && !a.tuning.on(Knob::FriendlyFire));
+        assert!(a.tuning.on(Knob::Provoke) && a.tuning.on(Knob::FriendlyFire));
         // An old document: the tame share and the enemy share as they were.
         let r = apply(
             &json!({"settings": {"tame_share": 0.5, "rival_enemy_share": 0.2}}),

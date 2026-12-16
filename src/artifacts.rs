@@ -69,6 +69,16 @@ pub(crate) struct Artifact {
     epoch: u32,
 }
 
+impl crate::destruction::Lying for Artifact {
+    const LIFT: f32 = 0.9;
+    fn base(&mut self) -> &mut Vec3 {
+        &mut self.base
+    }
+    fn place(&self) -> Vec3 {
+        self.base
+    }
+}
+
 #[derive(Component)]
 struct FoundText;
 
@@ -101,10 +111,11 @@ fn setup_artifacts(
         },
         TextColor(Color::srgb(0.8, 0.65, 1.0)),
         crate::hud::HudPart(crate::tuning::Knob::Corner),
+        // At the bottom right, under the ammo count (`weapon`).
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(56.0),
-            right: Val::Px(8.0),
+            bottom: Val::Px(10.0),
+            right: Val::Px(16.0),
             ..default()
         },
         FoundText,

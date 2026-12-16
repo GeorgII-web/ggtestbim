@@ -1,0 +1,21 @@
+# Step 24, the other players talk: enemies called in front of the player shout (they spot the player, are
+# aimed at, call on it to surrender as a gang); a friend behind the player reports an enemy the player does
+# not see, with the way and distance from the player ("Enemy soldier to the north, 10 meters!"); the shouts
+# show as subtitles and in this log ("callout: ...").
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "rival_speed": 0.1}, "say": "Stage set."}
+expect Stage set.
+wait 1
+look 0 -6
+agent {"do": [{"spawn": {"what": "players", "count": 4, "side": "enemy"}}], "say": "Four enemies."}
+expect Four enemies.
+wait 3
+expect-count callouts >= 1
+shot shouts
+# The player turns round: friends called in behind see the enemies it does not.
+look 180 -6
+agent {"do": [{"spawn": {"what": "players", "count": 2, "side": "friend"}}], "say": "Two friends."}
+expect Two friends.
+wait 4
+expect-count callout:sighting >= 1
+shot sighting

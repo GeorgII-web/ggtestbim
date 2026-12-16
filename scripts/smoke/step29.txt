@@ -1,0 +1,32 @@
+# Step 29, what lies or stands on a building falls with it: a weapon, a health box, an ammo box and an
+# artifact on the roof of the 88 m tower of step 26 and two dogs up there; the tower's south foot is blasted,
+# it topples, and they all come down to what stands under them (nothing hangs in the air where the roof was).
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "fly": true}, "say": "Stage set."}
+expect Stage set.
+say skyscrapers everywhere
+wait 2
+tp -10 87.5 -72
+look 0 -30
+wait 0.5
+drop -14 87.5 -75
+agent {"do": [{"spawn": {"kind": "dog", "count": 2, "side": "neutral"}}], "say": "Dogs."}
+expect Dogs.
+wait 1
+expect-count height > 80
+shot on-roof
+expect-count hanging = 0
+tp 45 25 -58
+look 285 10
+wait 1
+expect-count supplies >= 2
+expect-count loot >= 1
+shot standing
+blast -14 1 -66 12
+wait 1
+shot tipping
+wait 8
+shot lying
+expect-count falling = 0
+expect-count hanging = 0
+expect-count supplies >= 2

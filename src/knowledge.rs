@@ -102,7 +102,7 @@ one small, weaker pack. Daylight is the time for long trips and pits.",
         ],
         text: "Every creature kind and the other players have a side: enemy, neutral or friend, \
 or a mix. Enemies hunt you; friends hunt the enemies within sight, come when you are in trouble and never \
-bite you (your bullets pass them unless friendly fire is on); neutrals wander and only fight back. Shoot a \
+bite you; shoot them again and again and they turn on you (a blast that hits enemies too is forgiven); neutrals wander and only fight back. Shoot a \
 neutral and its pack or the neutral players near it turn hostile for good, unless provoking is off: then \
 they run. Creatures fight for real: the bigger one bites harder. Eyes and radar: red enemies, amber \
 neutrals, green friends. Other \
@@ -111,7 +111,7 @@ spiders friendly\", \"make the dogs neutral\", \"the bears are my enemies\", \"h
 friendly\", \"make the players neutral\", \"everyone is my friend\", \
 \"world peace\", \"war\", \"spawn five friendly bears\" or \"spawn four bears on my side\" (that pack \
 only; \"make the bears hostile\" turns it too), \"give me a friendly dragon\", \"add friendly cats\" (a new \
-kind on that side), \"make the bears friendly and everyone else neutral\", \"friendly fire on\", \
+kind on that side), \"make the bears friendly and everyone else neutral\", \"friendly fire off\", \
 \"neutrals never fight back\"; \"kill the enemies\" kills only the hostile ones. \"Friends, to me\", \
 \"protect me\" or \"everybody help me\" calls every \
 friend within 150 m to stay near you for 30 s. The watch tells you when your pet is \
@@ -151,8 +151,11 @@ ends and can hurt you too. Each shot is heard as far as its weapon is loud (a pi
 at all). Health regrows slowly after 8 s without damage, a healing gun heals friends. A fall of more than \
 about one storey hurts. Supplies lie in buildings, pits and streets (more with the supplies setting): a \
 health pack gives back half your health, an ammo box fills every weapon, a jetpack lets you fly for 25 s \
-(Space up, Ctrl down), god mode keeps all damage off for 15 s; the time left shows at the bottom. Other \
-players go for them too and fight over them.",
+(Space up, Ctrl down), god mode keeps all damage off for 15 s; the time left shows at the bottom. A scope box \
+adds a module to the optic, one each, at random: night vision, heat vision (living bodies glow, cold-blooded \
+ones like spiders, snakes, lizards, ants and robots do not show), x-ray (bodies through walls) and a target \
+readout (what is under the crosshair, its picture, health and numbers); V switches the optic's view; a new \
+world takes them away. Other players go for them too and fight over them.",
     },
     Card {
         topic: "the arsenal",
@@ -232,8 +235,8 @@ map\" changes how many lie around.",
 whatever it lies on. The \
 artifact gun's shot (key 2, one artifact each) blasts a 2.5 m hole where it hits, so you can open a wall or \
 a floor anywhere. A blast hurts and throws back everything near it, less with the distance and not behind \
-solid cover; your own blasts hurt you too unless self damage is off, and spare friends and pets unless \
-friendly fire is on. Creatures caught in it die or are thrown back. Debris flies, lies 20 s and hurts when it hits you fast. Creatures of size 5 and \
+solid cover; your own blasts hurt you too unless self damage is off, and friends and pets too unless \
+friendly fire is off. Creatures caught in it die or are thrown back. Debris flies, lies 20 s and hurts when it hits you fast. Creatures of size 5 and \
 more smash through buildings as they walk. Settings: destructible, blast size and damage, debris amount and \
 life, self damage, the smallest size that smashes, bullets that blast (0-3 m) and the \
 artifact gun's blast. Falling floors crush what is under them. Blasts dig into the ground too: blast after \

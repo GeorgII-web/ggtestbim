@@ -677,6 +677,9 @@ fn fall(
     }
 }
 
+/// How loud the nearest thunder plays (a far one down to 15 % of it).
+const THUNDER: f32 = 0.45;
+
 /// Lightning in a storm: every 4-14 s (sooner the stronger it is) a flash, and the thunder after the time
 /// the sound takes from its distance (300-3000 m), louder when near.
 fn storm(
@@ -710,7 +713,7 @@ fn storm(
         *next = rng.range(4.0, 14.0) / w.strength.max(0.3);
         let dist = rng.range(300.0, 3000.0);
         flash.0 = 1.0 - dist / 4000.0;
-        thunder.push((dist / 343.0, (1.0 - dist / 3500.0).max(0.15)));
+        thunder.push((dist / 343.0, THUNDER * (1.0 - dist / 3500.0).max(0.15)));
     }
 }
 

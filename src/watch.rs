@@ -1,4 +1,7 @@
-//! Smartwatch at the right edge: the local AI's state, the dogs' current style and the last message.
+//! Smartwatch at the top right, drawn as one (`setup_watch`): a strap from the screen's top edge through a metal
+//! case with a side button down below it, and a black rounded screen with a header (the game's title and a
+//! light for the AI: green ready, amber thinking or busy, red an error, grey off), the last message and, under
+//! a thin line, the key hints with the AI's state and the dogs' current style.
 //! The AI thinks through the local AI proxy (`ai`); F4 switches its model (`ai::MODELS`, remembered for the next start).
 //! F9 downloads speech recognition (with progress). F10 asks for a tip: a random card of game knowledge that fits the
 //! moment (`knowledge`), a random tone, something new. Enter opens a text line to ask anything (Enter sends,
@@ -23,6 +26,8 @@
 //! the alert over; a typed question is not.
 //! The watch also speaks up by itself (at most every `ALERT_GAP` s): at nightfall, when the player is badly hurt
 //! with dogs near, when several dogs search nearby while the player hides, and when the director changes the dogs' style. The AI words alerts when it is free, else a fixed sentence.
+//! Told at once: a group the player made angry, and a friendly pack it keeps hitting ("Careful: you are
+//! hurting your friends, the bears.", `DogIntel::warned`).
 //! It also advises from what it sees (`observe` every `OBSERVE_EVERY` s into `Notes`, `advice`): a pet under
 //! attack and an earthquake coming (`QUAKE_WARN` s ahead) at once, then low health with nobody hunting, a
 //! building with too little support around the player, a neutral being attacked near (save it to win it) and
@@ -84,7 +89,11 @@ const SEARCHERS: usize = 3;
 const SEARCH_NEAR: f32 = 40.0;
 /// Badly hurt below this health.
 const HURT: f32 = 30.0;
-const WIDTH: f32 = 300.0;
+/// The watch's screen width; its bezel, the strap's width and the side button (px).
+const WIDTH: f32 = 290.0;
+const BEZEL: f32 = 7.0;
+const STRAP: f32 = 180.0;
+const BUTTON: (f32, f32) = (5.0, 26.0);
 /// Longest typed question in characters.
 pub(crate) const MAX_INPUT: usize = 120;
 /// Seconds between two alerts at least; how long a question waits for a busy AI.
@@ -201,47 +210,151 @@ struct WatchStatus;
 #[derive(Component)]
 struct WatchText;
 
+/// The AI's light in the watch's header.
+#[derive(Component)]
+struct WatchLight;
+
 fn setup_watch(mut commands: Commands) {
     let font = |size: f32| TextFont {
         font_size: FontSize::Px(size),
         ..default()
     };
-    commands
-        .spawn((
+    let strap = Color::srgb(0.08, 0.085, 0.095);
+    let strap_edge = Color::srgb(0.2, 0.21, 0.23);
+    let metal = Color::srgb(0.2, 0.22, 0.25);
+    let shine = Color::srgba(0.7, 0.75, 0.8, 0.7);
+    // A piece of strap: `holes` punched in it, rounded at the free end (`down`: below the case).
+    let band = |height: f32, holes: usize, down: bool| {
+        let r = Val::Px(10.0);
+        (
             Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(8.0),
-                top: Val::Px(84.0),
-                width: Val::Px(WIDTH),
-                padding: UiRect::all(Val::Px(8.0)),
+                width: Val::Px(STRAP),
+                height: Val::Px(height),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(4.0),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceEvenly,
+                border: UiRect::horizontal(Val::Px(1.0)),
+                border_radius: if down {
+                    BorderRadius::bottom(r)
+                } else {
+                    BorderRadius::ZERO
+                },
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.06, 0.08, 0.6)),
-            BorderColor::all(Color::srgba(0.4, 0.8, 0.9, 0.5)),
-        ))
-        .with_children(|c| {
-            c.spawn((
-                Text::new("WATCH"),
-                font(12.0),
-                TextColor(Color::srgb(0.5, 0.85, 0.95)),
-                WatchTitle,
-            ));
-            c.spawn((
-                Text::new(""),
-                font(13.0),
-                TextColor(Color::srgb(0.6, 0.75, 0.8)),
-                WatchStatus,
-            ));
-            c.spawn((
-                Text::new(""),
-                font(15.0),
-                TextColor(Color::srgb(0.9, 0.95, 0.95)),
-                WatchText,
-            ));
+            BackgroundColor(strap),
+            BorderColor::all(strap_edge),
+            Children::spawn(SpawnIter((0..holes).map(|_| {
+                (
+                    Node {
+                        width: Val::Px(7.0),
+                        height: Val::Px(7.0),
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.02, 0.02, 0.025)),
+                )
+            }))),
+        )
+    };
+    commands
+        .spawn((Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(14.0),
+            top: Val::Px(0.0),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            ..default()
+        },))
+        .with_children(|w| {
+            w.spawn(band(10.0, 0, false));
+            // The case: a metal bezel round the screen, a button on its right side.
+            w.spawn((
+                Node {
+                    padding: UiRect::all(Val::Px(BEZEL)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(24.0)),
+                    ..default()
+                },
+                BackgroundColor(metal),
+                BorderColor::all(shine),
+            ))
+            .with_children(|case| {
+                case.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        right: Val::Px(-BUTTON.0),
+                        top: Val::Percent(30.0),
+                        width: Val::Px(BUTTON.0),
+                        height: Val::Px(BUTTON.1),
+                        border_radius: BorderRadius::right(Val::Px(3.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.32, 0.34, 0.37)),
+                ));
+                case.spawn((
+                    Node {
+                        width: Val::Px(WIDTH),
+                        padding: UiRect::new(
+                            Val::Px(14.0),
+                            Val::Px(14.0),
+                            Val::Px(10.0),
+                            Val::Px(12.0),
+                        ),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(6.0),
+                        border_radius: BorderRadius::all(Val::Px(17.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.0, 0.015, 0.02, 0.94)),
+                ))
+                .with_children(|screen| {
+                    // Header: the title and the AI's light.
+                    screen
+                        .spawn(Node {
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|head| {
+                            head.spawn((
+                                Text::new("WATCH"),
+                                font(12.0),
+                                TextColor(Color::srgb(0.5, 0.85, 0.95)),
+                                WatchTitle,
+                            ));
+                            head.spawn((
+                                Node {
+                                    width: Val::Px(8.0),
+                                    height: Val::Px(8.0),
+                                    border_radius: BorderRadius::MAX,
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.4, 0.4, 0.4)),
+                                WatchLight,
+                            ));
+                        });
+                    screen.spawn((
+                        Text::new(""),
+                        font(15.0),
+                        TextColor(Color::srgb(0.92, 0.96, 0.96)),
+                        WatchText,
+                    ));
+                    screen.spawn((
+                        Node {
+                            height: Val::Px(1.0),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.5, 0.85, 0.95, 0.25)),
+                    ));
+                    screen.spawn((
+                        Text::new(""),
+                        font(12.0),
+                        TextColor(Color::srgb(0.55, 0.7, 0.75)),
+                        WatchStatus,
+                    ));
+                });
+            });
+            w.spawn(band(46.0, 2, true));
         });
 }
 
@@ -1529,6 +1642,20 @@ fn alerts(
         w.follow_ai = false;
         return;
     }
+    // A friendly pack the player keeps hitting warns (friendly fire): told when it happens.
+    let warned = std::mem::take(&mut intel.warned);
+    if !warned.is_empty() {
+        let who: Vec<String> = warned
+            .iter()
+            .map(|k| format!("the {}", crate::creatures::plural(k)))
+            .collect();
+        w.message = format!(
+            "Careful: you are hurting your friends, {}. Hit them more and they turn on you.",
+            and_list(&who)
+        );
+        w.follow_ai = false;
+        return;
+    }
     // News of the world, one a time.
     if !news.0.is_empty() {
         w.message = news.0.remove(0);
@@ -1650,6 +1777,7 @@ fn show(
     (tuning, mut was_speaking): (Res<Tuning>, Local<bool>),
     mut status: Single<&mut Text, (With<WatchStatus>, Without<WatchText>)>,
     mut message: Single<&mut Text, (With<WatchText>, Without<WatchStatus>)>,
+    mut light: Single<&mut BackgroundColor, With<WatchLight>>,
 ) {
     let mb = |b: u64| b / 1_000_000;
     // What is left to download, looked up every few seconds (it checks files).
@@ -1676,6 +1804,17 @@ fn show(
         Status::Error(e) => format!("AI error: {e}"),
         Status::Off => "AI off (scripted run)".into(),
     };
+    let lit = match &ai.status {
+        Status::Ready => Color::srgb(0.3, 0.95, 0.45),
+        Status::Thinking | Status::Loading | Status::Downloading { .. } => {
+            Color::srgb(1.0, 0.75, 0.2)
+        }
+        Status::Error(_) => Color::srgb(1.0, 0.3, 0.25),
+        Status::Off => Color::srgb(0.4, 0.4, 0.4),
+    };
+    if light.0 != lit {
+        light.0 = lit;
+    }
     let model = MODELS[ai.model].0;
     let dogs = format!(
         "dogs: {}{} | {model} (F4 change)",

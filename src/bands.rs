@@ -34,8 +34,8 @@ pub(crate) const PACKS: usize = 2;
 /// Seconds between plans.
 const EVERY: f32 = 1.0;
 /// The column behind the leader: rows this far apart, the two of a row this far to each side (m).
-const ROW: f32 = 3.0;
-const SIDE: f32 = 1.8;
+const ROW: f32 = 6.0;
+const SIDE: f32 = 4.0;
 
 /// One band: its side, its leader (first of `members`) and where it is, its packs, and the newest place
 /// and time any member saw the player.

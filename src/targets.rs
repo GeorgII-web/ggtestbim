@@ -5,7 +5,9 @@
 //! (`pick` rolls one side, so a group can be mixed); each living thing carries its side now in `Sided` (kept by
 //! its own module, provoked ones as enemies), and `foe` says who fights whom, the same for creatures and other
 //! players. A hit remembers who dealt it (`Shootable::hurt_by`), so the hit one can turn against its
-//! attacker. Damage dealt across modules (a creature biting another player) is queued in `Hits`
+//! attacker. Friendly fire: the player's hits on a friend are noted too (`Shootable::harm`: how many, the hit
+//! points taken; a stray blast's a tenth), and a friend keeps its `Temper` with them: it cools with time, warns
+//! the player, and at `FED_UP` the friend turns on the player. Damage dealt across modules (a creature biting another player) is queued in `Hits`
 //! and applied after all have acted (`apply_hits`). A weapon's effect on what it hits (`Struck`: befriend,
 //! enrage, resize, heal) is a message each owning module reads for its own things.
 
@@ -63,8 +65,8 @@ pub enum Attacker {
 }
 
 /// A body bullets can hit: a box `half` wide (x and z) from `base` to `height` above the feet position (the
-/// base is 0 unless the body hovers), the hit points left (at 0 it is `Killed`) and who hit it last (taken by
-/// its own module, which may turn against the attacker).
+/// base is 0 unless the body hovers), the hit points left (at 0 it is `Killed`), who hit it last and what the
+/// player's hits did to it (both taken by its own module, which may turn against the attacker).
 #[derive(Component)]
 pub struct Shootable {
     pub kind: Kind,
@@ -73,6 +75,7 @@ pub struct Shootable {
     pub height: f32,
     pub hp: f32,
     pub hurt_by: Option<Attacker>,
+    pub harm: Harm,
 }
 
 impl Shootable {
@@ -85,6 +88,7 @@ impl Shootable {
             height,
             hp,
             hurt_by: None,
+            harm: Harm::default(),
         }
     }
 
@@ -108,6 +112,8 @@ pub struct Killed {
     pub from: Option<Quat>,
     /// The player's shot or blast killed it (the rules of a game count it).
     pub by_player: bool,
+    /// A stray of the player's: a blast that hurt enemies too, or its debris (no murder).
+    pub stray: bool,
 }
 
 impl Killed {
@@ -346,7 +352,7 @@ pub fn player_hits(side: Side, friendly_fire: bool) -> bool {
 /// What a hit by the player makes of something of a side that survives it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reaction {
-    /// Nothing changes (an enemy stays one; a friend's bullet passed).
+    /// Nothing changes (an enemy stays one; a friend minds its `Temper`).
     None,
     /// It (and its pack or the neutrals near it) turns enemy for good.
     Provoked,
@@ -354,14 +360,88 @@ pub enum Reaction {
     Flee,
 }
 
-/// The reaction to the player's hit: a neutral one is provoked (or flees when `provoke` is off), a friend
-/// too when friendly fire let the bullet hit it.
-pub fn hit_by_player(side: Side, provoke: bool, friendly_fire: bool) -> Reaction {
+/// The reaction to the player's hit: a neutral one is provoked (or flees when `provoke` is off); an enemy
+/// stays one, and a friend's `Temper` decides.
+pub fn hit_by_player(side: Side, provoke: bool) -> Reaction {
     match side {
-        Side::Enemy => Reaction::None,
-        Side::Friend if !friendly_fire => Reaction::None,
-        _ if provoke => Reaction::Provoked,
-        _ => Reaction::Flee,
+        Side::Enemy | Side::Friend => Reaction::None,
+        Side::Neutral if provoke => Reaction::Provoked,
+        Side::Neutral => Reaction::Flee,
+    }
+}
+
+/// What a friend minds of the player's hits (`Temper`): each hit adds `HIT_HEAT`, and the hit points it took as
+/// a share of all it has; a stray hit (a blast that hurt enemies too, its debris) counts `STRAY` of that. The
+/// heat cools by `COOL` a second; at `WARN` the friend warns the player, at `FED_UP` it turns on the player.
+pub const HIT_HEAT: f32 = 0.3;
+pub const STRAY: f32 = 0.1;
+pub const COOL: f32 = 0.05;
+pub const WARN: f32 = 0.5;
+pub const FED_UP: f32 = 1.0;
+
+/// The player's hits on a body since its owner last looked: hits (a shot 1, a pellet its share, a beam the
+/// seconds on it, a stray hit `STRAY`) and the hit points they took (a stray hit's `STRAY` of them).
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Harm {
+    pub hits: f32,
+    pub damage: f32,
+}
+
+impl Harm {
+    /// A hit aimed at it (`hits`: 1 for a shot) that took `damage` hit points.
+    pub fn aimed(&mut self, hits: f32, damage: f32) {
+        self.hits += hits;
+        self.damage += damage;
+    }
+
+    /// A stray hit (a blast that hurt enemies too, its debris) that took `damage` hit points.
+    pub fn stray(&mut self, damage: f32) {
+        self.aimed(STRAY, STRAY * damage);
+    }
+}
+
+/// How a friend takes the player's hits (`Temper::feel`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mood {
+    /// Not hit, or it lets it pass.
+    Calm,
+    /// It warns the player (once, until it cooled down to half of `WARN`).
+    Warns,
+    /// It has had enough: it turns on the player.
+    FedUp,
+}
+
+/// A friend's heat at the player's hits (or a pack's, which takes a frame's hits on it as one): it rises by
+/// each `Harm` and cools by `COOL` a second.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Temper {
+    pub heat: f32,
+    warned: bool,
+}
+
+impl Temper {
+    /// `dt` seconds cool it.
+    pub fn cool(&mut self, dt: f32) {
+        self.heat = (self.heat - COOL * dt).max(0.0);
+        if self.heat < WARN * 0.5 {
+            self.warned = false;
+        }
+    }
+
+    /// Takes the player's hits on a body of `max_hp` hit points: how it takes them.
+    pub fn feel(&mut self, harm: Harm, max_hp: f32) -> Mood {
+        if harm.hits <= 0.0 && harm.damage <= 0.0 {
+            return Mood::Calm;
+        }
+        self.heat += HIT_HEAT * harm.hits + harm.damage / max_hp.max(1.0e-3);
+        if self.heat >= FED_UP {
+            Mood::FedUp
+        } else if self.heat >= WARN && !self.warned {
+            self.warned = true;
+            Mood::Warns
+        } else {
+            Mood::Calm
+        }
     }
 }
 
@@ -566,10 +646,63 @@ mod tests {
         assert!(!player_hits(Friend, false));
         assert!(player_hits(Friend, true));
         assert!(player_hits(Neutral, false) && player_hits(Enemy, false));
-        assert_eq!(hit_by_player(Neutral, true, false), Reaction::Provoked);
-        assert_eq!(hit_by_player(Neutral, false, false), Reaction::Flee);
-        assert_eq!(hit_by_player(Friend, true, false), Reaction::None);
-        assert_eq!(hit_by_player(Friend, true, true), Reaction::Provoked);
-        assert_eq!(hit_by_player(Enemy, true, true), Reaction::None);
+        assert_eq!(hit_by_player(Neutral, true), Reaction::Provoked);
+        assert_eq!(hit_by_player(Neutral, false), Reaction::Flee);
+        assert_eq!(
+            hit_by_player(Friend, true),
+            Reaction::None,
+            "its temper decides"
+        );
+        assert_eq!(hit_by_player(Enemy, true), Reaction::None);
+    }
+
+    /// Friendly fire: one shot is let pass, a few on purpose make a friend turn; a big hit counts more; a
+    /// stray blast that hurt enemies too is forgiven, and the heat cools with time.
+    #[test]
+    fn temper_counts_hits_and_damage() {
+        let shot = |damage: f32| {
+            let mut h = Harm::default();
+            h.aimed(1.0, damage);
+            h
+        };
+        let mut t = Temper::default();
+        assert_eq!(t.feel(Harm::default(), 100.0), Mood::Calm, "not hit");
+        assert_eq!(t.feel(shot(10.0), 100.0), Mood::Calm, "one shot passes");
+        assert_eq!(t.feel(shot(10.0), 100.0), Mood::Warns, "the second warns");
+        assert_eq!(
+            t.feel(shot(10.0), 100.0),
+            Mood::FedUp,
+            "the third is enough"
+        );
+
+        let mut big = Temper::default();
+        assert_eq!(
+            big.feel(shot(75.0), 100.0),
+            Mood::FedUp,
+            "most of its health at once"
+        );
+
+        let mut blasts = Temper::default();
+        for _ in 0..5 {
+            let mut h = Harm::default();
+            h.stray(60.0);
+            assert_ne!(
+                blasts.feel(h, 100.0),
+                Mood::FedUp,
+                "a stray blast is forgiven"
+            );
+        }
+
+        let mut cools = Temper::default();
+        cools.feel(shot(10.0), 100.0);
+        cools.feel(shot(10.0), 100.0);
+        cools.cool(20.0);
+        assert_eq!(cools.heat, 0.0, "twenty seconds cool two shots");
+        assert_eq!(cools.feel(shot(10.0), 100.0), Mood::Calm, "it starts over");
+        assert_eq!(
+            cools.feel(shot(10.0), 100.0),
+            Mood::Warns,
+            "and warns again"
+        );
     }
 }

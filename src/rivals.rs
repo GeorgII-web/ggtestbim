@@ -1,14 +1,20 @@
-//! Other players ("rivals"): armed people who play the game as the player does. Each has a pistol (a
-//! magazine, reloads), a rope and its own random traits (aim, speed, smartness, health); two side rolls make it
+//! Other players ("rivals"): armed people who play the game as the player does. Each has a sidearm (a
+//! magazine, endless reloads), a rope, a role in its team (`tactics::Role`: soldier, tank, medic, sniper,
+//! scout, shown by a mark on the body) and its own random traits (aim, speed, smartness, health, each by its
+//! role); most are born with a weapon of their own (`arm`: one of the role's, sometimes a generated one) with
+//! a few magazines in reserve: run dry, they fire the sidearm and go for ammo boxes. Medics heal the hurt of
+//! their side near them (a friendly one the player too); they shout what happens to them (`callouts`:
+//! "Contact!", "Surrender!", "Reloading!", a friend's "Enemy to the north, 125 meters!"); two side rolls make it
 //! neutral (below the `RivalNeutral` share: minds its own business, grey jacket), else an enemy (below the
-//! `RivalEnemy` share: hunts the player, red jacket) or a friend (fights for the player, blue jacket; the
-//! player's bullets pass it unless friendly fire is on). Its side shows on its armband and gloves: green a
+//! `RivalEnemy` share: hunts the player, red jacket) or a friend (fights for the player, blue jacket; with
+//! friendly fire off the player's bullets pass it). Its side shows on its armband and gloves: green a
 //! friend, yellow neutral, red an enemy. The sides are read live (`rival_side`), so a changed
 //! share turns rivals over. Whom a rival shoots is `targets::foe` (enemies and friends fight each other,
 //! enemy players also shoot creatures, nobody shoots neutrals); a friend takes on the hostile
 //! creatures that hunt the player first. A neutral one shoots only what attacked it (a grudge for `GRUDGE`
 //! s); shot by the player, it and the neutral players within `PROVOKE_NEAR` turn enemies for good (with
-//! `provoke` off they run for cover).
+//! `provoke` off they run for cover). A friend minds the player's hits (`targets::Temper`): it shouts "Check
+//! your fire!" and, fed up, "Traitor!" and turns the same way.
 //! Tactics (`tactics`): each weighs its side's power near it against the foes' (`stance`): too weak, or
 //! nothing to gain, it avoids the fight (hides in a building or behind walls, holds fire unless the foe
 //! comes within `HIDE_SHOOT`); hit in the open it ducks into cover (else back and aside) for
@@ -26,13 +32,22 @@
 //!   clears out `tactics::DEMOLISH_CLEAR` m beyond the walls and the charge goes off when all are out
 //!   (`tactics::DEMOLISH_CLEAR_TIME` s at most), at most once in `RIVALS_DEMOLISH_GAP` s; it is called off
 //!   when the player gets out first) - they share where the player was last seen;
+//! - aimed at by the player: after a moment it gets off the line of fire (down behind its cover, into
+//!   cover, else sideways); a band that lost a mate or is worn down falls back together to regroup;
+//! - a medic: to the nearest hurt one of its side when no foe is close;
 //! - a target in sight (hostile creatures, rivals of the other side, the player for enemies):
-//!   fight it from cover (a spot near by that sees the target), else from where it stands;
+//!   fight it from a post (`Goal::Peek`): a place that sees the target next to one hidden from it (behind a
+//!   wall, a parapet or a tree); it waits hidden, steps out for a few shots and hides again, keeping
+//!   `tactics::MATE_GAP` from its mates; only with no post or cover it side-steps across the line of fire;
+//!   a sniper from far off and high, backing away out of sight from a foe that comes close and firing its
+//!   sidearm at one that is close; reloading in the open it ducks behind a wall;
 //! - at night (`RivalHide` share): hide in a building at a window, crouched, shooting only what comes close;
 //! - a band mate fights: go round its target (`tactics::flank`);
 //! - an angry enemy that knows where the player was: hunt there; a friend far from the player: follow;
-//! - something worth taking near by (`prize_worth`: god mode, a health pack when hurt, a better weapon than
-//!   its own, a jetpack, artifacts; friends only artifacts near the player): go and take it. A taken weapon
+//! - in a band that saw the player lately: watch that place from cover near its band place;
+//! - something worth taking near by (`prize_worth`: god mode, a health pack when hurt, an ammo box when its
+//!   own weapon runs low, a better weapon than its own, a jetpack, artifacts; friends only artifacts near
+//!   the player, health packs and ammo boxes they need): go and take it. A taken weapon
 //!   arms it (`Rival::weapon`), god mode keeps its health out of reach for `supplies::GOD` s, a jetpack flies
 //!   it where a rope would take it (`JET_SPEED`). Fallen, all it carried falls out round the body (`die`,
 //!   `drops`): artifacts, the weapon it took, an ammo box (its sidearm stays), the jetpack;
@@ -54,17 +69,21 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use crate::artifacts::Artifact;
+use crate::callouts::Call;
 use crate::calls::{Calls, Thing};
 use crate::daylight::{DayTime, sun_height};
-use crate::dogs::{SEARCH_TIME, Waypoint, clear_way, find_path, ground, step_toward, street_spot};
+use crate::dogs::{
+    RETURN_GAP, RETURN_ROOM, SEARCH_TIME, Waypoint, clear_way, find_path, ground, return_spot,
+    spread_spot, step_toward,
+};
 use crate::flashlight::Exposure;
-use crate::level::{Level, Rng, Spot, SpotKind, WorldCut};
+use crate::level::{Level, Rng, Spot, SpotKind, TreeTrunks, WorldCut};
 use crate::player::{Motion, Player, PlayerSet};
 use crate::sound::{HEAR_SHOT, Noises, Sfx, SoundQueue};
-use crate::tactics::Stance;
+use crate::tactics::{Role, Stance};
 use crate::targets::{
-    Attacker, Blip, Group, Killed, Kind, RALLY_NEAR, RALLY_RANGE, RALLY_TIME, Rally, Reaction,
-    Shootable, Side, Sided, effective, foe, hit_by_player,
+    Attacker, Blip, Group, Killed, Kind, Mood, RALLY_NEAR, RALLY_RANGE, RALLY_TIME, Rally,
+    Reaction, Shootable, Side, Sided, Temper, effective, foe, hit_by_player,
 };
 use crate::tuning::{Knob, Tuning};
 
@@ -79,6 +98,7 @@ impl Plugin for RivalsPlugin {
                 rng: Rng(0x5eed_1234_abcd),
                 spawn_in: 3.0,
                 epoch: 0,
+                away: VecDeque::new(),
             })
             .add_systems(Startup, setup_rivals)
             .add_systems(
@@ -269,6 +289,16 @@ const FRIEND_PICKUP: f32 = 20.0;
 const GRUDGE: f32 = 20.0;
 const PROVOKE_NEAR: f32 = 40.0;
 const SCARED: f32 = 8.0;
+/// Magazines in an ammo box a rival takes for its own weapon.
+const AMMO_BOX: u32 = 3;
+/// The share of born rivals that carry one of the weapon generator's weapons (`arm`).
+const RANDOM_ARMS: f32 = 0.3;
+/// A band member that saw the player within `WATCH_FRESH` s and `WATCH_NEAR` m watches that place from cover
+/// near its place in the band instead of walking in the column.
+const WATCH_FRESH: f32 = 20.0;
+const WATCH_NEAR: f32 = 80.0;
+/// Seconds a fall is remembered for the bands near it (`share_in_bands`).
+const FELL_MEMORY: f32 = 1.5;
 /// Path search: one per frame for all rivals; the reach grows with smartness.
 const SEARCH: (f32, usize) = (40.0, 8000);
 /// Stuck: moved less than `STUCK_MOVE` in `STUCK_TIME` while wanting to move.
@@ -381,6 +411,9 @@ enum Goal {
     Regroup(Vec3),
     /// Hit in the open: running into cover (or back).
     Duck(Vec3),
+    /// A fighting post (`tactics`): where it shoots from, where it hides next to it, and whether it is out
+    /// shooting now (else hidden).
+    Peek(Vec3, Vec3, bool),
 }
 
 impl Goal {
@@ -397,8 +430,23 @@ impl Goal {
             | Goal::Breach(p)
             | Goal::Regroup(p)
             | Goal::Duck(p) => p,
+            Goal::Peek(shoot, hide, out) => {
+                if out {
+                    shoot
+                } else {
+                    hide
+                }
+            }
         }
     }
+    /// Where a post shoots from (else its place).
+    fn dest_out(self) -> Vec3 {
+        match self {
+            Goal::Peek(shoot, ..) => shoot,
+            g => g.dest(),
+        }
+    }
+
     /// Moving carefully (crouched, slow) near danger.
     fn sneaky(self) -> bool {
         matches!(self, Goal::Hide(_) | Goal::Slot(_) | Goal::Flee(_))
@@ -425,6 +473,13 @@ pub(crate) struct Rival {
     team_roll: f32,
     hide_roll: f32,
     rope_roll: f32,
+    /// Its part in the team (`tactics::Role`) and its own health factor (`tactics::health_roll`).
+    pub(crate) role: crate::tactics::Role,
+    hp_k: f32,
+    /// Spare rounds for its own weapon (the sidearm's are endless); `dry`: they ran out, it fires the
+    /// sidearm until it finds an ammo box or another weapon.
+    reserve: u32,
+    dry: bool,
     /// Traits: aim (hit chance at close range), speed factor, smartness 0..1.
     aim: f32,
     speed: f32,
@@ -460,6 +515,8 @@ pub(crate) struct Rival {
     /// Its side now (`rival_side`, an enemy for good once provoked).
     side: Side,
     provoked: bool,
+    /// A friend's heat at the player's hits (friendly fire, `targets::Temper`): fed up, it turns on the player.
+    temper: Temper,
     /// The side a weapon's effect put it on (a friend ray: friend; a rage ray: enemy), over the shares; a
     /// provoking hit ends it.
     swayed: Option<Side>,
@@ -475,6 +532,26 @@ pub(crate) struct Rival {
     payback: Option<(Tgt, f32)>,
     /// Seconds left running to cover (`Goal::Duck`).
     duck: f32,
+    /// Seconds the player's aim has rested on it, how long it takes it to notice (`tactics::AIM_NOTICE`),
+    /// seconds before it minds the aim again, and seconds left down behind its cover (`tactics::HUNKER`).
+    aimed: f32,
+    notice: f32,
+    dodge_cool: f32,
+    hunker: f32,
+    /// The side it side-steps to next when fighting in the open (it alternates, never standing still).
+    strafe_left: bool,
+    /// Its post's cycle (`Goal::Peek`): seconds left of this phase (hidden: counted once there), shots fired
+    /// and wanted this peek, the game time it last saw its target while at the post.
+    peek_t: f32,
+    peek_shots: u32,
+    peek_want: u32,
+    fought: f32,
+    /// Rounds left in a sniper's sidearm, drawn at a foe within `tactics::SNIPER_PISTOL`.
+    side_ammo: u32,
+    /// Its band falls back (`share_in_bands`): its place at the rally point and the seconds left; seconds
+    /// before its band may fall back again.
+    regroup: Option<(Vec3, f32)>,
+    regroup_cool: f32,
     /// It avoids the fight in sight (`tactics::Stance::Avoid`): hides and holds fire unless it comes close;
     /// seconds it still lies low where it hid once the foe is out of sight (`tactics::LIE_LOW`).
     avoiding: bool,
@@ -513,6 +590,11 @@ struct RivalAssets {
     neutral_band: Handle<StandardMaterial>,
     rope: Handle<StandardMaterial>,
     tracer: Handle<StandardMaterial>,
+    /// Role marks: a medic's white patch and red cross, a tank's helmet and vest, a scout's cap.
+    white: Handle<StandardMaterial>,
+    cross: Handle<StandardMaterial>,
+    helmet: Handle<StandardMaterial>,
+    cap: Handle<StandardMaterial>,
 }
 
 /// The jacket and armband of a rival (recoloured when its side changes).
@@ -526,11 +608,24 @@ struct Band;
 struct RivalSpots(Vec<Spot>);
 
 #[derive(Resource)]
-struct RivalDirector {
+pub(crate) struct RivalDirector {
     rng: Rng,
     spawn_in: f32,
     epoch: u32,
+    /// The other players the player left far behind, oldest first (at most `AWAY_MOST`): each as it was
+    /// (`kept`), back at its place when the player is near again (`spawn_rivals`).
+    away: VecDeque<Rival>,
 }
+
+impl RivalDirector {
+    /// How many other players are remembered (`script` counts them).
+    pub(crate) fn away(&self) -> usize {
+        self.away.len()
+    }
+}
+
+/// The most other players remembered at once; the oldest are forgotten first.
+const AWAY_MOST: usize = 100;
 
 /// The enemy squad's plan.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -595,6 +690,13 @@ pub(crate) struct RivalIntel {
     pub(crate) mad: usize,
     /// How often a rival ran into cover after a hit since the start.
     pub(crate) ducked: u32,
+    /// How often one got off the player's line of aim since the start (ran or got down behind cover), and
+    /// the rivals falling back to regroup now.
+    pub(crate) dodged: u32,
+    pub(crate) regrouping: usize,
+    /// The roles of the enemies within 60 m (by `tactics::Role::ALL`), and the medics healing now.
+    pub(crate) roles: [usize; 5],
+    pub(crate) healing: usize,
     pub(crate) carried: u32,
     /// The player made neutral players angry (provoked them) since the watch last told it.
     pub(crate) angry: bool,
@@ -605,9 +707,62 @@ pub(crate) struct RivalIntel {
     /// The squad's doctrine changed (`coach`, until the watch told it), and the coach in words for the facts.
     pub(crate) doctrine_news: Option<String>,
     pub(crate) coach: String,
+    /// Rivals at a post now (`Goal::Peek`) and the posts taken since the start, rivals with a foe in sight,
+    /// rivals fighting from a place with the lower body open to the target, pairs of fighting rivals of one
+    /// side closer than `CROWDED`, and the sidearm shots of snipers since the start.
+    pub(crate) peeking: usize,
+    pub(crate) posts: u32,
+    pub(crate) fighting: usize,
+    pub(crate) open: usize,
+    pub(crate) crowded: usize,
+    pub(crate) sidearm: u32,
 }
 
+/// Two fighting rivals of one side this close count as crowded (`RivalIntel::crowded`).
+const CROWDED: f32 = 2.5;
+
 impl Rival {
+    /// A friend's heat at the player's hits (`targets::Temper`).
+    pub(crate) fn temper(&self) -> f32 {
+        self.temper.heat
+    }
+
+    /// Its most health.
+    pub(crate) fn max_hp(&self) -> f32 {
+        self.max_hp
+    }
+
+    /// The name of the weapon it found (none: it has only the sidearm).
+    pub(crate) fn weapon_name(&self) -> Option<&str> {
+        self.weapon.as_ref().map(|w| w.0.weapon.name.as_str())
+    }
+
+    /// Its aim, speed and smartness (the optic's readout, `scope`).
+    pub(crate) fn traits(&self) -> [f32; 3] {
+        [self.aim, self.speed, self.smart]
+    }
+
+    /// The weapon it fires now: its own unless that ran dry, else the other players' weapon (`common`).
+    fn gun(&self, common: RivalGun) -> RivalGun {
+        self.weapon
+            .as_ref()
+            .filter(|_| !self.dry)
+            .map_or(common, |w| w.1)
+    }
+
+    /// Whether it fires a weapon of its own now (born with it or taken), not the sidearm.
+    pub(crate) fn armed(&self) -> bool {
+        self.weapon.is_some() && !self.dry
+    }
+
+    /// Whether it wants an ammo box (`tactics::wants_ammo`).
+    fn wants_ammo(&self) -> bool {
+        let Some((_, g)) = &self.weapon else {
+            return false;
+        };
+        crate::tactics::wants_ammo(true, if self.dry { 0 } else { self.reserve }, g.magazine)
+    }
+
     /// The newest place and time it saw the player.
     pub(crate) fn knows(&self) -> Option<(Vec3, f32)> {
         self.knows
@@ -647,6 +802,24 @@ impl RivalIntel {
         if self.avoiding > 0 {
             s += &format!(" {} rivals avoid a fight they would lose.", self.avoiding);
         }
+        if self.regrouping > 0 {
+            s += &format!(" {} rivals fall back to regroup.", self.regrouping);
+        }
+        if self.peeking > 0 {
+            s += &format!(
+                " {} rivals fight from posts behind cover, out only to shoot.",
+                self.peeking
+            );
+        }
+        let roles: Vec<String> = Role::ALL
+            .iter()
+            .zip(self.roles)
+            .filter(|(_, n)| *n > 0)
+            .map(|(r, n)| format!("{n} {}{}", r.name(), if n == 1 { "" } else { "s" }))
+            .collect();
+        if !roles.is_empty() {
+            s += &format!(" Enemy roles: {}.", roles.join(", "));
+        }
         if self.carried > 0 {
             s += &format!(" Rivals carry {} artifacts.", self.carried);
         }
@@ -678,6 +851,12 @@ fn setup_rivals(
         flat(Color::srgb(0.42, 0.42, 0.4)),
         flat(Color::srgb(0.55, 0.45, 0.3)),
     );
+    let (white, cross, helmet, cap) = (
+        flat(Color::srgb(0.92, 0.92, 0.9)),
+        flat(Color::srgb(0.85, 0.08, 0.08)),
+        flat(Color::srgb(0.22, 0.26, 0.2)),
+        flat(Color::srgb(0.75, 0.6, 0.2)),
+    );
     let mut glow = |c: Color, e: LinearRgba| {
         materials.add(StandardMaterial {
             base_color: c,
@@ -698,6 +877,10 @@ fn setup_rivals(
         neutral_band: glow(Color::srgb(1.0, 0.9, 0.1), LinearRgba::rgb(7.0, 6.0, 0.4)),
         rope,
         tracer: glow(Color::srgb(1.0, 0.9, 0.5), LinearRgba::rgb(20.0, 15.0, 5.0)),
+        white,
+        cross,
+        helmet,
+        cap,
     });
 }
 
@@ -724,8 +907,10 @@ fn collect_spots(
     dir.epoch = level.epoch;
 }
 
-/// Keeps `BASE_COUNT` x `Rivals` rivals around the player: new ones on a street out of sight, far ones and
-/// all on N or a city rebuild removed.
+/// Keeps `BASE_COUNT` x `Rivals` rivals around the player: new ones on a street out of sight, the one of a
+/// few farthest from the bodies about (`dogs::spread_spot`); all removed on N or a city rebuild. One the player
+/// leaves far behind is remembered (`kept`) and comes back where it was when the player is within
+/// `DESPAWN_DIST` - `dogs::RETURN_GAP` again (`dogs::return_spot`).
 #[allow(clippy::too_many_arguments)]
 fn spawn_rivals(
     mut commands: Commands,
@@ -736,22 +921,52 @@ fn spawn_rivals(
     assets: Res<RivalAssets>,
     mut dir: ResMut<RivalDirector>,
     camera: Single<(&Transform, &Player), Without<Rival>>,
-    rivals: Query<(Entity, &Transform), With<Rival>>,
+    rivals: Query<(Entity, &Transform, &Rival, &Shootable, Has<Killed>)>,
+    bodies: Query<&Transform, (With<Sided>, Without<Killed>)>,
     mut last_epoch: Local<u32>,
     mut calls: ResMut<Calls>,
 ) {
     let (camera, player) = *camera;
     let eye = camera.translation;
+    let designed = tuning.arsenal.rival_weapon().is_some();
     let reset = keys.just_pressed(KeyCode::KeyN) || *last_epoch != level.epoch;
     *last_epoch = level.epoch;
     let (clear, orders) = calls.take(Thing::Players);
+    if reset || clear {
+        dir.away.clear();
+    }
     let mut alive = 0;
-    for (e, tf) in &rivals {
+    for (e, tf, r, body, dead) in &rivals {
         let far = tf.translation.distance(eye) > DESPAWN_DIST() || !level.loaded(tf.translation);
         if reset || far || clear {
+            if far && !reset && !clear && !dead {
+                let fresh = new_rival(&mut dir.rng, tf.translation);
+                dir.away.push_back(kept(r, body.hp, fresh));
+                if dir.away.len() > AWAY_MOST {
+                    dir.away.pop_front();
+                }
+            }
             commands.entity(e).despawn();
         } else {
             alive += 1;
+        }
+    }
+    // The remembered ones back at their place (the street next to it when a wall stands there now).
+    let near = DESPAWN_DIST() - RETURN_GAP;
+    let mut i = 0;
+    while i < dir.away.len() {
+        let at = dir.away[i].stuck_from;
+        let spot = (at.distance(eye) < near && level.loaded(at))
+            .then(|| return_spot(&level, at, RETURN_ROOM))
+            .flatten();
+        match spot.and_then(|p| dir.away.remove(i).map(|r| (p, r))) {
+            Some((p, mut r)) => {
+                r.goal = Goal::Wander(p);
+                r.stuck_from = p;
+                spawn_rival(&mut commands, &assets, p, r);
+                alive += 1;
+            }
+            None => i += 1,
         }
     }
     // Called ones in front of the player, of the side asked for (`swayed`, over the shares).
@@ -773,6 +988,7 @@ fn spawn_rivals(
         next += count;
         for p in at {
             let mut r = new_rival(&mut dir.rng, p);
+            arm(&mut r, &mut dir.rng, designed);
             r.swayed = side;
             // Facing the player.
             let to = eye - p;
@@ -789,26 +1005,105 @@ fn spawn_rivals(
     }
     dir.spawn_in = SPAWN_EVERY();
     let rng = &mut dir.rng;
-    let Some((at, _)) = street_spot(&level, eye, rng, SPAWN_DIST()) else {
+    let others: Vec<Vec3> = bodies.iter().map(|tf| tf.translation).collect();
+    let Some((at, _)) = spread_spot(&level, eye, rng, SPAWN_DIST(), &others) else {
         return;
     };
-    let rival = new_rival(rng, at);
+    let mut rival = new_rival(rng, at);
+    arm(&mut rival, rng, designed);
     spawn_rival(&mut commands, &assets, at, rival);
+}
+
+/// A born rival's own weapon, unless the player chose the other players' weapon (`designed`: all carry
+/// that): mostly one of its role's presets (`tactics::Role::weapons`; the pistol means none of its own),
+/// sometimes (`RANDOM_ARMS`) one of the weapon generator's (`arsenal::random_weapon`) when it shoots far
+/// enough and does damage; one to three magazines in reserve.
+fn arm(r: &mut Rival, rng: &mut Rng, designed: bool) {
+    use crate::arsenal::{Found, Rarity, WeaponDef, from_word};
+    if designed {
+        return;
+    }
+    let random = rng
+        .chance(RANDOM_ARMS)
+        .then(|| crate::arsenal::random_weapon(rng, &[]))
+        .filter(|f| {
+            let g = rival_gun(Some(&f.weapon));
+            g.range >= 20.0 && g.damage >= 0.3
+        });
+    let list = r.role.weapons();
+    let found = random.or_else(|| {
+        let name = list[rng.below(list.len() as u32) as usize];
+        from_word(name)
+            .filter(|&i| i != crate::arsenal::PISTOL)
+            .map(|i| Found {
+                weapon: WeaponDef::preset(i),
+                rarity: Rarity::Common,
+                traits: Vec::new(),
+            })
+    });
+    if let Some(f) = found {
+        let g = rival_gun(Some(&f.weapon));
+        r.ammo = g.magazine;
+        r.reserve = g.magazine * (1 + rng.below(3));
+        r.weapon = Some((f, g));
+    }
+}
+
+/// A rival as it is remembered while the player is far from it (`spawn_rivals`): what makes it itself (rolls,
+/// role, traits, health as it was, weapon and ammo, artifacts, side, anger at the player for good) on a
+/// `fresh` one (made at its place, which keeps it in `stuck_from`), so it comes back calm, wandering.
+fn kept(r: &Rival, hp: f32, fresh: Rival) -> Rival {
+    Rival {
+        neutral_roll: r.neutral_roll,
+        side_roll: r.side_roll,
+        team_roll: r.team_roll,
+        hide_roll: r.hide_roll,
+        rope_roll: r.rope_roll,
+        role: r.role,
+        hp_k: r.hp_k,
+        reserve: r.reserve,
+        dry: r.dry,
+        aim: r.aim,
+        speed: r.speed,
+        smart: r.smart,
+        max_hp: r.max_hp,
+        // In god mode its own health is kept aside.
+        last_hp: if r.god > 0.0 { r.god_hp } else { hp },
+        yaw: r.yaw,
+        react: r.react,
+        ammo: r.ammo,
+        side_ammo: r.side_ammo,
+        artifacts: r.artifacts,
+        side: r.side,
+        swayed: r.swayed,
+        notice: r.notice,
+        strafe_left: r.strafe_left,
+        weapon: r.weapon.clone(),
+        jet: r.jet,
+        provoked: r.provoked,
+        ..fresh
+    }
 }
 
 /// A new rival at `at` with fresh rolls and traits, wandering, of the side its rolls give it.
 fn new_rival(rng: &mut Rng, at: Vec3) -> Rival {
+    let role = crate::tactics::Role::roll(rng.unit());
+    let hp_k = crate::tactics::health_roll(role, rng.unit());
     Rival {
+        role,
+        hp_k,
+        reserve: 0,
+        dry: false,
         neutral_roll: rng.unit(),
         side_roll: rng.unit(),
         team_roll: rng.unit(),
         hide_roll: rng.unit(),
         rope_roll: rng.unit(),
-        aim: rng.range(0.25, 0.6),
-        speed: rng.range(0.85, 1.15),
+        aim: (rng.range(0.2, 0.65) * role.aim()).min(0.95),
+        speed: rng.range(0.75, 1.3) * role.speed(),
         smart: rng.range(0.35, 1.0),
-        max_hp: HP(),
-        last_hp: HP(),
+        max_hp: HP() * hp_k,
+        last_hp: HP() * hp_k,
         since_hurt: f32::MAX,
         yaw: rng.range(0.0, std::f32::consts::TAU),
         goal: Goal::Wander(at),
@@ -836,6 +1131,18 @@ fn new_rival(rng: &mut Rng, at: Vec3) -> Rival {
         anger: 0.0,
         payback: None,
         duck: 0.0,
+        aimed: 0.0,
+        notice: rng.range(crate::tactics::AIM_NOTICE.0, crate::tactics::AIM_NOTICE.1),
+        dodge_cool: 0.0,
+        hunker: 0.0,
+        strafe_left: rng.chance(0.5),
+        peek_t: 0.0,
+        peek_shots: 0,
+        peek_want: 1,
+        fought: f32::MIN,
+        side_ammo: MAGAZINE,
+        regroup: None,
+        regroup_cool: 0.0,
         avoiding: false,
         lie_low: 0.0,
         weapon: None,
@@ -844,6 +1151,7 @@ fn new_rival(rng: &mut Rng, at: Vec3) -> Rival {
         jet: 0.0,
         focus: None,
         provoked: false,
+        temper: Temper::default(),
         swayed: None,
         grudge: None,
         scared: 0.0,
@@ -945,24 +1253,85 @@ fn take_strikes(
 
 /// Band members share (`bands`): an enemy band the newest place it saw the player and its anger at it, a
 /// neutral band a grudge against an outsider (they stand by each other); every band what the first member
-/// that fights fights (`Rival::focus`: the others go round it, `tactics::flank`).
-fn share_in_bands(bands: Res<crate::bands::Bands>, mut rivals: Query<&mut Rival, Without<Killed>>) {
-    for mut r in &mut rivals {
+/// that fights fights (`Rival::focus`: the others go round it, `tactics::flank`). A band that lost a mate
+/// near it or is worn down (`tactics::regroup`) falls back together: away from the threat (where it saw the
+/// player last, else the player) to a place hidden from it, each member at its place round it
+/// (`tactics::huddle`), for `tactics::REGROUP_TIME` s.
+#[allow(clippy::type_complexity)]
+fn share_in_bands(
+    bands: Res<crate::bands::Bands>,
+    (time, level, spots): (Res<Time>, Res<Level>, Res<RivalSpots>),
+    player: Single<&Player>,
+    fallen: Query<&Transform, (With<Rival>, Added<Killed>)>,
+    mut rivals: Query<(&mut Rival, &Shootable, &Transform), Without<Killed>>,
+    (mut fell, mut callouts): (Local<Vec<(Vec3, f32)>>, ResMut<crate::callouts::Callouts>),
+) {
+    for (mut r, _, _) in &mut rivals {
         r.focus = None;
+    }
+    // Where rivals fell lately (a band planned a moment later still learns of it).
+    let now = time.elapsed_secs();
+    fell.retain(|f| now - f.1 < FELL_MEMORY);
+    fell.extend(fallen.iter().map(|tf| (tf.translation, now)));
+    for band in &bands.bands {
+        if band.side == Side::Friend {
+            continue;
+        }
+        let (mut hp, mut ready) = (0.0, 0usize);
+        for m in &band.members {
+            if let Ok((r, s, _)) = rivals.get(*m) {
+                hp += (s.hp / r.max_hp.max(1.0)).min(1.0);
+                ready += usize::from(r.regroup.is_none() && r.regroup_cool <= 0.0);
+            }
+        }
+        let n = band.members.len();
+        let mate_fell = fell
+            .iter()
+            .any(|f| f.0.distance(band.at) < crate::tactics::FALL_NEAR);
+        if n == 0 || ready < n || !crate::tactics::regroup(hp / n as f32, mate_fell) {
+            continue;
+        }
+        let threat = band
+            .knows
+            .filter(|k| now - k.1 < MEMORY())
+            .map_or_else(|| player.feet(), |k| k.0);
+        let back = crate::tactics::rally_point(band.at, threat, crate::tactics::REGROUP_BACK);
+        let at = hidden_spot(&level, &spots.0, back, threat, 15.0)
+            .or_else(|| cover_from(&level, back, threat, 10.0, false, &[]))
+            .unwrap_or_else(|| on_ground(&level, back));
+        for (i, &m) in band.members.iter().enumerate() {
+            if let Ok((mut r, _, _)) = rivals.get_mut(m) {
+                let place = on_ground(&level, crate::tactics::huddle(at, i));
+                r.regroup = Some((place, crate::tactics::REGROUP_TIME));
+                r.regroup_cool = crate::tactics::REGROUP_COOL;
+                r.think_in = 0.0;
+            }
+            // The first one shouts the loss (or the order), the next one the order.
+            if let (true, Ok((r, _, tf))) = (i < 2, rivals.get(m)) {
+                let call = if i == 0 && mate_fell {
+                    Call::ManDown
+                } else {
+                    Call::Regroup
+                };
+                callouts.shout(m, tf.translation, band.side, r.role, call);
+            }
+        }
     }
     for band in &bands.bands {
         let n = band.members.len();
-        let target = band
-            .members
-            .iter()
-            .find_map(|m| rivals.get(*m).ok().and_then(|r| r.target.map(|t| t.1)));
+        let target = band.members.iter().find_map(|m| {
+            rivals
+                .get(*m)
+                .ok()
+                .and_then(|(r, _, _)| r.target.map(|t| t.1))
+        });
         let anger = band
             .members
             .iter()
-            .filter_map(|m| rivals.get(*m).ok().map(|r| r.anger))
+            .filter_map(|m| rivals.get(*m).ok().map(|(r, _, _)| r.anger))
             .fold(0.0f32, f32::max);
         for (i, &m) in band.members.iter().enumerate() {
-            if let Ok(mut r) = rivals.get_mut(m) {
+            if let Ok((mut r, _, _)) = rivals.get_mut(m) {
                 r.focus = target.map(|t| (t, i, n, band.at));
                 if band.side == Side::Enemy {
                     r.anger = r.anger.max(anger);
@@ -973,7 +1342,7 @@ fn share_in_bands(bands: Res<crate::bands::Bands>, mut rivals: Query<&mut Rival,
             Side::Enemy => {
                 let Some(k) = band.knows else { continue };
                 for &m in &band.members {
-                    if let Ok(mut r) = rivals.get_mut(m)
+                    if let Ok((mut r, _, _)) = rivals.get_mut(m)
                         && r.knows.is_none_or(|o| k.1 > o.1)
                     {
                         r.knows = Some(k);
@@ -984,11 +1353,11 @@ fn share_in_bands(bands: Res<crate::bands::Bands>, mut rivals: Query<&mut Rival,
                 let grudge = band
                     .members
                     .iter()
-                    .filter_map(|m| rivals.get(*m).ok().and_then(|r| r.grudge))
+                    .filter_map(|m| rivals.get(*m).ok().and_then(|(r, _, _)| r.grudge))
                     .find(|(t, _)| !matches!(t, Tgt::Ent(e) if band.members.contains(e)));
                 let Some(g) = grudge else { continue };
                 for &m in &band.members {
-                    if let Ok(mut r) = rivals.get_mut(m)
+                    if let Ok((mut r, _, _)) = rivals.get_mut(m)
                         && r.grudge.is_none()
                     {
                         r.grudge = Some(g);
@@ -1095,6 +1464,7 @@ fn answer_deeds(
 }
 
 fn spawn_rival(commands: &mut Commands, a: &RivalAssets, at: Vec3, rival: Rival) {
+    let role = rival.role;
     let part = |center: Vec3, size: Vec3, mat: &Handle<StandardMaterial>| {
         (
             Mesh3d(a.cube.clone()),
@@ -1107,7 +1477,8 @@ fn spawn_rival(commands: &mut Commands, a: &RivalAssets, at: Vec3, rival: Rival)
         .spawn((
             Transform::from_translation(at).with_rotation(Quat::from_rotation_y(rival.yaw)),
             Visibility::default(),
-            Shootable::new(Kind::Rival, HALF, TALL(), rival.max_hp),
+            // Its health now: full when new, as it was when remembered (`kept`).
+            Shootable::new(Kind::Rival, HALF, TALL(), rival.last_hp),
             Sided::new(Group::Player, rival.side),
             Blip(Kind::Rival, false),
             rival,
@@ -1157,11 +1528,66 @@ fn spawn_rival(commands: &mut Commands, a: &RivalAssets, at: Vec3, rival: Rival)
                     Band,
                 ));
             }
+            // A sniper's long barrel, a tank's heavy one.
+            let (gun_len, gun_wide) = match role {
+                Role::Sniper => (0.6, 0.06),
+                Role::Tank => (0.36, 0.12),
+                _ => (0.24, 0.06),
+            };
             c.spawn(part(
-                Vec3::new(0.0, 1.36, -0.58),
-                Vec3::new(0.06, 0.13, 0.24),
+                Vec3::new(0.0, 1.36, -0.46 - gun_len / 2.0),
+                Vec3::new(gun_wide, 0.13, gun_len),
                 &a.gun,
             ));
+            // Role marks: the medic's white patch with a red cross front and back, the tank's helmet and
+            // vest, the scout's cap with a peak.
+            match role {
+                Role::Medic => {
+                    for z in [-0.145, 0.145] {
+                        c.spawn(part(
+                            Vec3::new(0.0, 1.22, z),
+                            Vec3::new(0.26, 0.26, 0.01),
+                            &a.white,
+                        ));
+                        let z = z + z.signum() * 0.011;
+                        c.spawn(part(
+                            Vec3::new(0.0, 1.22, z),
+                            Vec3::new(0.18, 0.05, 0.01),
+                            &a.cross,
+                        ));
+                        c.spawn(part(
+                            Vec3::new(0.0, 1.22, z),
+                            Vec3::new(0.05, 0.18, 0.01),
+                            &a.cross,
+                        ));
+                    }
+                }
+                Role::Tank => {
+                    c.spawn(part(
+                        Vec3::new(0.0, 1.82, 0.0),
+                        Vec3::new(0.32, 0.1, 0.32),
+                        &a.helmet,
+                    ));
+                    c.spawn(part(
+                        Vec3::new(0.0, 1.05, 0.0),
+                        Vec3::new(0.58, 0.36, 0.34),
+                        &a.helmet,
+                    ));
+                }
+                Role::Scout => {
+                    c.spawn(part(
+                        Vec3::new(0.0, 1.81, 0.0),
+                        Vec3::new(0.28, 0.06, 0.28),
+                        &a.cap,
+                    ));
+                    c.spawn(part(
+                        Vec3::new(0.0, 1.79, -0.19),
+                        Vec3::new(0.24, 0.03, 0.12),
+                        &a.cap,
+                    ));
+                }
+                Role::Soldier | Role::Sniper => {}
+            }
         });
 }
 
@@ -1389,7 +1815,10 @@ fn cover_near(spots: &[Spot], p: Vec3, taken: &[Vec3]) -> Option<Vec3> {
     spots
         .iter()
         .filter(|s| {
-            s.pos.distance(p) < COVER_NEAR() && taken.iter().all(|t| t.distance(s.pos) > 2.0)
+            s.pos.distance(p) < COVER_NEAR()
+                && taken
+                    .iter()
+                    .all(|t| t.distance(s.pos) > crate::tactics::MATE_GAP)
         })
         .min_by(|a, b| {
             let w = |s: &Spot| {
@@ -1457,10 +1886,18 @@ enum Prize {
     Weapon(f32),
 }
 
+/// What a friendly rival takes besides artifacts near the player: a health pack or an ammo box (when it
+/// needs it, `prize_worth`); weapons, god mode and jetpacks are left for the player.
+fn friend_takes(prize: Prize) -> bool {
+    use crate::supplies::Kind;
+    matches!(prize, Prize::Supply(Kind::Health | Kind::Ammo))
+}
+
 /// What a prize is worth to a rival (m it would go farther for it), None when it does not want it: god mode
-/// most, a health pack when hurt, a better weapon than its own, a jetpack, artifacts; an ammo box nothing
-/// (its own rounds are endless), nor a health pack when whole, nor a weapon no better than its own.
-fn prize_worth(prize: Prize, hurt: bool, own_power: f32) -> Option<f32> {
+/// most, a health pack when hurt, an ammo box when its own weapon runs low (`Rival::wants_ammo`), a better
+/// weapon than its own, a jetpack, artifacts; not a health pack when whole, an ammo box with rounds enough or
+/// only the sidearm (its rounds are endless), nor a weapon no better than its own, nor a scope box.
+fn prize_worth(prize: Prize, hurt: bool, own_power: f32, wants_ammo: bool) -> Option<f32> {
     use crate::supplies::Kind;
     match prize {
         Prize::Supply(Kind::God) => Some(40.0),
@@ -1468,7 +1905,9 @@ fn prize_worth(prize: Prize, hurt: bool, own_power: f32) -> Option<f32> {
         Prize::Weapon(p) => (p > own_power * 1.1).then_some(25.0),
         Prize::Supply(Kind::Jetpack) => Some(15.0),
         Prize::Artifact => Some(0.0),
-        Prize::Supply(Kind::Ammo) => None,
+        Prize::Supply(Kind::Ammo) => wants_ammo.then_some(30.0),
+        // A scope box is of no use to them.
+        Prize::Supply(Kind::Scope) => None,
     }
 }
 
@@ -1524,7 +1963,7 @@ fn think(
     mut commands: Commands,
     time: Res<Time>,
     level: Res<Level>,
-    (tuning, day, exposure, spots, squad, escort, bands): (
+    (tuning, day, exposure, spots, squad, escort, bands, trunks): (
         Res<Tuning>,
         Res<DayTime>,
         Res<Exposure>,
@@ -1532,6 +1971,7 @@ fn think(
         Res<Squad>,
         Res<crate::escort::Escort>,
         Res<crate::bands::Bands>,
+        Res<TreeTrunks>,
     ),
     (mut sound, mut noises, mut intel, mut rally): (
         ResMut<SoundQueue>,
@@ -1569,7 +2009,11 @@ fn think(
         Query<(Entity, &crate::supplies::Supply)>,
         Query<(Entity, &crate::loot::Pickup)>,
     ),
-    (assets, mut drops): (Res<RivalAssets>, ResMut<crate::loot::WeaponDrops>),
+    (assets, mut drops, mut callouts): (
+        Res<RivalAssets>,
+        ResMut<crate::loot::WeaponDrops>,
+        ResMut<crate::callouts::Callouts>,
+    ),
 ) {
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
@@ -1591,7 +2035,7 @@ fn think(
     // The size setting scales the body, the hit box, the eyes' and the gun's height.
     let size = tuning.get(Knob::RivalSize);
     let common_gun = rival_gun(tuning.arsenal.rival_weapon().as_ref());
-    let (provoke, friendly_fire) = (tuning.on(Knob::Provoke), tuning.on(Knob::FriendlyFire));
+    let provoke = tuning.on(Knob::Provoke);
     // The player called the friends (once per call).
     let rally_now = rally.call != *answered;
     *answered = rally.call;
@@ -1602,9 +2046,10 @@ fn think(
     let mut angry = false;
 
     // Who hit whom: a neutral one holds a grudge against its attacker; the player's shot provokes it and the
-    // neutral players near it (or, with provoking off, sends it running for cover).
+    // neutral players near it (or, with provoking off, sends it running for cover). A friend minds the
+    // player's hits (`Temper`): it calls out, and fed up it turns on the player the same way.
     let mut provoked_at: Vec<Vec3> = Vec::new();
-    for (_, tf, mut r, mut shootable, _, _) in &mut rivals {
+    for (me, tf, mut r, mut shootable, _, _) in &mut rivals {
         if let Some(was) = was
             && !keeps_grudge(r.neutral_roll, r.side_roll, was, (neutral_k, enemy_k))
         {
@@ -1618,9 +2063,25 @@ fn think(
             r.provoked,
         ));
         let hurt_by = shootable.hurt_by.take();
+        let harm = std::mem::take(&mut shootable.harm);
+        r.temper.cool(dt);
+        let mood = if side == Side::Friend {
+            let max_hp = r.max_hp;
+            r.temper.feel(harm, max_hp)
+        } else {
+            Mood::Calm
+        };
+        if side == Side::Friend && harm.hits > 0.0 {
+            let call = if mood == Mood::FedUp {
+                Call::Traitor
+            } else {
+                Call::CheckFire
+            };
+            callouts.shout(me, tf.translation, side, r.role, call);
+        }
         // Who hit it last is paid back first; the player's hit makes an enemy (or a provoked one) angry.
         match hurt_by {
-            Some(Attacker::Player) if side != Side::Friend || friendly_fire => {
+            Some(Attacker::Player) if side != Side::Friend => {
                 r.payback = Some((Tgt::Player, crate::tactics::PAYBACK));
                 if side == Side::Enemy || provoke {
                     r.anger = crate::tactics::ANGER;
@@ -1629,17 +2090,27 @@ fn think(
             Some(Attacker::Ent(e)) => r.payback = Some((Tgt::Ent(e), crate::tactics::PAYBACK)),
             _ => {}
         }
-        match hurt_by {
-            Some(Attacker::Player) => match hit_by_player(side, provoke, friendly_fire) {
-                Reaction::Provoked => {
-                    angry |= !r.provoked;
-                    r.provoked = true;
-                    r.swayed = None;
-                    provoked_at.push(tf.translation);
+        let reaction = match (hurt_by, mood) {
+            (_, Mood::FedUp) if provoke => Reaction::Provoked,
+            (_, Mood::FedUp) => Reaction::Flee,
+            (Some(Attacker::Player), _) => hit_by_player(side, provoke),
+            _ => Reaction::None,
+        };
+        match reaction {
+            Reaction::Provoked => {
+                angry |= !r.provoked;
+                r.provoked = true;
+                r.swayed = None;
+                provoked_at.push(tf.translation);
+                if side == Side::Friend {
+                    r.payback = Some((Tgt::Player, crate::tactics::PAYBACK));
+                    r.anger = crate::tactics::ANGER;
                 }
-                Reaction::Flee => r.scared = SCARED,
-                Reaction::None => {}
-            },
+            }
+            Reaction::Flee => r.scared = SCARED,
+            Reaction::None => {}
+        }
+        match hurt_by {
             Some(Attacker::Ent(e)) if side == Side::Neutral => {
                 r.grudge = Some((Tgt::Ent(e), GRUDGE));
             }
@@ -1725,8 +2196,22 @@ fn think(
             (e, tf.translation, side)
         })
         .collect();
+    // Each rival's place, side, health share and role (medics look for the hurt), and the healing they give.
+    let shares: Vec<(Entity, Vec3, Side, f32, Role)> = rivals
+        .iter()
+        .filter_map(|(e, tf, r, s, _, _)| {
+            let side = snapshot.iter().find(|x| x.0 == e)?.2;
+            Some((e, tf.translation, side, s.hp / r.max_hp.max(1.0), r.role))
+        })
+        .collect();
+    let mut heals: Vec<(Entity, f32)> = Vec::new();
+    // Where each rival heads (its cover, its slot), so another does not pick the same place.
+    let holds: Vec<(Entity, Vec3)> = rivals
+        .iter()
+        .map(|(e, _, r, _, _, _)| (e, r.goal.dest()))
+        .collect();
     for (e, _, r, s, _, _) in &rivals {
-        let gun = r.weapon.as_ref().map_or(common_gun, |w| w.1);
+        let gun = r.gun(common_gun);
         let gun_power = if r.god > 0.0 {
             100.0
         } else {
@@ -1745,7 +2230,8 @@ fn think(
             hunts: false,
             bonus: 0.0,
             big: false,
-            power: crate::tactics::power(s.hp / r.max_hp.max(1.0), gun_power, r.artifacts),
+            power: crate::tactics::power(s.hp / r.max_hp.max(1.0), gun_power, r.artifacts)
+                * r.role.power(),
             prize: r.artifacts > 0,
         });
     }
@@ -1776,11 +2262,15 @@ fn think(
     let mut taken: Vec<Entity> = Vec::new();
     let mut weapon_drops: Vec<(crate::arsenal::Found, Vec3)> = Vec::new();
     let mut searches = 1usize;
+    let mut fighting: Vec<(Vec3, Side)> = Vec::new();
     let mut new_intel = RivalIntel {
         plan: squad.plan,
         squad: squad.orders.len(),
         angry: intel.angry || angry,
         ducked: intel.ducked,
+        dodged: intel.dodged,
+        sidearm: intel.sidearm,
+        posts: intel.posts,
         demolish: intel.demolish,
         demolished: intel.demolished,
         doctrine_news: intel.doctrine_news.take(),
@@ -1791,6 +2281,7 @@ fn think(
     for (me, mut tf, mut r, mut shootable, mut blip, mut sided) in &mut rivals {
         let r = &mut *r;
         let pos = tf.translation;
+        let role = r.role;
         // Side, live from the shares.
         let side = r.swayed.unwrap_or(rival_side(
             r.neutral_roll,
@@ -1811,6 +2302,7 @@ fn think(
         let feet = player.feet();
         if rally_now && side == Side::Friend && pos.distance(feet) < RALLY_RANGE {
             r.rally = RALLY_TIME;
+            callouts.shout(me, pos, side, role, Call::Coming);
             r.think_in = 0.0;
         }
         r.rally = (r.rally - dt).max(0.0);
@@ -1824,9 +2316,19 @@ fn think(
         r.scared = (r.scared - dt).max(0.0);
         r.anger = (r.anger - dt).max(0.0);
         r.duck = (r.duck - dt).max(0.0);
+        r.dodge_cool = (r.dodge_cool - dt).max(0.0);
+        r.hunker = (r.hunker - dt).max(0.0);
+        r.regroup_cool = (r.regroup_cool - dt).max(0.0);
+        if let Some((_, left)) = &mut r.regroup {
+            *left -= dt;
+        }
+        if r.regroup.is_some_and(|g| g.1 <= 0.0) || side == Side::Friend {
+            r.regroup = None;
+        }
         r.lie_low = (r.lie_low - dt).max(0.0);
         r.jet = (r.jet - dt).max(0.0);
-        let gun = r.weapon.as_ref().map_or(common_gun, |w| w.1);
+        let gun = r.gun(common_gun);
+        let ammo = r.wants_ammo();
         // God mode: its health held out of reach, back as it was when the time is up.
         if r.god > 0.0 {
             r.god -= dt;
@@ -1847,7 +2349,7 @@ fn think(
         }
         let angry = enemy && (r.anger > 0.0 || r.provoked);
         // Health: scaled by the knob, hurt clock, healing.
-        let max = HP() * health_k;
+        let max = HP() * health_k * r.hp_k;
         if r.god <= 0.0 && (max - r.max_hp).abs() > 0.01 {
             shootable.hp *= max / r.max_hp;
             r.max_hp = max;
@@ -1855,9 +2357,20 @@ fn think(
         }
         if shootable.hp < r.last_hp - 0.01 {
             r.since_hurt = 0.0;
+            // Badly hurt with a medic of its side near: calls it; else now and then "I'm hit!".
+            let medic_near = shares.iter().any(|x| {
+                x.0 != me && x.2 == side && x.4 == Role::Medic && x.1.distance(pos) < 40.0
+            });
+            if shootable.hp < r.max_hp * 0.45 && medic_near {
+                callouts.shout(me, pos, side, role, Call::Medic);
+            } else if r.rng.chance(0.4) {
+                callouts.shout(me, pos, side, role, Call::Hit);
+            }
         }
         r.since_hurt = (r.since_hurt + dt).min(1e6);
-        if r.since_hurt > HEAL_AFTER() && r.god <= 0.0 {
+        // A medic heals itself sooner.
+        let heal_after = HEAL_AFTER() * if role == Role::Medic { 0.5 } else { 1.0 };
+        if r.since_hurt > heal_after && r.god <= 0.0 {
             shootable.hp = (shootable.hp + HEAL_RATE() * dt).min(r.max_hp);
         }
         r.last_hp = shootable.hp;
@@ -1927,13 +2440,106 @@ fn think(
         }
         match (foe, r.target) {
             (Some((t, _)), Some((old, _))) if t == old => r.seen_for += dt,
-            (Some(_), _) => {
+            (Some((t, at)), old) => {
                 r.seen_for = 0.0;
                 r.react = r.rng.range(REACT().0, REACT().1) * (1.6 - smart);
+                if enemy && t == Tgt::Player && old.is_none_or(|o| o.0 != Tgt::Player) {
+                    callouts.shout(me, pos, side, role, Call::Spotted);
+                }
+                // A friend that sees a foe the player does not (a wall between, or out of the view):
+                // where it is from the player.
+                let from = flat(at - eye);
+                let unseen = level.blocked(eye, at)
+                    || from
+                        .normalize_or_zero()
+                        .dot(flat(*camera.forward()).normalize_or_zero())
+                        < 0.55;
+                if side == Side::Friend && !player.dead && unseen {
+                    let what = match t {
+                        Tgt::Ent(e) => shares
+                            .iter()
+                            .find(|x| x.0 == e)
+                            .map_or("creature".to_string(), |x| format!("enemy {}", x.4.name())),
+                        Tgt::Player => "enemy".to_string(),
+                    };
+                    let pick = r.rng.below(3);
+                    callouts.shout_text(
+                        me,
+                        pos,
+                        side,
+                        role,
+                        Call::Sighting,
+                        crate::callouts::sighting(&what, from, from.length(), pick),
+                    );
+                }
             }
             (None, _) => r.seen_for = 0.0,
         }
         r.target = foe;
+
+        // The player aims at it (the crosshair on or near it, and it sees the player): after a moment
+        // (`tactics::AIM_NOTICE`, a dumb one slower) it gets off the line of fire. In cover that hides it
+        // crouched it gets down behind it (`tactics::HUNKER`); else it runs into cover hidden from the player,
+        // else sideways out of the line. A neutral one that bears no grudge runs away.
+        let player_range = seen
+            .first()
+            .filter(|s| s.tgt == Tgt::Player)
+            .map(|s| s.range);
+        let body = pos + Vec3::Y * 1.0 * size;
+        let aimed = side != Side::Friend
+            && r.moving.is_none()
+            && player_range.is_some_and(|range| eye.distance(my_eye) < range)
+            && crate::tactics::aimed_at(eye, *camera.forward(), body, size)
+            && !level.blocked(my_eye, eye);
+        r.aimed = if aimed {
+            r.aimed + dt
+        } else {
+            (r.aimed - 2.0 * dt).max(0.0)
+        };
+        // A scout notices sooner; a tank in the open walks on (it gets down only behind cover).
+        let notice = r.notice * (1.6 - smart) * if role == Role::Scout { 0.6 } else { 1.0 };
+        let low_cover = level.blocked(eye, pos + Vec3::Y * (LOW() - 0.15) * size);
+        if r.aimed > notice
+            && r.dodge_cool <= 0.0
+            && r.duck <= 0.0
+            && (role != Role::Tank || low_cover)
+        {
+            r.aimed = 0.0;
+            r.dodge_cool = crate::tactics::DODGE_COOL;
+            r.notice = r
+                .rng
+                .range(crate::tactics::AIM_NOTICE.0, crate::tactics::AIM_NOTICE.1);
+            new_intel.dodged += 1;
+            let neutral = side == Side::Neutral && !r.provoked && r.grudge.is_none();
+            let call = if neutral {
+                Call::DontShoot
+            } else {
+                Call::Aimed
+            };
+            callouts.shout(me, pos, side, role, call);
+            if neutral {
+                r.scared = r.scared.max(SCARED * 0.5);
+                r.think_in = 0.0;
+            } else if low_cover {
+                r.hunker = crate::tactics::HUNKER * r.rng.range(0.8, 1.3);
+            } else {
+                r.duck = crate::tactics::DUCK_TIME;
+                let to = hidden_spot(&level, &spots.0, pos, eye, 8.0 + 10.0 * smart)
+                    .or_else(|| cover_from(&level, pos, eye, 8.0, false, &[]))
+                    .unwrap_or_else(|| {
+                        let dist = r.rng.range(3.5, 6.5);
+                        on_ground(
+                            &level,
+                            crate::tactics::dodge(pos, eye, r.rng.chance(0.5), dist),
+                        )
+                    });
+                r.goal = Goal::Duck(to);
+                r.path.clear();
+                r.path_to = None;
+                r.want_search = None;
+                r.think_in = THINK();
+            }
+        }
 
         // Decide.
         r.think_in -= dt;
@@ -1944,6 +2550,17 @@ fn think(
             // Fight, duck or avoid the foe in sight (`tactics::stance`): angry at it, it takes worse odds;
             // a friend near the player stands by it.
             let hit = r.since_hurt < THINK() * 1.5;
+            // An enemy that has the player in its sights calls on it to give up when the player is weak or
+            // they are three or more near it.
+            if enemy && matches!(foe, Some((Tgt::Player, _))) && r.seen_for >= r.react {
+                let mates = shares
+                    .iter()
+                    .filter(|x| x.2 == Side::Enemy && x.1.distance(pos) < 30.0)
+                    .count();
+                if player.health < player.max_health() * 0.4 || mates >= 3 {
+                    callouts.shout(me, pos, side, role, Call::Surrender);
+                }
+            }
             let stance = foe.map(|(t, at)| {
                 let prize = seen.iter().any(|s| s.tgt == t && s.prize);
                 let mad = angry
@@ -1954,18 +2571,35 @@ fn think(
                         && player.feet().distance(pos) < crate::tactics::NEAR);
                 // In cover: the foe does not see its lower body (a wall, a parapet, a window sill).
                 let in_cover = level.blocked(at, pos + Vec3::Y * 0.7 * size);
-                crate::tactics::stance(mine, theirs, mad, prize, smart, hit, in_cover)
+                role.stance(crate::tactics::stance(
+                    mine, theirs, mad, prize, smart, hit, in_cover,
+                ))
             });
             r.avoiding = stance == Some(Stance::Avoid);
             if r.avoiding {
                 r.lie_low = crate::tactics::LIE_LOW;
             }
+            // Places the other rivals near it hold or head for (no two take the same cover).
+            let held: Vec<Vec3> = holds
+                .iter()
+                .filter(|h| h.0 != me && h.1.distance(pos) < 40.0)
+                .map(|h| h.1)
+                .collect();
             let goal = if let (true, Some((_, at))) = (hurt, foe) {
+                // Badly hurt: away into a place hidden from it, else straight away from it.
                 hidden_spot(&level, &spots.0, pos, at, 30.0)
-                    .map(Goal::Flee)
-                    .unwrap_or(Goal::Fight(pos))
+                    .or_else(|| cover_from(&level, pos, at, 12.0, false, &held))
+                    .map_or_else(
+                        || {
+                            Goal::Flee(on_ground(
+                                &level,
+                                pos + flat(pos - at).normalize_or(Vec3::X) * 20.0,
+                            ))
+                        },
+                        Goal::Flee,
+                    )
             } else if r.scared > 0.0 {
-                // Shot by the player with provoking off: away into cover.
+                // Shot (or aimed at) by the player and not out for a fight: away into cover.
                 match r.goal {
                     Goal::Flee(p) => Goal::Flee(p),
                     _ => hidden_spot(&level, &spots.0, pos, eye, 30.0).map_or_else(
@@ -1978,59 +2612,218 @@ fn think(
                         Goal::Flee,
                     ),
                 }
+            } else if let (Goal::Duck(p), true) = (r.goal, r.duck > 0.0) {
+                // Still running off the line of fire.
+                Goal::Duck(p)
+            } else if let (Some(Stance::Duck), Some((_, at)), Some((p, _))) =
+                (stance, foe, r.regroup)
+            {
+                // Hit in the open while falling back: into cover first (else on toward the rally point).
+                r.duck = crate::tactics::DUCK_TIME;
+                new_intel.ducked += 1;
+                Goal::Duck(
+                    hidden_spot(&level, &spots.0, pos, at, 10.0 + 10.0 * smart)
+                        .or_else(|| cover_from(&level, pos, at, 8.0, false, &held))
+                        .unwrap_or(p),
+                )
+            } else if let Some((p, _)) = r.regroup {
+                // The band falls back together (`share_in_bands`), firing at what follows.
+                Goal::Regroup(p)
             } else if let (Some(Stance::Avoid), Some((_, at))) = (stance, foe) {
                 // Too weak, or nothing to gain: into a building or behind walls, away from it.
                 match r.goal {
                     Goal::Hide(p) if level.blocked(at, p + Vec3::Y * 1.2) => Goal::Hide(p),
-                    _ => hidden_spot(&level, &spots.0, pos, at, 40.0).map_or_else(
-                        || {
-                            Goal::Flee(on_ground(
-                                &level,
-                                pos + flat(pos - at).normalize_or(Vec3::X) * 25.0,
-                            ))
-                        },
-                        Goal::Hide,
-                    ),
+                    _ => hidden_spot(&level, &spots.0, pos, at, 40.0)
+                        .or_else(|| cover_from(&level, pos, at, 12.0, false, &held))
+                        .map_or_else(
+                            || {
+                                Goal::Flee(on_ground(
+                                    &level,
+                                    pos + flat(pos - at).normalize_or(Vec3::X) * 25.0,
+                                ))
+                            },
+                            Goal::Hide,
+                        ),
                 }
             } else if let Some(order) = squad.orders.get(&me) {
-                *order
+                match (*order, foe) {
+                    // At its slot with the target in sight: fights from a post there, peeking out.
+                    (Goal::Slot(slot), Some((_, at))) if slot.distance(pos) < 6.0 => match r.goal {
+                        Goal::Peek(c, h, out) if c.distance(slot) < 4.0 => Goal::Peek(c, h, out),
+                        _ => post_at(&level, &trunks, slot, at, size).unwrap_or(*order),
+                    },
+                    (order, _) => order,
+                }
             } else if rallied && player.feet().distance(pos) > RALLY_NEAR + 2.0 {
                 // Called by the player: next to it, on its own side.
                 let back = flat(pos - player.feet()).normalize_or(Vec3::X);
                 Goal::Follow(on_ground(&level, player.feet() + back * RALLY_NEAR))
+            } else if let Some(p) = (role == Role::Medic)
+                .then(|| {
+                    shares
+                        .iter()
+                        .filter(|x| x.0 != me && x.2 == side && x.3 < crate::tactics::MEDIC_HURT)
+                        .filter(|x| x.1.distance(pos) < crate::tactics::MEDIC_CALL)
+                        .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
+                        .map(|x| x.1)
+                })
+                .flatten()
+                .filter(|p| p.distance(pos) > crate::tactics::MEDIC_REACH * 0.5)
+                && foe.is_none_or(|(_, at)| at.distance(pos) > 15.0)
+            {
+                // A medic goes to the nearest hurt one of its side (no foe close): next to it, on its side.
+                Goal::Follow(on_ground(
+                    &level,
+                    p + flat(pos - p).normalize_or(Vec3::X) * 2.0,
+                ))
             } else if let Some((_, at)) = foe
                 && !(hiding && at.distance(pos) > HIDE_SHOOT())
             {
                 let away = flat(pos - at).normalize_or(Vec3::X);
+                let sniper = role == Role::Sniper;
                 let aside =
                     Vec3::new(-away.z, 0.0, away.x) * if r.rng.chance(0.5) { 1.0 } else { -1.0 };
-                if let (Goal::Duck(p), true) = (r.goal, r.duck > 0.0) {
-                    Goal::Duck(p)
+                // Its lower body hidden from the target (a wall, a sill, a parapet, a trunk).
+                let covered = |p: Vec3| {
+                    let q = p + Vec3::Y * 0.7 * size;
+                    level.blocked(at, q) || trunks.blocked(at, q)
+                };
+                let sees = |p: Vec3| sees_from(&level, &trunks, at, p, size);
+                let hidden = |p: Vec3| hidden_from(&level, &trunks, at, p, size);
+                // How far it looks for cover to fight from: a sniper far, and far from the target.
+                let reach = if sniper {
+                    crate::tactics::SNIPER_REACH
+                } else {
+                    12.0 * (0.5 + smart)
+                };
+                let far_enough = |p: Vec3| !sniper || p.distance(at) >= crate::tactics::SNIPER_FAR;
+                // Hidden places to fall back on: a cover spot, a tree, cover found on the spot.
+                let hide_near = |radius: f32| {
+                    hidden_spot(&level, &spots.0, pos, at, radius)
+                        .filter(|p| {
+                            held.iter()
+                                .all(|h| h.distance(*p) > crate::tactics::MATE_GAP)
+                        })
+                        .or_else(|| tree_cover(&level, &trunks, pos, at, radius, &held, size))
+                        .or_else(|| cover_from(&level, pos, at, radius.min(14.0), false, &held))
+                };
+                if sniper && at.distance(pos) < crate::tactics::SNIPER_CLOSE {
+                    // A sniper with the foe close: backs away out of sight (farther from the foe), else
+                    // straight back; it fires its sidearm while it goes (`tactics::sniper_pistol`).
+                    r.duck = crate::tactics::DUCK_TIME;
+                    Goal::Duck(
+                        hidden_spot(&level, &spots.0, pos + away * 12.0, at, 20.0)
+                            .or_else(|| {
+                                tree_cover(
+                                    &level,
+                                    &trunks,
+                                    pos + away * 10.0,
+                                    at,
+                                    14.0,
+                                    &held,
+                                    size,
+                                )
+                            })
+                            .filter(|p| p.distance(at) > at.distance(pos) + 4.0)
+                            .unwrap_or_else(|| on_ground(&level, pos + away * 14.0 + aside * 3.0)),
+                    )
                 } else if stance == Some(Stance::Duck) {
                     // Hit in the open: into cover hidden from it, else back and aside.
                     r.duck = crate::tactics::DUCK_TIME;
                     new_intel.ducked += 1;
                     Goal::Duck(
-                        hidden_spot(&level, &spots.0, pos, at, 10.0 + 10.0 * smart)
+                        hide_near(10.0 + 10.0 * smart)
                             .unwrap_or_else(|| on_ground(&level, pos + away * 6.0 + aside * 4.0)),
                     )
+                } else if let (Some(left), false, true) =
+                    (r.reload.map(|t| gun.reload - t), covered(pos), smart > 0.3)
+                    && !matches!(r.goal, Goal::Peek(..))
+                    && let Some(c) = hide_near(8.0 + 6.0 * smart)
+                {
+                    // Reloading in the open: behind a wall until the gun is full (at a post it hides there).
+                    r.duck = left.max(0.5);
+                    Goal::Duck(c)
+                } else if let Goal::Peek(c, h, out) = r.goal
+                    && c.distance(pos) < reach + 4.0
+                    && far_enough(c)
+                    && sees(c)
+                    && hidden(h)
+                {
+                    // Its post still sees the target and hides it: it holds it.
+                    Goal::Peek(c, h, out)
                 } else {
-                    // From cover that sees the target, when one is near; else on the move, sideways.
-                    let cover = spots
+                    // A post to fight from: a cover spot that sees the target (hiding it to the chest first;
+                    // a sniper's far off and high), with a hidden place next to it; else a hidden place
+                    // (a cover spot, a tree, a wall) with a place next to it that sees the target; it never
+                    // stands in the open. Only with nothing of that it side-steps across the line of fire.
+                    let near: Vec<Vec3> = spots
                         .0
                         .iter()
-                        .filter(|s| s.pos.distance(pos) < 12.0 * (0.5 + smart))
-                        .filter(|s| !level.blocked(s.pos + Vec3::Y * EYE(), at))
-                        .min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)))
-                        .map(|s| s.pos);
-                    match cover {
-                        Some(c) => Goal::Fight(c),
-                        None if r.rng.chance(0.3 + 0.6 * smart) => {
-                            Goal::Fight(on_ground(&level, pos + aside * r.rng.range(1.5, 3.5)))
+                        .map(|s| s.pos)
+                        .filter(|p| p.distance(pos) < reach && sees(*p) && far_enough(*p))
+                        .filter(|p| {
+                            held.iter()
+                                .all(|h| h.distance(*p) > crate::tactics::MATE_GAP)
+                        })
+                        .collect();
+                    let best = |only_covered: bool| {
+                        near.iter()
+                            .copied()
+                            .filter(|p| !only_covered || covered(*p))
+                            .filter_map(|p| {
+                                let score = if sniper {
+                                    crate::tactics::sniper_score(
+                                        p.distance(pos),
+                                        p.distance(at),
+                                        p.y - at.y,
+                                    )?
+                                } else {
+                                    p.distance(pos)
+                                };
+                                Some((p, score))
+                            })
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(p, _)| p)
+                    };
+                    let shoot_from = best(true).or_else(|| best(false)).or_else(|| {
+                        cover_from(&level, pos, at, reach.max(6.0), true, &held)
+                            .filter(|p| far_enough(*p))
+                    });
+                    let post = shoot_from
+                        .and_then(|c| post_at(&level, &trunks, c, at, size))
+                        .or_else(|| {
+                            let h = hide_near(reach.max(10.0))?;
+                            post_from(&level, &trunks, h, at, size)
+                                .filter(|g| far_enough(g.dest_out()))
+                        });
+                    match (post, shoot_from) {
+                        (Some(g), _) => g,
+                        (None, _) if sniper && at.distance(pos) < crate::tactics::SNIPER_FAR => {
+                            // A sniper too close with no far post: away out of sight to gain distance.
+                            r.duck = crate::tactics::DUCK_TIME;
+                            Goal::Duck(
+                                hidden_spot(&level, &spots.0, pos + away * 15.0, at, 20.0)
+                                    .unwrap_or_else(|| on_ground(&level, pos + away * 15.0)),
+                            )
                         }
-                        None => Goal::Fight(pos),
+                        (None, Some(c)) => Goal::Fight(c),
+                        (None, None) => {
+                            r.strafe_left = !r.strafe_left;
+                            let side_way = Vec3::new(-away.z, 0.0, away.x)
+                                * if r.strafe_left { 1.0 } else { -1.0 };
+                            let step = r.rng.range(2.0, 4.5)
+                                * (0.6 + 0.4 * smart)
+                                * if role == Role::Scout { 1.4 } else { 1.0 };
+                            Goal::Fight(on_ground(&level, pos + side_way * step))
+                        }
                     }
                 }
+            } else if let Goal::Peek(c, h, out) = r.goal
+                && now - r.fought < crate::tactics::POST_MEMORY
+            {
+                // Its target out of sight (it hides, or the target does): it holds its post a while,
+                // peeking out now and then.
+                Goal::Peek(c, h, out)
             } else if hiding {
                 match r.goal {
                     Goal::Hide(p) => Goal::Hide(p),
@@ -2084,32 +2877,64 @@ fn think(
             {
                 // Its post round the player, ahead of its moves (`escort`).
                 Goal::Follow(on_ground(&level, post))
-            } else if let Some((e, p)) = (side != Side::Friend)
-                .then(|| {
-                    // What lies near worth taking (`prize_worth`): the nearest by its worth; in a band only
-                    // what is close to it.
-                    let reach = if bands.slots.contains_key(&me) {
-                        40.0
-                    } else {
-                        120.0
-                    };
-                    let hurt = shootable.hp < r.max_hp * 0.7;
-                    let own = crate::tactics::weapon_power(gun.damage, gun.gap);
-                    prizes
-                        .iter()
-                        .filter(|(e, p, _)| p.distance(pos) < reach && !taken.contains(e))
-                        .filter_map(|(e, p, what)| {
-                            prize_worth(*what, hurt, own).map(|w| (*e, *p, p.distance(pos) - w))
-                        })
-                        .min_by(|a, b| a.2.total_cmp(&b.2))
-                        .map(|(e, p, _)| (e, p))
-                })
-                .flatten()
-            {
+            } else if let Some((e, p)) = Some(()).and_then(|_| {
+                // What lies near worth taking (`prize_worth`): the nearest by its worth; in a band only
+                // what is close to it; a friend only a health pack or rounds it needs, near by (the rest
+                // is the player's).
+                let reach = if bands.slots.contains_key(&me) || side == Side::Friend {
+                    40.0
+                } else {
+                    120.0
+                };
+                let hurt = shootable.hp < r.max_hp * 0.7;
+                let own = crate::tactics::weapon_power(gun.damage, gun.gap);
+                prizes
+                    .iter()
+                    .filter(|(e, p, _)| p.distance(pos) < reach && !taken.contains(e))
+                    .filter(|(_, _, what)| side != Side::Friend || friend_takes(*what))
+                    .filter_map(|(e, p, what)| {
+                        prize_worth(*what, hurt, own, ammo).map(|w| (*e, *p, p.distance(pos) - w))
+                    })
+                    .min_by(|a, b| a.2.total_cmp(&b.2))
+                    .map(|(e, p, _)| (e, p))
+            }) {
                 Goal::Grab(e, on_ground(&level, p))
             } else if let Some(&p) = bands.slots.get(&me) {
-                // In a band (`bands`): its place in the column behind the leader.
-                Goal::Follow(on_ground(&level, p))
+                // In a band (`bands`): the player seen near lately, it watches that place from cover near
+                // its place in the band (a spot that hides it to the chest, else cover found on the spot,
+                // else wholly hidden); else its place in the column behind the leader.
+                let watch = r
+                    .knows
+                    .filter(|(at, t)| now - t < WATCH_FRESH && at.distance(pos) < WATCH_NEAR);
+                let current = r.goal;
+                let cover = watch.and_then(|(at, _)| {
+                    let at = at + Vec3::Y * 1.2;
+                    if let Goal::Slot(c) = current
+                        && c.distance(p) < COVER_NEAR() + 4.0
+                        && level.blocked(at, c + Vec3::Y * 0.7)
+                    {
+                        return Some(c);
+                    }
+                    let mut near: Vec<Vec3> = spots
+                        .0
+                        .iter()
+                        .map(|s| s.pos)
+                        .filter(|s| s.distance(p) < COVER_NEAR() && s.distance(at) > 8.0)
+                        .filter(|s| held.iter().all(|h| h.distance(*s) > 1.5))
+                        .filter(|s| level.blocked(at, *s + Vec3::Y * 0.7))
+                        .collect();
+                    near.sort_by(|a, b| a.distance(p).total_cmp(&b.distance(p)));
+                    near.iter()
+                        .copied()
+                        .find(|s| !level.blocked(*s + Vec3::Y * EYE(), at))
+                        .or_else(|| near.first().copied())
+                        .or_else(|| cover_from(&level, on_ground(&level, p), at, 8.0, true, &held))
+                        .or_else(|| cover_from(&level, on_ground(&level, p), at, 8.0, false, &held))
+                });
+                match cover {
+                    Some(c) => Goal::Slot(c),
+                    None => Goal::Follow(on_ground(&level, p)),
+                }
             } else {
                 match r.goal {
                     Goal::Wander(p) if p.distance(pos) > 2.0 && r.fails < 3 => Goal::Wander(p),
@@ -2142,6 +2967,14 @@ fn think(
                 r.path_to = None;
                 r.want_search = None;
             }
+            if let Goal::Peek(c, ..) = goal
+                && !matches!(r.goal, Goal::Peek(old, ..) if old.distance(c) < 1.0)
+            {
+                // A new post: to its hidden place first, out soon after.
+                r.peek_t = r.rng.range(0.3, 0.8);
+                r.peek_shots = 0;
+                new_intel.posts += 1;
+            }
             r.goal = goal;
         }
         if let Goal::Hide(_) = r.goal {
@@ -2149,6 +2982,38 @@ fn think(
         }
         new_intel.avoiding += usize::from(r.avoiding || r.lie_low > 0.0);
         new_intel.ducking += usize::from(matches!(r.goal, Goal::Duck(_)) && r.duck > 0.0);
+        new_intel.regrouping += usize::from(r.regroup.is_some());
+        if enemy && pos.distance(player.feet()) < 60.0 {
+            new_intel.roles[Role::ALL.iter().position(|x| *x == role).unwrap_or(0)] += 1;
+        }
+        // A medic heals the most hurt one of its side within reach that it sees (a friendly medic the
+        // player too, when the player is the most hurt).
+        if role == Role::Medic {
+            let patient = shares
+                .iter()
+                .filter(|x| x.0 != me && x.2 == side && x.3 < 0.98)
+                .filter(|x| x.1.distance(pos) < crate::tactics::MEDIC_REACH)
+                .filter(|x| !level.blocked(my_eye, x.1 + Vec3::Y * 1.2))
+                .min_by(|a, b| a.3.total_cmp(&b.3))
+                .map(|x| (x.0, x.3));
+            let player_share = player.health / player.max_health().max(1.0);
+            let heal_player = side == Side::Friend
+                && !player.dead
+                && player_share < 0.98
+                && player.feet().distance(pos) < crate::tactics::MEDIC_REACH
+                && patient.is_none_or(|p| player_share < p.1)
+                && !level.blocked(my_eye, eye);
+            if heal_player {
+                player.health =
+                    (player.health + crate::tactics::MEDIC_RATE * dt).min(player.max_health());
+                new_intel.healing += 1;
+                callouts.shout(me, pos, side, role, Call::Healing);
+            } else if let Some((e, _)) = patient {
+                heals.push((e, crate::tactics::MEDIC_RATE * dt));
+                new_intel.healing += 1;
+                callouts.shout(me, pos, side, role, Call::Healing);
+            }
+        }
         new_intel.mad += usize::from(angry);
         // Hunting the player: an enemy aiming at it or on its way to it.
         sided.hunts = enemy
@@ -2156,6 +3021,60 @@ fn think(
                 || (angry && matches!(r.goal, Goal::Hunt(_)))
                 || (squad.orders.contains_key(&me)
                     && matches!(r.goal, Goal::Slot(_) | Goal::Breach(_))));
+
+        // At a post: hidden a while, out for a few shots, hidden again (`tactics::PEEK_HIDE`).
+        if foe.is_some() {
+            r.fought = now;
+        }
+        if let Goal::Peek(c, h, out) = r.goal {
+            let there = flat(r.goal.dest() - pos).length() < 0.8;
+            let flip = if out {
+                if there || foe.is_some() {
+                    r.peek_t -= dt;
+                }
+                r.peek_t <= 0.0
+                    || r.peek_shots >= r.peek_want
+                    || r.reload.is_some()
+                    || r.hunker > 0.0
+            } else {
+                if there {
+                    r.peek_t -= dt;
+                }
+                r.peek_t <= 0.0 && r.reload.is_none() && r.hunker <= 0.0
+            };
+            if flip {
+                if out {
+                    r.peek_t = r
+                        .rng
+                        .range(crate::tactics::PEEK_HIDE.0, crate::tactics::PEEK_HIDE.1)
+                        * (1.3 - 0.5 * smart);
+                } else {
+                    let (few, most) = crate::tactics::PEEK_SHOTS;
+                    r.peek_t = crate::tactics::PEEK_OUT + r.react;
+                    r.peek_shots = 0;
+                    r.peek_want = few + r.rng.below(most - few + 1);
+                }
+                r.goal = Goal::Peek(c, h, !out);
+                r.path.clear();
+                r.path_to = None;
+            }
+            new_intel.peeking += 1;
+        }
+        if let Some((_, at)) = foe {
+            fighting.push((pos, side));
+            // Standing where it fights with its lower body in the target's sight (out at a post is fine).
+            let q = pos + Vec3::Y * 0.7 * size;
+            if !matches!(
+                r.goal,
+                Goal::Peek(_, _, true) | Goal::Duck(_) | Goal::Flee(_)
+            ) && r.moving.is_none()
+                && flat(r.goal.dest() - pos).length() < 0.8
+                && !level.blocked(at, q)
+                && !trunks.blocked(at, q)
+            {
+                new_intel.open += 1;
+            }
+        }
 
         // Move.
         let dest = r.goal.dest();
@@ -2286,8 +3205,8 @@ fn think(
         if let Some(&(e, at, what)) = prizes.iter().find(|(e, a, what)| {
             a.distance(p + Vec3::Y * 0.9) < 1.6
                 && !taken.contains(e)
-                && (side != Side::Friend || *what == Prize::Artifact)
-                && (*what == Prize::Artifact || prize_worth(*what, hurt, own).is_some())
+                && (side != Side::Friend || *what == Prize::Artifact || friend_takes(*what))
+                && (*what == Prize::Artifact || prize_worth(*what, hurt, own, ammo).is_some())
         }) {
             taken.push(e);
             r.think_in = 0.0;
@@ -2297,7 +3216,18 @@ fn think(
                     use crate::supplies::Kind;
                     match kind {
                         Kind::Health => shootable.hp = r.max_hp,
-                        Kind::Ammo => r.ammo = gun.magazine,
+                        Kind::Ammo => match &r.weapon {
+                            // Rounds for its own weapon (back to it when it ran dry).
+                            Some((_, g)) => {
+                                r.reserve += g.magazine * AMMO_BOX;
+                                if r.dry {
+                                    r.dry = false;
+                                    r.ammo = 0;
+                                    r.reload = Some(0.0);
+                                }
+                            }
+                            None => r.ammo = gun.magazine,
+                        },
                         Kind::Jetpack => r.jet = crate::supplies::JETPACK,
                         Kind::God => {
                             if r.god <= 0.0 {
@@ -2305,6 +3235,7 @@ fn think(
                             }
                             r.god = crate::supplies::GOD;
                         }
+                        Kind::Scope => {}
                     }
                 }
                 Prize::Weapon(_) => {
@@ -2315,6 +3246,8 @@ fn think(
                             weapon_drops.push((old, at));
                         }
                         r.ammo = g.magazine;
+                        r.reserve = g.magazine * 2;
+                        r.dry = false;
                         r.reload = None;
                     }
                 }
@@ -2328,14 +3261,22 @@ fn think(
         if fd.length() > 0.1 && r.moving.is_none_or(|m| m.tie.is_none()) {
             r.yaw = (-fd.x).atan2(-fd.z);
         }
+        // Aimed at in cover, it stays down behind it (`hunker`) whatever it was about to do.
         let shooting_soon = foe.is_some() && r.seen_for > r.react * 0.7;
         r.crouch = r.moving.is_none()
-            && (arrived || r.goal.sneaky())
-            && matches!(
-                r.goal,
-                Goal::Hide(_) | Goal::Flee(_) | Goal::Slot(_) | Goal::Fight(_) | Goal::Duck(_)
-            )
-            && !shooting_soon;
+            && (r.hunker > 0.0
+                || ((arrived || r.goal.sneaky())
+                    && matches!(
+                        r.goal,
+                        Goal::Hide(_)
+                            | Goal::Flee(_)
+                            | Goal::Slot(_)
+                            | Goal::Fight(_)
+                            | Goal::Duck(_)
+                            | Goal::Regroup(_)
+                            | Goal::Peek(_, _, false)
+                    )
+                    && !shooting_soon));
         shootable.height = if r.crouch { LOW() } else { TALL() } * size;
         shootable.half = HALF * size;
         tf.translation = p;
@@ -2399,25 +3340,59 @@ fn think(
 
         // Shoot.
         r.fire_in -= dt;
+        // A reload of its own weapon takes the rounds from its reserve; the sidearm's are endless.
+        let own = r.weapon.is_some() && !r.dry;
         if let Some(t) = r.reload.as_mut() {
             *t += dt;
             if *t >= gun.reload {
                 r.reload = None;
-                r.ammo = gun.magazine;
+                r.ammo = if own {
+                    let take = gun.magazine.min(r.reserve);
+                    r.reserve -= take;
+                    take
+                } else {
+                    gun.magazine
+                };
             }
         }
         if let Some((tgt, at)) = foe
             && r.seen_for >= r.react
             && !(r.avoiding && at.distance(p) > HIDE_SHOOT())
+            && r.hunker <= 0.0
             && r.fire_in <= 0.0
             && r.reload.is_none()
             && r.moving.is_none_or(|m| m.tie.is_none())
+            && !matches!(r.goal, Goal::Peek(_, _, false))
         {
-            if r.ammo == 0 {
-                r.reload = Some(0.0);
+            // A sniper with the foe close fires its sidearm (its rounds endless, a magazine at a time).
+            let pistol =
+                role == Role::Sniper && r.armed() && crate::tactics::sniper_pistol(at.distance(p));
+            if pistol {
+                if r.side_ammo == 0 {
+                    r.side_ammo = common_gun.magazine;
+                    r.fire_in = common_gun.reload;
+                    continue;
+                }
+                r.side_ammo -= 1;
+                new_intel.sidearm += 1;
+            } else if r.ammo == 0 {
+                if own && r.reserve == 0 {
+                    // Its own weapon ran dry: the sidearm until it finds rounds (`wants_ammo`).
+                    r.dry = true;
+                    r.ammo = common_gun.magazine;
+                    r.think_in = 0.0;
+                    callouts.shout(me, pos, side, role, Call::Dry);
+                } else {
+                    r.reload = Some(0.0);
+                    callouts.shout(me, pos, side, role, Call::Reloading);
+                }
                 continue;
             }
-            r.ammo = r.ammo.min(gun.magazine) - 1;
+            let gun = if pistol { common_gun } else { gun };
+            if !pistol {
+                r.ammo = r.ammo.min(gun.magazine) - 1;
+            }
+            r.peek_shots += 1;
             r.fire_in = r.rng.range(FIRE_GAP().0, FIRE_GAP().1) * gun.gap;
             let muzzle = p
                 + (Vec3::Y * 1.36 + Quat::from_rotation_y(r.yaw) * Vec3::new(0.0, 0.0, -0.7))
@@ -2468,7 +3443,15 @@ fn think(
         }
     }
 
-    // Damage after all have acted.
+    // Healing by the medics, then damage, after all have acted.
+    for (e, hp) in heals {
+        if let Ok((_, _, r, mut s, _, _)) = rivals.get_mut(e)
+            && r.god <= 0.0
+            && s.hp > 0.0
+        {
+            s.hp = (s.hp + hp).min(r.max_hp);
+        }
+    }
     for (tgt, dmg, by) in damage {
         match tgt {
             Tgt::Player => player.hurt(dmg),
@@ -2512,6 +3495,17 @@ fn think(
         .iter()
         .filter(|(_, p, side)| *side == Side::Friend && p.distance(feet) < RALLY_RANGE)
         .count() as u32;
+    new_intel.fighting = fighting.len();
+    new_intel.crowded = fighting
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            fighting[i + 1..]
+                .iter()
+                .filter(|b| b.1 == a.1 && b.0.distance(a.0) < CROWDED)
+                .count()
+        })
+        .sum();
     *intel = new_intel;
 }
 
@@ -2529,6 +3523,130 @@ fn hidden_spot(
         .filter(|s| level.blocked(threat, s.pos + Vec3::Y * 1.2))
         .min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)))
         .map(|s| s.pos)
+}
+
+/// Cover found on the spot where no cover spot is near: the nearest place round `pos` (rings at a third, two
+/// thirds and all of `radius`, twelve ways each) on the ground at about its height, reached in a straight
+/// walk, at least 6 m from `threat`, not within 1.5 m of a place in `taken`, where a wall, a car or a ledge
+/// hides it from `threat`: up to the chest so it sees and shoots over it (`peek`), else wholly.
+fn cover_from(
+    level: &Level,
+    pos: Vec3,
+    threat: Vec3,
+    radius: f32,
+    peek: bool,
+    taken: &[Vec3],
+) -> Option<Vec3> {
+    for ring in [radius / 3.0, radius * 2.0 / 3.0, radius] {
+        let mut best: Option<(f32, Vec3)> = None;
+        for k in 0..12 {
+            let a = k as f32 * std::f32::consts::TAU / 12.0;
+            let c = on_ground(level, pos + Vec3::new(a.cos(), 0.0, a.sin()) * ring);
+            if (c.y - pos.y).abs() > 1.5
+                || c.distance(threat) < 6.0
+                || taken.iter().any(|t| t.distance(c) < 1.5)
+                || !level.blocked(threat, c + Vec3::Y * 0.7)
+            {
+                continue;
+            }
+            let ok = if peek {
+                !level.blocked(c + Vec3::Y * EYE(), threat)
+            } else {
+                level.blocked(threat, c + Vec3::Y * 1.6)
+            };
+            if ok && clear_way(level, pos, c) {
+                let d = c.distance(pos);
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, c));
+                }
+            }
+        }
+        if let Some((_, c)) = best {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// Whether a rival at `p` (feet) crouched is hidden from `threat`: a wall or a tree trunk in the way of its
+/// head and of its middle.
+fn hidden_from(level: &Level, trunks: &TreeTrunks, threat: Vec3, p: Vec3, size: f32) -> bool {
+    [LOW() - 0.1, 0.5].iter().all(|h| {
+        let q = p + Vec3::Y * h * size;
+        level.blocked(threat, q) || trunks.blocked(threat, q)
+    })
+}
+
+/// Whether a rival standing at `p` (feet) sees `threat` (no wall, no trunk between).
+fn sees_from(level: &Level, trunks: &TreeTrunks, threat: Vec3, p: Vec3, size: f32) -> bool {
+    let e = p + Vec3::Y * EYE() * size;
+    !level.blocked(e, threat) && !trunks.blocked(e, threat)
+}
+
+/// A place a step or two round `around` (`tactics::around`) on its floor, a straight walk from it, where `ok`
+/// holds.
+fn near_place(level: &Level, around: Vec3, ok: impl Fn(Vec3) -> bool) -> Option<Vec3> {
+    crate::tactics::around(around, |p| {
+        let c = on_ground(level, p);
+        ((c.y - around.y).abs() < 0.6 && clear_way(level, around, c) && ok(c)).then_some(c)
+    })
+}
+
+/// A fighting post round a place it shoots from: the place next to it hidden from `threat`.
+fn post_at(
+    level: &Level,
+    trunks: &TreeTrunks,
+    shoot: Vec3,
+    threat: Vec3,
+    size: f32,
+) -> Option<Goal> {
+    near_place(level, shoot, |p| {
+        hidden_from(level, trunks, threat, p, size)
+    })
+    .map(|hide| Goal::Peek(shoot, hide, false))
+}
+
+/// A fighting post round a hidden place: the place next to it where it steps out to see `threat`.
+fn post_from(
+    level: &Level,
+    trunks: &TreeTrunks,
+    hide: Vec3,
+    threat: Vec3,
+    size: f32,
+) -> Option<Goal> {
+    near_place(level, hide, |p| sees_from(level, trunks, threat, p, size))
+        .map(|shoot| Goal::Peek(shoot, hide, false))
+}
+
+/// Cover behind a tree: the nearest trunk within `radius` of `pos` (and 6 m or more from `threat`) with a
+/// place on its far side that hides a crouching rival, not within `tactics::MATE_GAP` of a place in `taken`.
+fn tree_cover(
+    level: &Level,
+    trunks: &TreeTrunks,
+    pos: Vec3,
+    threat: Vec3,
+    radius: f32,
+    taken: &[Vec3],
+    size: f32,
+) -> Option<Vec3> {
+    trunks
+        .boxes
+        .iter()
+        .filter_map(|t| {
+            let c = (t.min + t.max) / 2.0;
+            let half = (t.max.x - t.min.x).max(t.max.z - t.min.z) / 2.0;
+            let away = flat(c - threat).normalize_or_zero();
+            let p = on_ground(level, c.with_y(pos.y + 1.0) + away * (half + 0.45));
+            let ok = flat(p - pos).length() < radius
+                && p.distance(threat) > 6.0
+                && (p.y - pos.y).abs() < 1.5
+                && taken
+                    .iter()
+                    .all(|h| h.distance(p) > crate::tactics::MATE_GAP)
+                && hidden_from(level, trunks, threat, p, size);
+            ok.then_some(p)
+        })
+        .min_by(|a, b| a.distance(pos).total_cmp(&b.distance(pos)))
 }
 
 /// A rope thrown from `from` toward a place `to` (aimed a meter above it, within `ROPE_RANGE`): tied where the
@@ -2718,7 +3836,7 @@ fn drop_places(at: Vec3, n: usize, turn: f32) -> Vec<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::level::test_building;
+    use crate::level::{Aabb, test_building};
 
     /// A fallen player leaves its artifacts, the weapon it took, an ammo box and its jetpack, each at its own
     /// place round the body; nothing stays with it.
@@ -2752,17 +3870,20 @@ mod tests {
         assert_eq!(drops(&mut new_rival(&mut Rng(4), Vec3::ZERO)).count(), 1);
     }
 
-    /// God mode first, a health pack only when hurt, a weapon only when better, never an ammo box.
+    /// God mode first, a health pack only when hurt, a weapon only when better, an ammo box only when its own
+    /// weapon runs low; a friend takes only health packs and ammo boxes.
     #[test]
     fn what_is_worth_taking() {
         use crate::supplies::Kind;
-        assert!(prize_worth(Prize::Supply(Kind::Health), false, 1.0).is_none());
-        assert!(prize_worth(Prize::Supply(Kind::Health), true, 1.0).is_some());
-        assert!(prize_worth(Prize::Supply(Kind::Ammo), true, 1.0).is_none());
-        assert!(prize_worth(Prize::Weapon(1.0), false, 1.0).is_none());
-        assert!(prize_worth(Prize::Weapon(3.0), false, 1.0).is_some());
-        let god = prize_worth(Prize::Supply(Kind::God), false, 1.0).unwrap();
-        assert!(god > prize_worth(Prize::Artifact, false, 1.0).unwrap());
+        assert!(prize_worth(Prize::Supply(Kind::Health), false, 1.0, false).is_none());
+        assert!(prize_worth(Prize::Supply(Kind::Health), true, 1.0, false).is_some());
+        assert!(prize_worth(Prize::Supply(Kind::Ammo), true, 1.0, false).is_none());
+        assert!(prize_worth(Prize::Supply(Kind::Ammo), false, 1.0, true).is_some());
+        assert!(friend_takes(Prize::Supply(Kind::Health)) && !friend_takes(Prize::Weapon(3.0)));
+        assert!(prize_worth(Prize::Weapon(1.0), false, 1.0, false).is_none());
+        assert!(prize_worth(Prize::Weapon(3.0), false, 1.0, false).is_some());
+        let god = prize_worth(Prize::Supply(Kind::God), false, 1.0, false).unwrap();
+        assert!(god > prize_worth(Prize::Artifact, false, 1.0, false).unwrap());
     }
 
     /// An artifact goes at a big creature or a crowd, never into a blast that reaches the shooter, nor the
@@ -2793,6 +3914,46 @@ mod tests {
             blast_safe(near_player, me, feet, reach, true),
             "an enemy does not"
         );
+    }
+
+    /// Every role's weapons are presets; born rivals differ in role, health, speed and aim, most carry a
+    /// weapon of their own with rounds in reserve, none when the player chose the other players' weapon.
+    #[test]
+    fn born_rivals_differ() {
+        for role in Role::ALL {
+            for w in role.weapons() {
+                assert!(crate::arsenal::from_word(w).is_some(), "{w}");
+            }
+        }
+        let mut rng = Rng(7);
+        let born: Vec<Rival> = (0..200)
+            .map(|_| {
+                let mut r = new_rival(&mut rng, Vec3::ZERO);
+                arm(&mut r, &mut rng, false);
+                r
+            })
+            .collect();
+        for role in Role::ALL {
+            assert!(born.iter().any(|r| r.role == role), "{}", role.name());
+        }
+        let spread = |f: fn(&Rival) -> f32| {
+            let v: Vec<f32> = born.iter().map(f).collect();
+            v.iter().cloned().fold(f32::MIN, f32::max) / v.iter().cloned().fold(f32::MAX, f32::min)
+        };
+        assert!(spread(|r| r.max_hp) > 2.0);
+        assert!(spread(|r| r.speed) > 1.5);
+        assert!(spread(|r| r.aim) > 2.0);
+        let armed = born.iter().filter(|r| r.armed()).count();
+        assert!(armed > 120, "{armed}");
+        assert!(born.iter().filter(|r| r.armed()).all(|r| r.reserve > 0));
+        assert!(born.iter().any(|r| {
+            r.weapon
+                .as_ref()
+                .is_some_and(|w| w.0.rarity != crate::arsenal::Rarity::Common)
+        }));
+        let mut r = new_rival(&mut rng, Vec3::ZERO);
+        arm(&mut r, &mut rng, true);
+        assert!(r.weapon.is_none());
     }
 
     /// As designed the other players shoot their own pistol as before; another weapon scales damage, rate,
@@ -2832,19 +3993,35 @@ mod tests {
             ducking: 0,
             mad: 0,
             ducked: 0,
+            dodged: 0,
+            regrouping: 3,
+            roles: [1, 2, 1, 0, 0],
+            healing: 0,
             carried: 2,
             angry: false,
             demolish: false,
             demolished: 0,
             doctrine_news: None,
             coach: String::new(),
+            peeking: 2,
+            posts: 0,
+            fighting: 0,
+            open: 0,
+            crowded: 0,
+            sidearm: 0,
         };
         let t = i.text();
+        assert!(t.contains("2 rivals fight from posts"), "{t}");
         assert!(t.contains("3 enemies"), "{t}");
         assert!(t.contains("2 neutral players"), "{t}");
         assert!(t.contains("plan surround"), "{t}");
         assert!(t.contains("2 artifacts"), "{t}");
         assert!(t.contains("2 rivals avoid"), "{t}");
+        assert!(t.contains("3 rivals fall back to regroup"), "{t}");
+        assert!(
+            t.contains("Enemy roles: 1 soldier, 2 tanks, 1 medic."),
+            "{t}"
+        );
     }
 
     /// The neutral share comes first; the enemy share counts among the rest as it always did; provoked is an
@@ -2874,7 +4051,8 @@ mod tests {
         assert!(!keeps_grudge(0.2, 0.5, (1.0, 0.6), (0.0, 0.6)));
     }
 
-    /// Cover near a slot prefers a corner or window over a roof, and skips spots already taken.
+    /// Cover near a slot prefers a corner or window over a roof, and skips spots within
+    /// `tactics::MATE_GAP` of one already taken.
     #[test]
     fn cover_prefers_corners_and_skips_taken() {
         let spot = |x: f32, kind| Spot {
@@ -2892,11 +4070,74 @@ mod tests {
             Some(Vec3::new(3.0, 0.0, 0.0))
         );
         assert_eq!(
-            cover_near(&spots, Vec3::ZERO, &[Vec3::new(3.0, 0.0, 0.0)]),
+            cover_near(&spots, Vec3::ZERO, &[Vec3::new(-1.0, 0.0, 0.0)]),
             Some(Vec3::new(6.0, 0.0, 0.0))
         );
         assert_eq!(cover_near(&spots, Vec3::new(50.0, 0.0, 0.0), &[]), None);
         // The test building exists for path tests elsewhere; its boxes are valid here too.
         assert!(!test_building(2).is_empty());
+    }
+
+    /// A floor to walk on round the origin.
+    fn test_floor() -> Aabb {
+        Aabb {
+            min: Vec3::new(-20.0, -0.5, -20.0),
+            max: Vec3::new(40.0, 0.0, 40.0),
+        }
+    }
+
+    /// A post at a wall's end: the place past the end sees the foe, the place next to it behind the wall
+    /// hides it; either one found from the other.
+    #[test]
+    fn posts_pair_a_place_that_sees_with_one_that_hides() {
+        let wall = Aabb {
+            min: Vec3::new(-2.0, 0.0, 0.0),
+            max: Vec3::new(6.0, 3.0, 0.3),
+        };
+        let level = crate::level::test_level(&[wall, test_floor()]);
+        let trunks = TreeTrunks::default();
+        let foe = Vec3::new(2.0, 1.2, 20.0);
+        let shoot = Vec3::new(6.8, 0.0, -0.5);
+        assert!(sees_from(&level, &trunks, foe, shoot, 1.0));
+        let Some(Goal::Peek(c, h, false)) = post_at(&level, &trunks, shoot, foe, 1.0) else {
+            panic!("no post at the wall's end");
+        };
+        assert_eq!(c, shoot);
+        assert!(hidden_from(&level, &trunks, foe, h, 1.0), "{h}");
+        assert!(h.distance(c) < 3.0, "{h}");
+        let hide = Vec3::new(4.0, 0.0, -1.0);
+        assert!(hidden_from(&level, &trunks, foe, hide, 1.0));
+        let Some(Goal::Peek(c, h, false)) = post_from(&level, &trunks, hide, foe, 1.0) else {
+            panic!("no place to step out to");
+        };
+        assert_eq!(h, hide);
+        assert!(sees_from(&level, &trunks, foe, c, 1.0), "{c}");
+        // In the open, with nothing round it, no post.
+        assert_eq!(
+            post_at(&level, &trunks, Vec3::new(30.0, 0.0, 30.0), foe, 1.0),
+            None
+        );
+    }
+
+    /// A tree hides a rival on its far side from the foe, and not a place a mate holds.
+    #[test]
+    fn trees_are_cover() {
+        let level = crate::level::test_level(&[test_floor()]);
+        let mut trunks = TreeTrunks::default();
+        trunks.boxes.push(Aabb {
+            min: Vec3::new(9.8, 0.0, 9.8),
+            max: Vec3::new(10.2, 4.0, 10.2),
+        });
+        let foe = Vec3::new(10.0, 1.2, 20.0);
+        let pos = Vec3::new(12.0, 0.0, 5.0);
+        let p =
+            tree_cover(&level, &trunks, pos, foe, 15.0, &[], 1.0).expect("cover behind the tree");
+        assert!(p.z < 10.0 && (p.x - 10.0).abs() < 0.5, "{p}");
+        assert!(hidden_from(&level, &trunks, foe, p, 1.0));
+        assert_eq!(tree_cover(&level, &trunks, pos, foe, 15.0, &[p], 1.0), None);
+        assert_eq!(
+            tree_cover(&level, &TreeTrunks::default(), pos, foe, 15.0, &[], 1.0),
+            None
+        );
     }
 }

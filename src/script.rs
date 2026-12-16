@@ -17,7 +17,7 @@
 //! | `wait <seconds>` | lets the game run |
 //! | `expect <text>` | the watch's message, or its answer to the last `say` / `agent`, contains the text (any case) |
 //! | `expect-doc <json pointer> <json value>` | the full game document (with its `name`) has this value there; numbers may differ by a thousandth; a bare word is a string |
-//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`; `buildings` in the loaded chunks, `style:ruin` and `roof:spire` those of a style or roof, `trees`, `rebuilds` how often a change of the city's settings or form rebuilt the loaded world; `kind:spider` the living creatures of that kind (dashes for spaces: `kind:robot-ant`), `kind` the kinds that live, `kinds` the kinds the game has, `bodies` the dead creatures still lying; `enemies`, `neutrals`, `friends` every living creature and other player of that side, pets as friends, and `friends:bear`, `enemies:creatures`, `neutrals:players` those of a kind or group; `near:friends` those of a side and `near:bear` those of a kind within 15 m of the player, pets left out; `parts` the parts of the loaded chunks (`boxes` their collision boxes), `falling` the bodies falling now, `rubble` the parts that landed, `carves` how many carves there were, `top:<x>:<z>` the height of the highest standing part over that place in cm; `debris` the debris pieces alive (dust too), `blasts` how many blasts went off; `meteors` the meteors in the air, `demolitions` the blasts and demolitions the player's wishes still have to start, `standing` the buildings of the loaded chunks that still stand; `health` the player's health; `fps` the frames of the last second; `height` the player's feet above 0 in whole metres; `covered` 1 when a floor or roof is above the player's head; `weapons` the weapons carried, `equipped:<name>` 1 when that weapon is in hand (dashes for spaces: `equipped:friend-ray`; `equipped:bombs` and `equipped:light-sticks` while those are), `rounds` the rounds in its magazine, `shots` the shots fired since the start, `projectiles` those in flight; `size:spider` the mean own size of the living spiders in percent (75 to 115 as they come, changed by the shrink and growth rays); `clouds` the clouds; `particles` the weather's living particles; `weather:rain` 1 while that weather (clear, rain, snow, storm) falls; `area:desert` 1 while the player is in a district of that kind (city, downtown, forest, suburbs, desert, winter, craters, autumn, hills); `fov` the camera's field of view in whole degrees; `help` 1 while the help window is open; `supplies` the supplies lying around (`supplies:health`, `supplies:ammo`, `supplies:jetpack`, `supplies:god` those of a kind); `boosts:jetpack` and `boosts:god` 1 while the player has a jetpack's or god mode's time left; `tactics:avoiding` the other players that avoid the fight they see, `tactics:ducking` those running into cover after a hit, `tactics:ducked` how often one did since the start, `tactics:angry` the enemies angry at the player, `tactics:demolished` how many buildings enemy squads brought down since the start; `coach:<doctrine|style>` 1 while the enemies' coach (`coach`) has that doctrine (surround, siege, ambush, flank, cutoff, swarm) or reads that play style (balanced, hider, rusher, sniper, runner, weak), `coach:ai` 1 while the AI's choice holds, `coach:reviews` the AI's answered reviews; `size` alone the player's eye height in cm, `health-max` the player's full health, `flying` 1 while flying; `lives` the lives left (0 when endless), `progress` the goal's count, `won` and `lost` the rounds won and lost, `round` the rounds started; `sticks` the light sticks; `loot` the weapons lying in the streets; `biting` the creatures in a bite's lunge now) against a number; op is one of `=` `<` `>` `<=` `>=` |
+//! | `expect-count <what> <op> <n>` | a count in the world (`COUNTERS`; `buildings` in the loaded chunks, `style:ruin` and `roof:spire` those of a style or roof, `trees`, `rebuilds` how often a change of the city's settings or form rebuilt the loaded world; `kind:spider` the living creatures of that kind (dashes for spaces: `kind:robot-ant`), `kind` the kinds that live, `kinds` the kinds the game has, `bodies` the dead creatures still lying; `aloft` the flying creatures in the air now, `perched` the flyers resting on a rooftop (over 3 m up); `enemies`, `neutrals`, `friends` every living creature and other player of that side, pets as friends, and `friends:bear`, `enemies:creatures`, `neutrals:players` those of a kind or group; `near:friends` those of a side and `near:bear` those of a kind within 15 m of the player, pets left out; `parts` the parts of the loaded chunks (`boxes` their collision boxes), `falling` the bodies falling now, `rubble` the parts that landed, `carves` how many carves there were, `cracks` how often a tipping building cracked in two, `crushes` how often one crushed a building it leaned on, `blasted-bodies` how often a blast cut a falling body, `flying-pieces` the broken-off pieces flying now, `top:<x>:<z>` the height of the highest standing part over that place in cm; `debris` the debris pieces alive (dust too), `blasts` how many blasts went off; `meteors` the meteors in the air, `demolitions` the blasts and demolitions the player's wishes still have to start, `standing` the buildings of the loaded chunks that still stand; `health` the player's health; `fps` the frames of the last second; `height` the player's feet above 0 in whole metres; `covered` 1 when a floor or roof is above the player's head; `weapons` the weapons carried, `equipped:<name>` 1 when that weapon is in hand (dashes for spaces: `equipped:friend-ray`; `equipped:bombs` and `equipped:light-sticks` while those are), `rounds` the rounds in its magazine, `shots` the shots fired since the start, `projectiles` those in flight; `size:spider` the mean own size of the living spiders in percent (75 to 115 as they come, changed by the shrink and growth rays); `clouds` the clouds; `particles` the weather's living particles; `weather:rain` 1 while that weather (clear, rain, snow, storm) falls; `area:desert` 1 while the player is in a district of that kind (city, downtown, forest, suburbs, desert, winter, craters, autumn, hills); `fov` the camera's field of view in whole degrees; `help` 1 while the help window is open; `supplies` the supplies lying around (`supplies:health`, `supplies:ammo`, `supplies:jetpack`, `supplies:god` those of a kind); `boosts:jetpack` and `boosts:god` 1 while the player has a jetpack's or god mode's time left; `scope` the optic's modules (`scope:night`, `scope:heat`, `scope:xray`, `scope:readout` 1 when it has that one), `vision:heat` 1 while that view is on screen (plain, night, heat, x-ray), `scope-marks` the heat or x-ray boxes on bodies, `readout` 1 while the readout shows a body; `away` the creatures and other players left far behind and remembered (`away:creatures`, `away:players` those of a group); `temper` the heat of the friend most fed up with the player's hits in hundredths (friendly fire; 100 turns it; `temper:creatures` the packs, `temper:players` the other players); `tactics:avoiding` the other players that avoid the fight they see, `tactics:ducking` those running into cover after a hit, `tactics:ducked` how often one did since the start, `tactics:dodged` how often one got off the player's line of aim, `tactics:regrouping` those falling back with their band to regroup, `tactics:healing` the medics healing now, `tactics:peeking` those fighting from a post behind cover (out only to shoot), `tactics:posts` how many posts they took since the start, `tactics:fighting` those with a foe in sight, `tactics:open` those fighting from a place with the lower body in the target's sight, `tactics:crowded` the pairs of fighting players of one side closer than 2.5 m, `tactics:sidearm` the sidearm shots of snipers with a foe close since the start, `role:tank` the other players of a role (soldier, tank, medic, sniper, scout), `armed` those firing a weapon of their own (not the sidearm), `callouts` how many shouts of the other players were said since the start (`callout:surrender` those of a call: spotted, sighting, surrender, reloading, dry, hit, medic, healing, man-down, regroup, aimed, dont-shoot, coming, check-fire, traitor), `tactics:angry` the enemies angry at the player, `tactics:demolished` how many buildings enemy squads brought down since the start; `coach:<doctrine|style>` 1 while the enemies' coach (`coach`) has that doctrine (surround, siege, ambush, flank, cutoff, swarm) or reads that play style (balanced, hider, rusher, sniper, runner, weak), `coach:ai` 1 while the AI's choice holds, `coach:reviews` the AI's answered reviews; `size` alone the player's eye height in cm, `health-max` the player's full health, `flying` 1 while flying; `lives` the lives left (0 when endless), `progress` the goal's count, `won` and `lost` the rounds won and lost, `round` the rounds started; `sticks` the light sticks; `loot` the weapons lying in the streets; `biting` the creatures in a bite's lunge now; `hanging` the weapons, supplies, artifacts, creatures and other players (alive or dead, not those holding on) with nothing standing under them within 1.5 m) against a number; op is one of `=` `<` `>` `<=` `>=` |
 //! | `expect-title <text>` | the watch's title line is exactly this |
 //! | `expect-pos <x> <y> <z> [<m>]` | the player's feet are within this many meters of the place (2 without a number) |
 //! | `dump` / `dump full` | the game document (what differs from the design, or everything), the counts and the player into the log |
@@ -26,12 +26,16 @@
 //! | `tp-to style:<name>` / `tp-to roof:<name> [top \| view \| above]` | to the nearest loaded building of that style or roof: on its ground floor, 1.3 m from its south-east corner, looking across it (north-west); `top`: 80 m above its middle, to fall onto it; `view`: 9 m above the street crossing at the corner, looking at it; `above`: 30 m above that crossing, looking down at its roof |
 //! | `tp-to rival` / `tp-to loot` / `tp-to supply` | above and off the nearest living other player, weapon lying in the street or supply (farther and higher the bigger it is), looking at it; the log says where it was; none there fails; `tp-to loot on` / `tp-to supply on` puts the feet where the weapon or supply lies (it is taken) |
 //! | `look <heading> <pitch>` | turns the view: degrees as the compass shows them (0 north, 90 east), pitch up positive |
+//! | `look-at <kind>` | turns the view at the middle of the nearest living creature of that kind (dashes for spaces: `look-at robot-ant`; `look-at player` the nearest other player); none fails |
 //! | `key <KeyCode> [<seconds>]` | presses a key (`KEYS`: `KeyN`, `Digit2`, `Space` ...) for one frame, or holds it that long |
 //! | `click` | a left click: one trigger pull of the weapon in hand (a burst fires all its shots) |
+//! | `rclick` | a right click: the optic up or down |
 //! | `hold <seconds>` | holds the left button that long (automatic weapons, beams) |
 //! | `press` / `release` | presses the left button and keeps it down until `release` (a `shot` between sees a beam or a weapon firing) |
 //! | `carve <x> <y> <z> <radius>` | cuts a blocky ball out of the world there (`Level::carve_ball`), as a blast will; the volume cut away goes to the log |
 //! | `blast <x> <y> <z> <radius>` | a blast there as the player's bomb (`destruction::Blasts`, power 1; the radius is cut to 30 m): a hole, debris, damage and push |
+//! | `drop <x> <y> <z>` | lays a weapon, a health box, an ammo box and an artifact 1 m round that place on a floor, as a fallen player's things |
+//! | `supply <kind> <x> <y> <z>` | lays a supply of that kind (`health`, `ammo`, `jetpack`, `god`, `scope`) on the floor there |
 //! | `shot <name>` | saves what the player sees (the 3D view with the UI) as `<name>.png` next to the log |
 //! | `quit` | ends the run (the end of the file does too) |
 //!
@@ -172,9 +176,13 @@ enum Step {
     TpTo(String, Spot),
     /// Compass heading and pitch in degrees.
     Look(f32, f32),
+    /// The view at the middle of the nearest living creature of a kind.
+    LookAt(String),
     /// The key and how long it is held (0: one frame).
     Key(KeyCode, f32),
     Click,
+    /// A right click (the optic).
+    RightClick,
     /// The left button held this many seconds.
     Hold(f32),
     /// The left button pressed and kept down (a `shot` sees the beam), until `Release`.
@@ -185,6 +193,10 @@ enum Step {
     Carve(Vec3, f32),
     /// A blast (the player's): center and radius.
     Blast(Vec3, f32),
+    /// Things lying round a place on a floor: a weapon, a health and an ammo box, an artifact.
+    Drop(Vec3),
+    /// A supply of a kind lying on the floor at a place.
+    Supply(crate::supplies::Kind, Vec3),
     Shot(String),
     Quit,
 }
@@ -242,6 +254,46 @@ fn view_of(world: &mut World, what: &str, on: bool) -> Option<(Vec3, f32)> {
     Some((at, d))
 }
 
+/// Turns the view at the middle of the nearest living creature of a kind (`player`: the nearest other
+/// player), from where the player stands; how far that is.
+fn look_at(world: &mut World, kind: &str) -> Option<f32> {
+    let eye = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|p| p.feet() + Vec3::Y * p.eye_height())?;
+    let middle = |tf: &Transform, s: &crate::targets::Shootable| {
+        let b = s.aabb(tf.translation);
+        (b.min + b.max) / 2.0
+    };
+    let bodies: Vec<Vec3> = if kind == "player" {
+        world
+            .query_filtered::<(&Transform, &crate::targets::Shootable), (With<crate::rivals::Rival>, Without<Killed>)>()
+            .iter(world)
+            .map(|(tf, s)| middle(tf, s))
+            .collect()
+    } else {
+        world
+            .query_filtered::<(&Dog, &Transform, &crate::targets::Shootable), Without<Killed>>()
+            .iter(world)
+            .filter(|(d, _, _)| d.kind() == kind)
+            .map(|(_, tf, s)| middle(tf, s))
+            .collect()
+    };
+    let at = bodies
+        .into_iter()
+        .min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)))?;
+    let to = at - eye;
+    let heading = to.x.atan2(-to.z).to_degrees().rem_euclid(360.0);
+    let pitch = to.y.atan2(Vec2::new(to.x, to.z).length()).to_degrees();
+    world
+        .query::<&mut Player>()
+        .single_mut(world)
+        .ok()?
+        .face(heading, pitch);
+    Some(to.length())
+}
+
 /// Where `tp-to` puts the player at a building's block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Spot {
@@ -293,9 +345,21 @@ impl Op {
 type Counter = fn(&mut World, &str) -> usize;
 
 /// The counts an `expect-count` can ask for. A new one is one line here.
-const COUNTERS: [(&str, Counter); 61] = [
+const COUNTERS: [(&str, Counter); 78] = [
     ("creatures", |w, _| blips(w, Kind::Dog)),
     ("pets", |w, _| blips(w, Kind::Pet)),
+    ("aloft", |w, _| {
+        w.query_filtered::<&crate::dogs::Dog, Without<Killed>>()
+            .iter(w)
+            .filter(|d| d.aloft())
+            .count()
+    }),
+    ("perched", |w, _| {
+        w.query_filtered::<&crate::dogs::Dog, Without<Killed>>()
+            .iter(w)
+            .filter(|d| d.perched().is_some_and(|y| y > 3.0))
+            .count()
+    }),
     ("rivals", |w, _| blips(w, Kind::Rival)),
     ("clouds", |w, _| all::<With<crate::clouds::Cloud>>(w)),
     ("particles", |w, _| {
@@ -316,10 +380,42 @@ const COUNTERS: [(&str, Counter); 61] = [
             "avoiding" => i.avoiding,
             "ducking" => i.ducking,
             "ducked" => i.ducked as usize,
+            "dodged" => i.dodged as usize,
+            "regrouping" => i.regrouping,
+            "healing" => i.healing,
             "angry" => i.mad,
             "demolished" => i.demolished as usize,
+            "peeking" => i.peeking,
+            "posts" => i.posts as usize,
+            "fighting" => i.fighting,
+            "open" => i.open,
+            "crowded" => i.crowded,
+            "sidearm" => i.sidearm as usize,
             _ => 0,
         }
+    }),
+    ("role", |w, of| {
+        w.query_filtered::<&crate::rivals::Rival, Without<crate::targets::Killed>>()
+            .iter(w)
+            .filter(|r| r.role.name() == of)
+            .count()
+    }),
+    ("armed", |w, _| {
+        w.query_filtered::<&crate::rivals::Rival, Without<crate::targets::Killed>>()
+            .iter(w)
+            .filter(|r| r.armed())
+            .count()
+    }),
+    ("callouts", |w, _| {
+        w.resource::<crate::callouts::Callouts>().said as usize
+    }),
+    ("callout", |w, of| {
+        let c = w.resource::<crate::callouts::Callouts>();
+        crate::callouts::Call::ALL
+            .iter()
+            .find(|k| k.name() == of)
+            .and_then(|k| c.by_call.get(k))
+            .map_or(0, |n| *n as usize)
     }),
     ("coach", |w, of| {
         let c = w.resource::<crate::coach::Coach>();
@@ -334,6 +430,51 @@ const COUNTERS: [(&str, Counter); 61] = [
             .iter(w)
             .filter(|s| of.is_empty() || s.kind.word() == of)
             .count()
+    }),
+    ("scope", |w, of| {
+        let kit = w.resource::<crate::scope::ScopeKit>();
+        crate::scope::Module::ALL
+            .iter()
+            .filter(|m| kit.has(**m) && (of.is_empty() || m.word() == of))
+            .count()
+    }),
+    ("vision", |w, of| {
+        let vision = crate::scope::active(
+            w.resource::<crate::scope::ScopeKit>(),
+            w.resource::<crate::optic::Optic>(),
+        );
+        usize::from(vision.word() == of)
+    }),
+    ("scope-marks", |w, _| all::<With<crate::scope::Mark>>(w)),
+    ("readout", |w, _| {
+        usize::from(w.resource::<crate::scope::Reading>().0.is_some())
+    }),
+    ("away", |w, of| match of {
+        "creatures" => w.resource::<crate::dogs::Away>().count(),
+        "players" => w.resource::<crate::rivals::RivalDirector>().away(),
+        _ => {
+            w.resource::<crate::dogs::Away>().count()
+                + w.resource::<crate::rivals::RivalDirector>().away()
+        }
+    }),
+    ("temper", |w, of| {
+        let packs = w
+            .resource::<crate::dogs::Tempers>()
+            .0
+            .values()
+            .map(|t| t.heat)
+            .fold(0.0, f32::max);
+        let players = w
+            .query_filtered::<&crate::rivals::Rival, Without<Killed>>()
+            .iter(w)
+            .map(|r| r.temper())
+            .fold(0.0, f32::max);
+        let heat = match of {
+            "creatures" => packs,
+            "players" => players,
+            _ => packs.max(players),
+        };
+        (heat * 100.0).round() as usize
     }),
     ("boosts", |w, of| {
         w.query::<&Player>().iter(w).next().map_or(0, |p| {
@@ -365,6 +506,10 @@ const COUNTERS: [(&str, Counter); 61] = [
     ("falling", |w, _| w.resource::<Level>().falling_count()),
     ("rubble", |w, _| w.resource::<Level>().rubble_count()),
     ("carves", |w, _| w.resource::<Level>().carves),
+    ("cracks", |w, _| w.resource::<Level>().cracks),
+    ("crushes", |w, _| w.resource::<Level>().crushes),
+    ("blasted-bodies", |w, _| w.resource::<Level>().broken),
+    ("flying-pieces", |w, _| w.resource::<Level>().flying_count()),
     ("debris", |w, _| w.resource::<Debris>().count()),
     ("health", |w, _| {
         w.query::<&Player>()
@@ -487,6 +632,7 @@ const COUNTERS: [(&str, Counter); 61] = [
     }),
     ("shots", |w, _| w.resource::<crate::weapon::Gun>().shots),
     ("size", size_count),
+    ("hanging", |w, _| crate::destruction::hanging(w)),
 ];
 
 /// The player's eye height in cm ("size"); the mean own size of the living creatures of a kind, in percent: 75 to 115 as they come,
@@ -944,6 +1090,15 @@ fn step(line: &str) -> Result<Step, String> {
             let n = numbers(rest, 2, 2, "look <heading degrees> <pitch degrees>")?;
             Ok(Step::Look(n[0], n[1]))
         }
+        "look-at" => {
+            if rest.is_empty() || rest.contains(char::is_whitespace) {
+                return Err(
+                    "it goes: look-at <creature kind> or player (dashes for spaces: look-at robot-ant)"
+                        .into(),
+                );
+            }
+            Ok(Step::LookAt(rest.replace('-', " ")))
+        }
         "key" => {
             let usage = "it goes: key <KeyCode> [<seconds held>]";
             let (name, held) = rest
@@ -966,6 +1121,7 @@ fn step(line: &str) -> Result<Step, String> {
             }
         }
         "click" => bare(Step::Click),
+        "rclick" => bare(Step::RightClick),
         "press" => bare(Step::Press),
         "release" => bare(Step::Release),
         "hold" => {
@@ -989,6 +1145,22 @@ fn step(line: &str) -> Result<Step, String> {
                 return Err("a blast's radius is 0.05 to 30 m".into());
             }
             Ok(Step::Blast(Vec3::new(n[0], n[1], n[2]), n[3]))
+        }
+        "drop" => {
+            let n = numbers(rest, 3, 3, "drop <x> <y> <z>")?;
+            Ok(Step::Drop(Vec3::new(n[0], n[1], n[2])))
+        }
+        "supply" => {
+            let usage = "supply <health|ammo|jetpack|god|scope> <x> <y> <z>";
+            let (what, at) = rest
+                .split_once(char::is_whitespace)
+                .ok_or(format!("it goes: {usage}"))?;
+            let kind = crate::supplies::Kind::ALL
+                .into_iter()
+                .find(|k| k.word() == what)
+                .ok_or(format!("no supply {what}; it goes: {usage}"))?;
+            let n = numbers(at.trim(), 3, 3, usage)?;
+            Ok(Step::Supply(kind, Vec3::new(n[0], n[1], n[2])))
         }
         "shot" => {
             let name = text("shot <name>")?;
@@ -1100,6 +1272,7 @@ type Slot = Arc<Mutex<Option<Result<Picture, String>>>>;
 enum Input {
     Key(KeyCode),
     Click,
+    RightClick,
 }
 
 /// What the runner waits for before the next line.
@@ -1135,6 +1308,8 @@ struct Runner {
     dir: PathBuf,
     begun: Instant,
     frames: u64,
+    /// The callouts written to the log so far (`callouts::Callouts::said`).
+    callouts: u32,
     /// When the frames of the last second of real time ran.
     recent: Vec<Instant>,
     /// The last `say` and the watch's answer to the last `say` or `agent`.
@@ -1163,6 +1338,7 @@ impl Runner {
             dir: script.files.dir.clone(),
             begun: Instant::now(),
             frames: 0,
+            callouts: 0,
             recent: Vec::new(),
             wish: String::new(),
             reply: String::new(),
@@ -1204,6 +1380,13 @@ impl Runner {
         self.recent
             .retain(|t| real.duration_since(*t) < Duration::from_secs(1));
         world.insert_resource(FrameRate(self.recent.len()));
+        // What the other players shouted, as the subtitle showed it.
+        let calls = world.resource::<crate::callouts::Callouts>();
+        if calls.said > self.callouts {
+            self.callouts = calls.said;
+            let line = format!("callout: {}", calls.last);
+            self.note(&line);
+        }
         let time = world.resource::<Time>();
         let (now, dt) = (time.elapsed_secs(), time.delta_secs());
         if self.begun.elapsed() > LIMIT {
@@ -1252,6 +1435,9 @@ impl Runner {
                     Input::Click => world
                         .resource_mut::<ButtonInput<MouseButton>>()
                         .release(MouseButton::Left),
+                    Input::RightClick => world
+                        .resource_mut::<ButtonInput<MouseButton>>()
+                        .release(MouseButton::Right),
                 }
                 true
             }
@@ -1386,6 +1572,13 @@ impl Runner {
                 }
                 false
             }
+            Step::LookAt(kind) => {
+                match look_at(world, &kind) {
+                    Some(d) => self.note(&format!("looks at the nearest {kind}, {d:.1} m away")),
+                    None => self.fail(&format!("no living {kind} is there")),
+                }
+                false
+            }
             Step::TpTo(what, spot) if THINGS.contains(&what.as_str()) => {
                 match view_of(world, &what, spot == Spot::Top) {
                     Some((thing, d)) => self.note(&format!(
@@ -1457,6 +1650,13 @@ impl Runner {
                 self.state = State::Held(Input::Click, 0.0);
                 false
             }
+            Step::RightClick => {
+                world
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Right);
+                self.state = State::Held(Input::RightClick, 0.0);
+                false
+            }
             Step::Hold(held) => {
                 world
                     .resource_mut::<ButtonInput<MouseButton>>()
@@ -1493,6 +1693,36 @@ impl Runner {
                     power: 1.0,
                     by_player: true,
                 });
+                false
+            }
+            Step::Drop(at) => {
+                use crate::destruction::Lying;
+                let weapon = crate::arsenal::random_weapon(&mut crate::level::Rng(7), &[]);
+                let lift = |x: f32, z: f32, h: f32| at + Vec3::new(x, h, z);
+                world
+                    .resource_mut::<crate::loot::WeaponDrops>()
+                    .0
+                    .push((weapon, lift(1.0, 0.0, crate::loot::Pickup::LIFT)));
+                let box_lift = crate::supplies::Supply::LIFT;
+                world
+                    .resource_mut::<crate::supplies::SupplyDrops>()
+                    .0
+                    .extend([
+                        (crate::supplies::Kind::Health, lift(-1.0, 0.0, box_lift)),
+                        (crate::supplies::Kind::Ammo, lift(0.0, 1.0, box_lift)),
+                    ]);
+                world
+                    .resource_mut::<crate::artifacts::ArtifactDrops>()
+                    .0
+                    .push(lift(0.0, -1.0, crate::artifacts::Artifact::LIFT));
+                false
+            }
+            Step::Supply(kind, at) => {
+                use crate::destruction::Lying;
+                world
+                    .resource_mut::<crate::supplies::SupplyDrops>()
+                    .0
+                    .push((kind, at + Vec3::Y * crate::supplies::Supply::LIFT));
                 false
             }
             Step::Shot(name) => {
@@ -1823,10 +2053,24 @@ mod tests {
             assert!(step(wrong).is_err(), "{wrong}");
         }
         assert_eq!(step("look 90 -15"), Ok(Step::Look(90.0, -15.0)));
+        assert_eq!(
+            step("look-at robot-ant"),
+            Ok(Step::LookAt("robot ant".into()))
+        );
+        assert!(step("look-at").is_err());
         assert_eq!(step("key KeyN"), Ok(Step::Key(KeyCode::KeyN, 0.0)));
         assert_eq!(step("key Digit2"), Ok(Step::Key(KeyCode::Digit2, 0.0)));
         assert_eq!(step("key KeyW 1.5"), Ok(Step::Key(KeyCode::KeyW, 1.5)));
         assert_eq!(step("click"), Ok(Step::Click));
+        assert_eq!(step("rclick"), Ok(Step::RightClick));
+        assert_eq!(
+            step("supply scope 1 2 -3"),
+            Ok(Step::Supply(
+                crate::supplies::Kind::Scope,
+                Vec3::new(1.0, 2.0, -3.0)
+            ))
+        );
+        assert!(step("supply cake 1 2 3").is_err() && step("supply scope 1 2").is_err());
         assert_eq!(step("hold 1.5"), Ok(Step::Hold(1.5)));
         assert_eq!(step("press"), Ok(Step::Press));
         assert_eq!(step("release"), Ok(Step::Release));
@@ -1842,6 +2086,11 @@ mod tests {
             Ok(Step::Blast(Vec3::new(4.0, 1.0, -2.0), 3.0))
         );
         assert!(step("blast 4 1 -2 31").is_err());
+        assert_eq!(
+            step("drop 4 12 -2"),
+            Ok(Step::Drop(Vec3::new(4.0, 12.0, -2.0)))
+        );
+        assert!(step("drop 4 12").is_err());
         assert_eq!(counter("top:12.5:-3").map(|c| c.1), Some("12.5:-3"));
         assert_eq!(step("shot city-1"), Ok(Step::Shot("city-1".into())));
         assert_eq!(step("quit"), Ok(Step::Quit));
@@ -1905,7 +2154,7 @@ mod tests {
         assert!(
             step("expect-count unicorns = 3")
                 .unwrap_err()
-                .contains("creatures, pets, rivals")
+                .contains("creatures, pets, aloft, perched, rivals")
         );
     }
 
@@ -1976,6 +2225,7 @@ mod tests {
             "fov",
             "help",
             "coach",
+            "temper",
         ] {
             assert!(counter(name).is_some(), "{name}");
         }

@@ -1,0 +1,41 @@
+# Step 28, the varied city (the game's design; scripted runs build the classic one): a mix of styles and roofs
+# and balconies stacked in the window columns (a parapet or a metal railing, the window a door), seen from
+# above a crossing and from the street; then a city with balconies on every column, and none again.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+agent {"city": {"form": {"styles": {"blocks": 10, "stepped": 4, "pyramid": 2, "slender": 3, "stilts": 2, "bunker": 1, "ruin": 0}, "roofs": {"flat": 3, "tiers": 2, "spire": 1, "gable": 3, "open": 1}, "balconies": 0.25}}, "say": "Varied."}
+expect Varied.
+wait 2
+expect-doc /city/form/balconies 0.25
+expect-count rebuilds >= 1
+expect-count style:stepped >= 1
+expect-count roof:gable >= 1
+tp 15 30 15
+look 45 -25
+wait 1
+shot varied-above
+tp 15 60 15
+look 30 -20
+wait 1
+shot varied-skyline
+look 210 -20
+wait 0.5
+shot varied-skyline-back
+say more balconies
+wait 2
+expect-doc /city/form/balconies 0.5
+wait 1
+say no balconies
+wait 2
+expect-doc /city/form/balconies 0
+agent {"city": {"form": {"styles": "blocks", "roofs": "flat", "balconies": 1}}, "say": "Balconies."}
+expect Balconies.
+wait 2
+tp 15 30 15
+look 45 -25
+wait 1
+shot balconies-above
+look 225 -20
+wait 0.5
+shot balconies-back

@@ -215,7 +215,8 @@ pub(crate) fn global_volume(setting: f32) -> f32 {
 }
 
 /// How loud a weather loop plays (before the global volume): by the strength of the weather it belongs to
-/// (rain: rain, hail and storm; wind: snow, meteors and storm), a third under a roof.
+/// (rain: rain, hail and storm; wind: snow, meteors and storm), the strength counted up to 2, a third under a
+/// roof; kept low under the game's own sounds.
 pub(crate) fn loop_volume(rain: bool, w: &crate::weather::Weather, covered: bool) -> f32 {
     use crate::weather::Kind;
     let fits = match w.kind {
@@ -229,7 +230,7 @@ pub(crate) fn loop_volume(rain: bool, w: &crate::weather::Weather, covered: bool
     if !fits {
         return 0.0;
     }
-    let base = if rain { 0.25 } else { 0.18 } * w.strength.max(0.0);
+    let base = if rain { 0.1 } else { 0.07 } * w.strength.clamp(0.0, 2.0);
     if covered { base / 3.0 } else { base }
 }
 

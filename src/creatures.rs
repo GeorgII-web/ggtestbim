@@ -643,11 +643,23 @@ impl Species {
     fn extras(self) -> &'static [(BodyField, f32)] {
         use BodyField as F;
         match self {
-            Species::Snake => &[(F::Legs, 0.0), (F::Segments, 6.0)],
-            Species::Centipede => &[(F::Segments, 8.0), (F::Horns, 2.0), (F::HornLength, 0.16)],
-            Species::Ant => &[(F::Segments, 3.0), (F::Horns, 2.0), (F::HornLength, 0.18)],
-            Species::Crab => &[(F::Arms, 1.0), (F::EyeSize, 1.6)],
-            Species::Scorpion => &[(F::Segments, 3.0), (F::Arms, 1.0)],
+            // Cold-blooded: the crawlers, the reptiles and the frog, the robot and the ghost.
+            Species::Spider | Species::Lizard | Species::Robot => &[(F::Cold, 1.0)],
+            Species::Snake => &[(F::Legs, 0.0), (F::Segments, 6.0), (F::Cold, 1.0)],
+            Species::Centipede => &[
+                (F::Segments, 8.0),
+                (F::Horns, 2.0),
+                (F::HornLength, 0.16),
+                (F::Cold, 1.0),
+            ],
+            Species::Ant => &[
+                (F::Segments, 3.0),
+                (F::Horns, 2.0),
+                (F::HornLength, 0.18),
+                (F::Cold, 1.0),
+            ],
+            Species::Crab => &[(F::Arms, 1.0), (F::EyeSize, 1.6), (F::Cold, 1.0)],
+            Species::Scorpion => &[(F::Segments, 3.0), (F::Arms, 1.0), (F::Cold, 1.0)],
             Species::Dragon => &[
                 (F::NeckLength, 0.7),
                 (F::Horns, 2.0),
@@ -667,9 +679,17 @@ impl Species {
                 (F::EyeSize, 1.8),
                 (F::Glow, 0.8),
                 (F::Hover, 1.0),
+                (F::Cold, 1.0),
             ],
-            Species::Worm => &[(F::Legs, 0.0), (F::Segments, 7.0), (F::EyePairs, 0.0)],
-            Species::Frog => &[(F::EyeSize, 2.2)],
+            Species::Worm => &[
+                (F::Legs, 0.0),
+                (F::Segments, 7.0),
+                (F::EyePairs, 0.0),
+                (F::Cold, 1.0),
+            ],
+            Species::Frog => &[(F::EyeSize, 2.2), (F::Cold, 1.0)],
+            // Birds have wings now: they fly (`dogs::fly`).
+            Species::Bird => &[(F::Wings, 0.9)],
             _ => &[],
         }
     }
@@ -737,6 +757,7 @@ pub(crate) enum BodyField {
     Metal,
     Glow,
     Hover,
+    Cold,
 }
 
 /// The body's numbers; lengths in meters at size 1.
@@ -957,10 +978,18 @@ const BODY_FIELDS: [FieldDef; BodyField::COUNT] = [
         (0.0, 12.0),
         0.0,
     ),
+    def(
+        "cold",
+        "the cold blood",
+        "cold-blooded: gives off no heat, so the optic's heat vision does not show it",
+        Form::Switch,
+        (0.0, 1.0),
+        0.0,
+    ),
 ];
 
 impl BodyField {
-    pub(crate) const COUNT: usize = 27;
+    pub(crate) const COUNT: usize = 28;
     pub(crate) const ALL: [BodyField; BodyField::COUNT] = [
         BodyField::Legs,
         BodyField::LegLength,
@@ -989,6 +1018,7 @@ impl BodyField {
         BodyField::Metal,
         BodyField::Glow,
         BodyField::Hover,
+        BodyField::Cold,
     ];
 
     /// Its name, words, meaning, form and range.
@@ -1150,6 +1180,11 @@ impl Body {
     /// Shiny metal instead of fur.
     pub(crate) fn metal(&self) -> bool {
         self.get(BodyField::Metal) > 0.5
+    }
+
+    /// Cold blood: no heat to see (`scope`).
+    pub(crate) fn cold(&self) -> bool {
+        self.get(BodyField::Cold) > 0.5
     }
 
     /// The boxes of the body: facing -z, the lowest foot or body corner at height 0, in meters at size 1
@@ -2343,7 +2378,10 @@ mod tests {
         for s in OLD {
             let sh = s.shape();
             let old = old_parts(&sh);
-            let new = Body::preset(s).parts();
+            // The bird got wings later (it flies); the rest of it is as it was.
+            let mut body = Body::preset(s);
+            body.set(BodyField::Wings, 0.0);
+            let new = body.parts();
             assert_eq!(new.len(), old.len(), "{s:?}");
             for (at, size, rot) in &old {
                 assert!(
@@ -2372,7 +2410,7 @@ mod tests {
                 assert_eq!(p.paint, paint, "{s:?} {:?}", p.piece);
             }
             // The old hit box: 0.8 of the body's width or half length, up to the top of body and head.
-            let e = Body::preset(s).extent();
+            let e = body.extent();
             let half = (sh.body.x.max(sh.body.z * 0.5) * 0.8).max(0.15) * sh.unit;
             let top = (sh.head_at.y + sh.head.y / 2.0).max(sh.body_y + sh.body.y / 2.0) * sh.unit;
             assert!(
@@ -2380,6 +2418,20 @@ mod tests {
                 "{s:?}"
             );
             assert_eq!(Body::preset(s).metal(), s == Species::Robot);
+            let cold = [
+                Species::Spider,
+                Species::Lizard,
+                Species::Robot,
+                Species::Snake,
+                Species::Centipede,
+                Species::Ant,
+                Species::Crab,
+                Species::Scorpion,
+                Species::Ghost,
+                Species::Worm,
+                Species::Frog,
+            ];
+            assert_eq!(Body::preset(s).cold(), cold.contains(&s), "{s:?}");
         }
         // What the dogs' bite range and height were measured for.
         let dog = Body::preset(Species::Dog).extent();

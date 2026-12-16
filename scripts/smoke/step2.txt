@@ -4,7 +4,7 @@
 say arrange the sides
 agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Quiet streets."}
 expect-doc /settings/provoke true
-expect-doc /settings/friendly_fire false
+expect-doc /settings/friendly_fire true
 expect-doc /settings/rival_neutral_share 0
 expect-doc /creatures/kinds/0/side "enemy"
 tp 60 0.5 30
@@ -76,9 +76,10 @@ expect-count enemies:frog = 0
 say kill all creatures
 expect-count bodies = 0
 
-# Friends: the player's bullets pass them; with friendly fire on a hit provokes them.
+# Friends: with friendly fire off the player's bullets pass them; with it on, hits on purpose turn them
+# (step 34 weighs the hits).
 say arrange the sides
-agent {"settings": {"provoke": true}, "creatures": [{"name": "bear", "health": 4}], "say": "Bears again."}
+agent {"settings": {"provoke": true, "friendly_fire": false}, "creatures": [{"name": "bear", "health": 4}], "say": "Bears again."}
 look 90 -6
 say spawn three bears
 expect-count friends:bear = 3
@@ -91,10 +92,24 @@ agent {"sides": {"friendly_fire": true}, "say": "Careful."}
 expect Careful.
 expect-doc /settings/friendly_fire true
 wait 0.6
+look-at bear
+click
+wait 0.4
+look-at bear
+click
+wait 0.4
+look-at bear
+click
+wait 0.4
+look-at bear
+click
+wait 0.4
+look-at bear
 click
 expect-count enemies:bear = 3
 say kill all creatures
 expect-count bodies = 0
+look 90 -6
 
 # Three sides at once, 45 creatures that fight (the frame rate of this run is in the log).
 say arrange the sides
@@ -262,15 +277,15 @@ expect Done. Everyone is your enemy now.
 expect-doc /settings/rival_enemy_share 1
 expect-doc /settings/rival_neutral_share 0
 expect-doc /creatures/kinds/0/side "enemy"
-say friendly fire on
-expect Done. Friendly fire is on.
-expect-doc /settings/friendly_fire true
+say friendly fire off
+expect Done. Friendly fire is off.
+expect-doc /settings/friendly_fire false
 say neutrals never fight back
 expect-doc /settings/provoke false
 say neutrals fight back again
 expect-doc /settings/provoke true
-say friendly fire off
-expect-doc /settings/friendly_fire false
+say friendly fire on
+expect-doc /settings/friendly_fire true
 say who is on my side?
 expect Against you: the other players
 

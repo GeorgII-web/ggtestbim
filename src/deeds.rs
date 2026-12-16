@@ -1,6 +1,7 @@
 //! Deeds: what the player does changes who is on its side. Every kill by the player is noted where it
 //! happened (`note_deeds`, `Deeds`): an enemy killed is a save for the neutrals near it; a neutral or friend
-//! killed, or one the player provoked first, is a murder that the friends near it saw. `dogs` and `rivals` answer the deeds (`answer_deeds` there): a
+//! killed, or one the player provoked first, is a murder that the friends near it saw (not when the player's
+//! blast that hurt enemies too killed it: `Killed::stray`). `dogs` and `rivals` answer the deeds (`answer_deeds` there): a
 //! neutral pack or player gains trust by a save (`gratitude`: 1 within `SAVE_NEAR` m, a half within
 //! `SAVE_SEEN` m) and joins the player at `TRUST` (healing it does at once); a friendly one loses a half by
 //! each murder within `WITNESS` m (`disgust`) and turns neutral at −`TRUST`. A beaten enemy gives up and
@@ -88,7 +89,7 @@ pub(crate) fn note_deeds(
         let provoked = dog.is_some_and(|d| d.provoked()) || rival.is_some_and(|r| r.provoked());
         if is_save(s.side, provoked) {
             deeds.saves.push(tf.translation());
-        } else {
+        } else if !k.stray {
             deeds.murders.push(tf.translation());
         }
     }

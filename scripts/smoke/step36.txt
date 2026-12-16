@@ -1,0 +1,38 @@
+# Step 36, trees of many kinds: from 22 m up over the city at noon the parks show bushes, round crowns, columns,
+# layered pines, umbrellas and now and then a mega tree, in many greens and now and then autumn colours,
+# blossom or copper (`ne.png`, `se.png`, `sw.png`, `nw.png`); then a forest (four times the trees in three
+# times the parks) keeps the frame rate (`forest.png`), and giant trees (`giant.png`); after each rebuild the
+# player flies up again.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "fly": true}, "set": {"hour": 12}, "say": "Stage set."}
+expect Stage set.
+tp 60 22 30
+look 45 -28
+wait 2
+expect-count trees > 0
+shot ne
+look 135 -28
+wait 0.5
+shot se
+look 225 -28
+wait 0.5
+shot sw
+look 315 -28
+wait 0.5
+shot nw
+say a forest
+expect-doc /city/form/trees/count 4
+expect-count trees > 100
+wait 3
+tp 60 30 30
+look 225 -25
+wait 2
+expect-count fps >= 30
+shot forest
+say giant trees
+expect-doc /city/form/trees/size 5
+wait 3
+tp 60 45 30
+look 225 -25
+wait 2
+shot giant

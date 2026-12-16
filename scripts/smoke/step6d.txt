@@ -70,7 +70,9 @@ expect Safe.
 say arrange the start
 agent {"rules": {"lives": 0, "start_health": 0.5, "start_artifacts": 5, "start_hour": 0}, "say": "Start."}
 expect Start.
-expect-count health = 50
+# Half health (the count rounds up, and a frame of regeneration may have passed).
+expect-count health >= 50
+expect-count health <= 51
 expect-count carried = 5
 agent {"do": ["restart_round"], "say": "Again."}
 expect Again.

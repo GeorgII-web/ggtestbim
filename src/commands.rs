@@ -12,8 +12,8 @@
 //! The city's form (`form_wish`, read before the look): building styles ("make the buildings pyramids",
 //! "ruined city", "half ruins half pyramids", "mix all building styles"), roofs ("pointed roofs", "gable
 //! roofs"), windows ("no windows", "huge windows"), doors, footprint ("smaller buildings"), the most floors
-//! ("sixty floors", "skyscrapers"), trees ("giant trees", "a forest"), parks, plazas, benches and "normal city
-//! again"; one `Command::Patch` of `city.form` (with `settings` for the towers and `city.palette` for the whole
+//! ("sixty floors", "skyscrapers"), trees ("giant trees", "a forest"), parks, plazas, benches, balconies ("no
+//! balconies", "more balconies") and "normal city again"; one `Command::Patch` of `city.form` (with `settings` for the towers and `city.palette` for the whole
 //! city). Look words with it are read by `city_wish` ("red pyramids", "neon skyscrapers").
 //! Rules (`parse`, instant and offline) read simple commands: tree crown colour or trees still / changing
 //! again, the time of day, any `Knob` of `Tuning` by an amount (`Change`: more / less, double / half, a number,
@@ -7085,6 +7085,7 @@ enum Thing {
     Parks,
     Plazas,
     Benches,
+    Balconies,
     /// The buildings' footprint ("smaller buildings").
     Buildings,
 }
@@ -7098,6 +7099,7 @@ fn thing(x: &str) -> Option<Thing> {
         "park" | "parks" | "garden" | "gardens" => Thing::Parks,
         "plaza" | "plazas" | "square" | "squares" => Thing::Plazas,
         "bench" | "benches" => Thing::Benches,
+        "balcony" | "balconies" => Thing::Balconies,
         "building" | "buildings" | "house" | "houses" => Thing::Buildings,
         _ => return None,
     })
@@ -7190,6 +7192,19 @@ fn amounts(t: Thing, x: &str, sized: bool) -> Vec<Amount> {
         Thing::Parks => count("parks"),
         Thing::Plazas => count("plazas"),
         Thing::Benches => count("benches"),
+        // A share of the window columns: all at most, a quarter as designed.
+        Thing::Balconies => match x {
+            _ if none => vec![Set("balconies", 0.0)],
+            "fewer" | "less" => vec![Times("balconies", 0.5)],
+            "few" => vec![Set("balconies", 0.1)],
+            "some" | "half" => vec![Set("balconies", 0.5)],
+            "more" | "extra" => vec![More("balconies")],
+            "many" | "lots" | "plenty" | "every" | "everywhere" | "full" => {
+                vec![Set("balconies", 1.0)]
+            }
+            "normal" | "natural" | "usual" | "default" => vec![Set("balconies", 0.25)],
+            _ => Vec::new(),
+        },
         Thing::Buildings => match x {
             "small" | "little" => vec![Set("footprint", 0.6)],
             "smaller" => vec![Times("footprint", 0.75)],
@@ -7216,6 +7231,7 @@ fn form_now(f: &CityForm, key: &str) -> f32 {
         "benches" => f.benches(),
         "parks" => f.parks(),
         "plazas" => f.plazas(),
+        "balconies" => f.balconies(),
         _ => 1.0,
     }
 }
@@ -12420,6 +12436,14 @@ mod tests {
             ("no parks", one("/city/form/parks".into(), json!(0))),
             ("more plazas", one("/city/form/plazas".into(), json!(2))),
             ("no benches", one("/city/form/benches".into(), json!(0))),
+            (
+                "some balconies",
+                one("/city/form/balconies".into(), json!(0.5)),
+            ),
+            (
+                "many balconies",
+                one("/city/form/balconies".into(), json!(1)),
+            ),
             (
                 "red pyramids",
                 vec![

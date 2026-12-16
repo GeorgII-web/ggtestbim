@@ -5,6 +5,7 @@ mod ai;
 mod arsenal;
 mod artifacts;
 mod bands;
+mod callouts;
 mod calls;
 mod carve;
 mod clouds;
@@ -38,6 +39,7 @@ mod render_scale;
 mod rivals;
 mod ropes;
 mod rules;
+mod scope;
 mod script;
 mod sound;
 mod start;
@@ -126,6 +128,7 @@ fn main() -> AppExit {
         .add_plugins((
             rules::RulesPlugin,
             calls::CallsPlugin,
+            callouts::CalloutsPlugin,
             wilds::WildsPlugin,
             escort::EscortPlugin,
             deeds::DeedsPlugin,
@@ -135,6 +138,7 @@ fn main() -> AppExit {
             start::StartPlugin,
             districts::DistrictsPlugin,
             coach::CoachPlugin,
+            scope::ScopePlugin,
         ))
         // Shadows only near the player (one cascade to 40 m, 1024 map): every cascade draws the world again.
         .insert_resource(DirectionalLightShadowMap { size: 1024 })

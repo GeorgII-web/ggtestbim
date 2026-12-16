@@ -1,7 +1,8 @@
-//! Top line of the screen: "~ help" on the left (`help`), the compass in the center
-//! (a strip of 15 degree ticks with N/E/S/W around the view direction, a marker under the middle, the heading
-//! in degrees right of the strip; north is -z, headings grow clockwise) and the frame rate on the right.
-//! The parts of the screen the player may hide (`HudPart`: the compass, the fps / clock / artifact corner,
+//! Top line of the screen: "~ help" on the left (`help`) with the render height and frame rate under it (the
+//! clock under those, `daylight`), the compass in the center (a strip of 15 degree ticks with N/E/S/W around
+//! the view direction, a marker under the middle, the heading in degrees right of the strip; north is -z,
+//! headings grow clockwise); the smartwatch is at the top right (`watch`).
+//! The parts of the screen the player may hide (`HudPart`: the compass, the fps / clock / artifact count,
 //! the radar, the health bar) follow their switches in `tuning` on a change (`show_parts`); the crosshair
 //! follows its switch in `weapon`.
 
@@ -60,7 +61,13 @@ const SOUTH_COLOR: Color = Color::srgb(0.95, 0.2, 0.15);
 #[derive(Component)]
 struct Fps;
 
-/// The frame rate at the top right.
+/// Where the corner lines stand at the top left: under "~ help", the render height and frame rate, then the
+/// clock (`daylight`), `CORNER_LINE` apart.
+pub(crate) const CORNER_TOP: f32 = 32.0;
+pub(crate) const CORNER_LINE: f32 = 22.0;
+pub(crate) const CORNER_LEFT: f32 = 8.0;
+
+/// The render height and frame rate at the top left, under "~ help".
 fn setup_corners(mut commands: Commands) {
     let font = TextFont {
         font_size: FontSize::Px(18.0),
@@ -71,8 +78,8 @@ fn setup_corners(mut commands: Commands) {
         font,
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(8.0),
-            right: Val::Px(8.0),
+            top: Val::Px(CORNER_TOP),
+            left: Val::Px(CORNER_LEFT),
             ..default()
         },
         Fps,

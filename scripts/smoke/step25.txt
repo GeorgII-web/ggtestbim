@@ -1,0 +1,25 @@
+# Step 25, the flashlight in the left hand: at night with the flashlight on, a box torch comes into the view from
+# its bottom-left border, the pistol on the right, its lens glowing; the beam starts just ahead of the lens and lights
+# the view to its borders, the pistol behind it stays dark. Off, the torch is put away.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+say make it night
+tp 60 0.5 30
+look 90 -10
+wait 1
+shot torch-off
+key KeyF
+wait 1
+expect-count flashlight = 1
+shot torch-on
+look 90 -45
+wait 0.5
+shot torch-ground
+say make it noon
+wait 0.5
+shot torch-day
+key KeyF
+wait 0.5
+expect-count flashlight = 0
+shot torch-put-away

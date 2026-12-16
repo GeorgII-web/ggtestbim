@@ -565,7 +565,8 @@ fn setup_weapon(
         Node {
             position_type: PositionType::Absolute,
             right: Val::Px(16.0),
-            bottom: Val::Px(12.0),
+            // Over the artifact count (`artifacts`).
+            bottom: Val::Px(34.0),
             ..default()
         },
         AmmoText,
@@ -1046,11 +1047,14 @@ struct HitCtx<'a, 'w, 's, 'm> {
     setting: f32,
     /// Whether the body struck takes damage (`harms`); an effect ray reaches friends and pets without it.
     harm: bool,
+    /// What one shot's hit counts for a friend's temper (`targets::Harm`): 1, a pellet its share.
+    share: f32,
 }
 
 /// One hit of a weapon on a body: its effect (a message to the owner; push and knockback throw it), its
 /// damage (`scale`: 1 for a shot, the frame's share of a second for a beam; `effect`: whether the effect
-/// acts now), blood bits, a cry, `Killed` at 0. Befriending and healing do not count as an attack.
+/// acts now), blood bits, a cry, `Killed` at 0. Befriending and healing do not count as an attack. A hit that
+/// harms is noted for a friend's temper (`Shootable::harm`: a shot or a pulse counts `share`, a beam its time).
 #[allow(clippy::too_many_arguments)]
 fn strike(
     c: &mut HitCtx,
@@ -1105,6 +1109,7 @@ fn strike(
     }
     s.hurt_by = Some(Attacker::Player);
     s.hp -= damage;
+    s.harm.aimed(if effect { c.share } else { scale }, damage);
     if effect {
         c.sound.play(Sfx::Hit, Some(at), 1.0);
     }
@@ -1267,12 +1272,15 @@ fn fire(
             sparks: &mut sparks,
             setting,
             harm: true,
+            share: 1.0,
         };
         match def.shot {
             Shot::Bullet | Shot::Pellets => {
                 let pellets = def.count(WField::Pellets).max(1) as usize;
                 let bits = (14 / pellets).max(3);
                 let spark_n = SPARKS().div_ceil(pellets).min(SPARKS());
+                // A load of pellets in a friend counts as one shot.
+                ctx.share = 1.0 / pellets as f32;
                 for _ in 0..pellets {
                     // Uniform over the cone's disk: angle off center ~ sqrt(u), any direction around it.
                     let off = radius * ctx.rng.unit().sqrt();
@@ -1486,6 +1494,7 @@ fn fire(
             sparks: &mut sparks,
             setting,
             harm: true,
+            share: 1.0,
         };
         if let Some((_, e, normal)) = body
             && let Ok((_, _, mut s, side, pet)) = figures.get_mut(e)
@@ -1651,6 +1660,7 @@ fn projectiles(
             sparks: &mut sparks,
             setting: tuning.get(Knob::PistolDamage),
             harm: true,
+            share: 1.0,
         };
         // Where it ends this frame, if it does: a body on its way, the world, the fuse, rest, its range.
         let mut end: Option<Vec3> = None;

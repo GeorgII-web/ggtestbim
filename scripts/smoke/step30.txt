@@ -1,0 +1,26 @@
+# Step 30, a falling building hurts and kills what it hits: four dogs on the roof of the 11 m neighbour of
+# step 26's tower; the tower's south foot is blasted, it topples onto the neighbour and its parts hit them at
+# their own speed (crushed from above, knocked away from the side). Seen from the east, 25 m up (flying).
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "fly": true}, "say": "Stage set."}
+expect Stage set.
+say skyscrapers everywhere
+wait 2
+tp -8 10 -40
+look 0 -20
+wait 0.5
+agent {"do": [{"spawn": {"kind": "dog", "count": 4, "side": "neutral"}}], "say": "Dogs."}
+expect Dogs.
+wait 1
+expect-count kind:dog = 4
+shot dogs-on-roof
+tp 45 25 -58
+look 285 10
+wait 0.5
+blast -14 1 -66 12
+wait 3
+shot hit
+wait 6
+shot after
+expect-count falling = 0
+expect-count kind:dog <= 3

@@ -1,0 +1,79 @@
+# Step 34, friendly fire (on by design): a friend minds the player's hits by how many and how hard (counter
+# `temper`: the hottest friend's heat in hundredths, 100 turns it). A blast that hurts enemies too is forgiven
+# (a tenth); one shot on purpose is let pass, more make a friendly pack warn and then turn on the player; a
+# friendly player shouts at the hits and turns too.
+say arrange the sides
+agent {"params": {"dogs_grace": 0}, "settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "destructible": false, "rival_speed": 0.1, "rival_health": 4}, "creatures": [{"name": "bear", "health": 8}, {"name": "rat", "health": 8}], "say": "Quiet streets."}
+expect Quiet streets.
+expect-doc /settings/friendly_fire true
+tp 60 0.5 30
+look 90 -6
+wait 1
+
+# Friendly bears and hostile rats in one of the player's blasts: the bears let it pass.
+say spawn three friendly bears
+expect-count friends:bear = 3
+say spawn three hostile rats
+expect-count enemies:rat = 3
+blast 67 1 30 5
+wait 0.5
+expect-count temper > 0
+expect-count temper < 15
+expect-count friends:bear = 3
+shot stray-blast
+say kill all creatures
+expect-count bodies = 0
+look 90 -6
+
+# Shots on purpose: the first is let pass, the second makes them warn, a few more turn them.
+say spawn three friendly bears
+expect-count friends:bear = 3
+wait 0.5
+look-at bear
+click
+wait 0.4
+expect-count temper >= 30
+expect-count friends:bear = 3
+look-at bear
+click
+expect Careful: you are hurting your friends, the bears.
+expect-count friends:bear = 3
+look-at bear
+click
+wait 0.4
+look-at bear
+click
+wait 0.4
+look-at bear
+click
+expect-count enemies:bear = 3
+expect You made the bears angry.
+say kill all creatures
+expect-count bodies = 0
+look 90 -6
+
+# A friendly player: it shouts at the first hit and turns on the player after a few.
+agent {"do": [{"spawn": {"what": "players", "count": 1, "side": "friend"}}], "say": "A friend."}
+expect A friend.
+expect-count friends:players = 1
+wait 0.5
+look-at player
+click
+wait 0.4
+expect-count temper:players >= 30
+expect-count callout:check-fire >= 1
+expect-count friends:players = 1
+look-at player
+click
+wait 0.3
+look-at player
+click
+wait 0.3
+look-at player
+click
+wait 0.3
+look-at player
+click
+expect-count enemies:players = 1
+expect-count callout:traitor >= 1
+shot traitor

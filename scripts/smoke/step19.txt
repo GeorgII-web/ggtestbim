@@ -2,14 +2,15 @@
 # player in god mode avoid the fight (no side beats it) and hide; with god mode off, friends called in fight
 # the enemies, and those hit in the open run into cover.
 say arrange the stage
-agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "rival_speed": 0.1}, "say": "Stage set."}
+# All carry the pistol (no weapons of their own), so the odds are the players' numbers and roles.
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "rival_speed": 0.1}, "rival_weapon": "pistol", "say": "Stage set."}
 expect Stage set.
 wait 1
 look 0 -6
 agent {"do": [{"spawn": {"what": "players", "count": 1, "side": "enemy"}}], "say": "One enemy."}
 expect One enemy.
 expect-count tactics:angry = 0
-look 352 -6
+# Shot at once where it stands, before it notices the aim and gets off the line of fire.
 shot r-aim
 click
 wait 0.2
@@ -28,8 +29,10 @@ wait 12.5
 dump
 expect-count tactics:avoiding >= 2
 shot r-avoid
-agent {"settings": {"god_mode": false, "rival_speed": 1}, "do": [{"spawn": {"what": "players", "count": 3, "side": "friend"}}], "say": "Friends."}
+# Three fresh enemies too: they mostly fight from cover now, so the fight must last for one to be hit in the
+# open.
+agent {"settings": {"god_mode": false, "rival_speed": 1}, "do": [{"spawn": {"what": "players", "count": 3, "side": "friend"}}, {"spawn": {"what": "players", "count": 3, "side": "enemy"}}], "say": "Friends."}
 expect Friends.
-wait 10
+wait 15
 expect-count tactics:ducked >= 1
 shot r-fight

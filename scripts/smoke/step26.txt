@@ -1,0 +1,32 @@
+# Step 26, buildings come down by gravity: a 88 m tower with its south foot blasted away tips toward a
+# 11 m neighbour, grinds its foot on the street, crushes the neighbour where it leans on it, a rocket into
+# it while it falls snaps it there (the part above flies on, turning), and what is left lies across the
+# neighbour as rubble. Seen from the east, 25 m up (flying).
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "fly": true}, "say": "Stage set."}
+expect Stage set.
+say skyscrapers everywhere
+wait 2
+tp 45 25 -58
+look 285 10
+wait 1
+shot standing
+blast -14 1 -66 12
+wait 1
+shot tipping
+wait 3
+shot leaning
+say blow that up
+wait 0.4
+shot rocket
+wait 1
+shot snapped
+wait 1.5
+shot crushed
+wait 4
+shot lying
+expect-count blasted-bodies >= 1
+expect-count crushes >= 1
+expect-count cracks >= 1
+expect-count falling = 0
+expect-count rubble > 100

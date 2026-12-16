@@ -1,13 +1,14 @@
-//! Supplies lying around to find and take (`SuppliesPlugin`): health packs, ammo boxes, jetpacks and god
-//! mode. Each newly generated chunk (`Level::new_supplies`) gets `PER_CHUNK` × the setting
+//! Supplies lying around to find and take (`SuppliesPlugin`): health packs, ammo boxes, jetpacks, god
+//! mode and scope boxes. Each newly generated chunk (`Level::new_supplies`) gets `PER_CHUNK` × the setting
 //! (`Knob::Supplies`, 0–4, 1 as designed; the whole part always, the fraction by a roll) by its own seed: in a
 //! building (a window or corner spot), at the bottom of a pit, or on a street (`place_kind`); the kind by
-//! `kind_of` (health 40 %, ammo 30 %, jetpack 15 %, god mode 15 %). A supply floats and turns: a box in its
+//! `kind_of` (health 36 %, ammo 27 %, jetpack 14 %, god mode 13 %, scope 10 %). A supply floats and turns: a box in its
 //! kind's colour with a glowing band and a short beacon. Walking into one takes it (`take`): health adds half
 //! the full health, an ammo box fills every carried weapon (`weapon::Gun::resupply`), a jetpack lets the
 //! player fly for `JETPACK` s (`Player::fly_for`), god mode keeps all damage off for `GOD` s
-//! (`Player::god_for`); the watch tells it, the time left shows at the bottom of the screen. The other players
-//! go for them too and fight over them (`rivals`). A fallen player's ammo (an ammo box) and the jetpack it
+//! (`Player::god_for`), a scope box adds a module to the optic (`scope::ScopeKit::take`); the watch tells it, the
+//! time left shows at the bottom of the screen. The other players go for them too and fight over them
+//! (`rivals`; scope boxes they leave). A fallen player's ammo (an ammo box) and the jetpack it
 //! still had fall out where it lies (`SupplyDrops`). Removed with their chunk, on a rebuilt city and on a new
 //! world (N). None lie in a scripted run unless the script changed the setting.
 
@@ -53,10 +54,18 @@ pub(crate) enum Kind {
     Ammo,
     Jetpack,
     God,
+    /// A module for the optic (`scope`).
+    Scope,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Kind; 4] = [Kind::Health, Kind::Ammo, Kind::Jetpack, Kind::God];
+    pub(crate) const ALL: [Kind; 5] = [
+        Kind::Health,
+        Kind::Ammo,
+        Kind::Jetpack,
+        Kind::God,
+        Kind::Scope,
+    ];
 
     pub(crate) fn word(self) -> &'static str {
         match self {
@@ -64,6 +73,7 @@ impl Kind {
             Kind::Ammo => "ammo",
             Kind::Jetpack => "jetpack",
             Kind::God => "god",
+            Kind::Scope => "scope",
         }
     }
 
@@ -73,6 +83,7 @@ impl Kind {
             Kind::Ammo => Color::srgb(1.0, 0.75, 0.2),
             Kind::Jetpack => Color::srgb(0.25, 0.7, 1.0),
             Kind::God => Color::srgb(1.0, 0.95, 0.6),
+            Kind::Scope => Color::srgb(1.0, 0.3, 0.8),
         }
     }
 
@@ -83,6 +94,8 @@ impl Kind {
             Kind::Ammo => "Ammo box: every weapon full.",
             Kind::Jetpack => "Jetpack: you fly for 25 seconds (Space up, Ctrl down).",
             Kind::God => "God mode for 15 seconds: nothing hurts you.",
+            // What the module is the scope kit says (`scope::ScopeKit::take`).
+            Kind::Scope => "Scope box: a new module for your optic.",
         }
     }
 }
@@ -96,6 +109,16 @@ pub(crate) struct Supply {
     epoch: u32,
 }
 
+impl crate::destruction::Lying for Supply {
+    const LIFT: f32 = 0.6;
+    fn base(&mut self) -> &mut Vec3 {
+        &mut self.base
+    }
+    fn place(&self) -> Vec3 {
+        self.base
+    }
+}
+
 /// Supplies a fallen player leaves (`rivals::die`), laid next frame.
 #[derive(Resource, Default)]
 pub(crate) struct SupplyDrops(pub(crate) Vec<(Kind, Vec3)>);
@@ -103,8 +126,8 @@ pub(crate) struct SupplyDrops(pub(crate) Vec<(Kind, Vec3)>);
 #[derive(Resource)]
 struct SupplyAssets {
     cube: Handle<Mesh>,
-    bodies: [Handle<StandardMaterial>; 4],
-    glows: [Handle<StandardMaterial>; 4],
+    bodies: [Handle<StandardMaterial>; 5],
+    glows: [Handle<StandardMaterial>; 5],
 }
 
 #[derive(Component)]
@@ -177,13 +200,14 @@ pub(crate) fn how_many(factor: f32, roll: f32) -> usize {
     n.floor() as usize + usize::from(roll < n.fract())
 }
 
-/// The kind by a roll 0..1: health 40 %, ammo 30 %, jetpack 15 %, god mode 15 %.
+/// The kind by a roll 0..1: health 36 %, ammo 27 %, jetpack 14 %, god mode 13 %, scope box 10 %.
 pub(crate) fn kind_of(roll: f32) -> Kind {
     match roll {
-        r if r < 0.4 => Kind::Health,
-        r if r < 0.7 => Kind::Ammo,
-        r if r < 0.85 => Kind::Jetpack,
-        _ => Kind::God,
+        r if r < 0.36 => Kind::Health,
+        r if r < 0.63 => Kind::Ammo,
+        r if r < 0.77 => Kind::Jetpack,
+        r if r < 0.9 => Kind::God,
+        _ => Kind::Scope,
     }
 }
 
@@ -312,7 +336,7 @@ fn spawn_supply(commands: &mut Commands, a: &SupplyAssets, kind: Kind, base: Vec
         });
 }
 
-/// What a supply does to the player.
+/// What a supply does to the player (a scope box: `scope::ScopeKit::take`).
 pub(crate) fn take(kind: Kind, player: &mut Player, gun: &mut crate::weapon::Gun, tuning: &Tuning) {
     match kind {
         Kind::Health => {
@@ -322,6 +346,7 @@ pub(crate) fn take(kind: Kind, player: &mut Player, gun: &mut crate::weapon::Gun
         Kind::Ammo => gun.resupply(tuning.arsenal.weapons()),
         Kind::Jetpack => player.fly_for = JETPACK,
         Kind::God => player.god_for = GOD,
+        Kind::Scope => {}
     }
 }
 
@@ -335,6 +360,7 @@ fn float_and_take(
     tuning: Res<Tuning>,
     mut news: ResMut<crate::watch::News>,
     mut sound: ResMut<SoundQueue>,
+    mut kit: ResMut<crate::scope::ScopeKit>,
 ) {
     let t = time.elapsed_secs();
     let body = player.feet() + Vec3::Y * 0.9;
@@ -342,7 +368,11 @@ fn float_and_take(
         if !player.dead && s.base.distance(body) < PICK {
             commands.entity(e).try_despawn();
             take(s.kind, &mut player, &mut gun, &tuning);
-            news.0.push(s.kind.told().to_string());
+            news.0.push(if s.kind == Kind::Scope {
+                kit.take()
+            } else {
+                s.kind.told().to_string()
+            });
             sound.play(Sfx::Switch, None, 0.8);
             continue;
         }
@@ -384,8 +414,9 @@ mod tests {
         assert_eq!(how_many(4.0, 0.9), 4);
         assert_eq!(kind_of(0.1), Kind::Health);
         assert_eq!(kind_of(0.5), Kind::Ammo);
-        assert_eq!(kind_of(0.8), Kind::Jetpack);
-        assert_eq!(kind_of(0.95), Kind::God);
+        assert_eq!(kind_of(0.7), Kind::Jetpack);
+        assert_eq!(kind_of(0.85), Kind::God);
+        assert_eq!(kind_of(0.95), Kind::Scope);
         assert_eq!(place_kind(0.1, true, true), 0);
         assert_eq!(place_kind(0.5, true, true), 1);
         assert_eq!(place_kind(0.9, true, true), 2);

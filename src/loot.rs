@@ -61,6 +61,16 @@ pub(crate) struct Pickup {
     wait: bool,
 }
 
+impl crate::destruction::Lying for Pickup {
+    const LIFT: f32 = 0.9;
+    fn base(&mut self) -> &mut Vec3 {
+        &mut self.base
+    }
+    fn place(&self) -> Vec3 {
+        self.base
+    }
+}
+
 impl Pickup {
     pub(crate) fn rarity(&self) -> Rarity {
         self.found.rarity

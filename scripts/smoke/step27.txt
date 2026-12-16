@@ -1,0 +1,29 @@
+# Step 27, flying creatures change height with their target: neutral crows on the street fly off to rest
+# on rooftops (and come down again), then enemy crows follow the player up onto a roof 20 m high and
+# attack there. Birds have wings, so every bird kind flies.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "creatures": [{"name": "crow", "base": "bird", "size": 1, "share": 0}], "say": "Stage set."}
+expect Stage set.
+wait 1
+look 0 10
+agent {"do": [{"spawn": {"kind": "crow", "count": 6, "side": "neutral"}}], "say": "Crows."}
+expect Crows.
+wait 1
+shot street
+wait 10
+expect-count perched >= 1
+look 0 25
+wait 0.2
+shot perched
+agent {"do": [{"spawn": {"kind": "crow", "count": 4, "side": "enemy"}}], "say": "Angry crows."}
+expect Angry crows.
+wait 1
+tp-to style:blocks top
+wait 1
+expect-count height > 6
+wait 6
+expect-count near:enemies >= 2
+expect-count aloft >= 1
+look 180 -20
+wait 0.2
+shot on-roof

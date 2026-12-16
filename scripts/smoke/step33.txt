@@ -1,0 +1,37 @@
+# Step 33, far ones remembered: three neutral dogs and two neutral players called on a street; the player goes
+# 600 m away, so they are left behind and remembered (`away`), not just gone. Back at the place (its chunks are
+# built anew), all five come back where they were. A new world (N) forgets the ones left behind.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+tp 60 0.5 30
+look 90 -8
+wait 1
+expect-count away = 0
+say spawn three neutral dogs
+expect-count kind:dog = 3
+say spawn two neutral players
+expect-count neutrals:players = 2
+wait 0.5
+shot before
+tp 660 0.5 30
+wait 2
+expect-count kind:dog = 0
+expect-count neutrals:players = 0
+expect-count away:creatures = 3
+expect-count away:players = 2
+shot far-away
+tp 60 0.5 30
+look 90 -8
+wait 2
+expect-count away = 0
+expect-count kind:dog = 3
+expect-count neutrals:players = 2
+expect-count near:dog = 3
+shot back
+tp 660 0.5 30
+wait 2
+expect-count away = 5
+key KeyN
+wait 1
+expect-count away = 0

@@ -1,0 +1,19 @@
+# Step 35, what is dropped in the air falls to the ground: a weapon, a health box, an ammo box and an artifact
+# laid 12 m over a street (as a player killed on a rope, in flight or over a roof's edge leaves them) come down
+# and lie on it.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0}, "say": "Stage set."}
+expect Stage set.
+tp 60 0.5 30
+look 90 10
+wait 1
+drop 68 12 30
+expect-count hanging > 0
+shot falling-drops
+wait 3
+expect-count hanging = 0
+expect-count supplies >= 2
+expect-count loot >= 1
+look 90 -20
+wait 0.3
+shot dropped-drops

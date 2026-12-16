@@ -88,13 +88,19 @@ pub struct Optic {
 #[derive(Component)]
 struct OpticView;
 
-/// Parts of the overlay placed in pixels by `layout`: the lens square and the black bars beside it.
+/// Parts of the overlay placed in pixels by `layout`: the lens square, the tint under it and the black bars
+/// beside it.
 #[derive(Component)]
 enum Part {
     Lens,
+    Tint,
     Left,
     Right,
 }
+
+/// A colour over the view in the lens, under the reticle (a scope vision's, `scope`); hidden as designed.
+#[derive(Component)]
+pub(crate) struct LensTint;
 
 #[derive(Component)]
 struct ZoomLabel;
@@ -122,6 +128,13 @@ fn setup_optic(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         .with_children(|c| {
             c.spawn((absolute(), BackgroundColor(Color::BLACK), Part::Left));
             c.spawn((absolute(), BackgroundColor(Color::BLACK), Part::Right));
+            c.spawn((
+                absolute(),
+                BackgroundColor(Color::NONE),
+                Visibility::Hidden,
+                Part::Tint,
+                LensTint,
+            ));
             c.spawn((absolute(), ImageNode::new(reticle), Part::Lens));
             c.spawn((
                 Node {
@@ -152,7 +165,7 @@ fn layout(window: Single<&Window>, mut parts: Query<(&Part, &mut Node)>) {
     let x0 = (w - side) / 2.0;
     for (part, mut node) in &mut parts {
         let (left, top, width, height) = match part {
-            Part::Lens => (x0, (h - side) / 2.0, side, side),
+            Part::Lens | Part::Tint => (x0, (h - side) / 2.0, side, side),
             Part::Left => (0.0, 0.0, x0 + 2.0, h),
             Part::Right => (x0 + side - 2.0, 0.0, w - x0 - side + 2.0, h),
         };

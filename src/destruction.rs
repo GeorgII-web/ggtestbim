@@ -9,11 +9,15 @@
 //! god mode holds; the player's own blasts only with the self-damage setting) and knocked back and up;
 //! creatures and other players lose hit points (`Killed` at 0; the player's blast sets
 //! `Shootable::hurt_by`, so a neutral pack that survives it is provoked by the sides' rules); friends and pets
-//! only with friendly fire. Creatures and other players are thrown up and away (`Thrown`: a flight
+//! only with friendly fire. A friend hurt by the player's blast that hurt an enemy too, or by its debris, was
+//! hurt by the way (`Harm::stray`: a tenth for its temper; killed, it is no murder). Creatures and other players are thrown up and away (`Thrown`: a flight
 //! under gravity, stopped by walls, a hard landing hurts; their own moves wait until they land), less the
 //! bigger they are; the player is thrown up and away too (`Player::push`). Whoever stands where the ground
-//! was cut away or fell (`WorldCut`) falls the same way (`fall_in`; not a creature on a wall or mid-leap,
-//! nor another player on a rope).
+//! was cut away or fell (`WorldCut`) or on a falling body (its parts are no ground: `Level::raycast_still`)
+//! falls the same way, alive or dead, and so does a creature killed in the air (`fall_in`; not a living
+//! creature on a wall, mid-leap or flying, nor another player on a rope). Weapons, supplies and artifacts
+//! lying there fall to the ground under them too (`drop_lying`, `Lying`), and so does one laid in the air (the
+//! things a player killed on a rope or in flight drops).
 //! Props in the hole break into debris of their colours. Each blast shows a flash of light, a blocky fireball of unlit
 //! boxes that fades in `FIRE_LIFE` s, grey dust (none with the debris amount at 0), shakes the camera by
 //! distance, booms (`Sfx::Boom`, pitch by size) and is heard by creatures and other players (`Noises`, `HEAR` m).
@@ -25,8 +29,10 @@
 //! creature by its size and speed. It lies `DEBRIS_LIFE` s (times the setting, read live: `age`), shrinks
 //! away at the end, and at most `debris_cap` live, dust too (the oldest go first). A sleeping piece costs nothing until the world near it
 //! changes (`WorldCut` wakes it).
-//! Falling groups (`Level::falling`) crush what is under them: the player dies (god mode: pushed out on
-//! top), creatures and people die. Standing on one, the player rides it down.
+//! Falling bodies (`Level::falling`, each with its `Motion`: straight down, tipping, flying free) hit what
+//! their parts reach at the speed of the part there (`crush`): from above they crush (the player dies, god
+//! mode: pushed out on top; creatures and people die), from the side they hurt by that speed and knock the
+//! body away. Standing on one, the player rides it down.
 //! Creatures at least `smash_size` big carve what their body runs into while they move (at most one carve a
 //! creature every `SMASH_EVERY` s, `SMASHES_PER_FRAME` in all), so a colossal dragon walks through buildings.
 //! A click with the bombs in hand (key 3, `weapon::Throw`) throws a bomb (`BOMB_FUSE` s fuse, a blast of
@@ -82,6 +88,9 @@ impl Plugin for DestructionPlugin {
                     fly,
                     throw,
                     fall_in,
+                    drop_lying::<crate::loot::Pickup>,
+                    drop_lying::<crate::supplies::Supply>,
+                    drop_lying::<crate::artifacts::Artifact>,
                     effects,
                     shake,
                 )
@@ -141,8 +150,14 @@ const FLASH_LIFE: f32 = 0.3;
 /// Big creatures: one carve a creature every this many seconds, and this many in all a frame.
 const SMASH_EVERY: f32 = 0.3;
 const SMASHES_PER_FRAME: usize = 4;
-/// A falling group crushes what it reaches faster than this (m/s).
+/// A falling body hurts what its parts reach faster than this (m/s); hit from the side, `HIT_HURT` hit points
+/// per m/s over it, knocked away at `KNOCK_SHARE` of the part's speed (up to `BODY_KNOCK_MOST` m/s); the player
+/// once each `HIT_AGAIN` s.
 const CRUSH_SPEED: f32 = 2.0;
+const HIT_HURT: f32 = 5.0;
+const KNOCK_SHARE: f32 = 0.7;
+const BODY_KNOCK_MOST: f32 = 15.0;
+const HIT_AGAIN: f32 = 0.5;
 /// The bomb (B): fuse, blast radius (times the blast size setting), throw speed.
 const BOMB_FUSE: f32 = 1.5;
 const BOMB_RADIUS: f32 = 3.0;
@@ -1279,30 +1294,46 @@ fn blast(
                 player.push(dir * push);
             }
         }
-        // Creatures and other players.
-        for (e, tf, mut s, sided, pet) in &mut things {
+        // Creatures and other players: whom it hurts, how much, and whether behind cover.
+        let hurts: Vec<(Entity, f32, bool, Side)> = things
+            .iter()
+            .filter_map(|(e, tf, s, sided, pet)| {
+                let at = s.center(tf.translation);
+                let dist = at.distance(b.center);
+                if falloff(dist, b.radius) <= 0.0 || s.hp <= 0.0 {
+                    return None;
+                }
+                let side = if pet {
+                    Side::Friend
+                } else {
+                    sided.map_or(Side::Enemy, |x| x.side)
+                };
+                let covered = covered(&level, at, b.center);
+                let hurt = damage(Target::Thing(side), &b, dist, covered, rules, factor);
+                (hurt > 0.0).then_some((e, hurt, covered, side))
+            })
+            .collect();
+        // The player's blast that hurt an enemy too: the friends and neutrals in it were by the way (stray).
+        let stray = b.by_player && hurts.iter().any(|h| h.3 == Side::Enemy);
+        for (e, hurt, covered, _) in hurts {
+            let Ok((_, tf, mut s, _, _)) = things.get_mut(e) else {
+                continue;
+            };
             let at = s.center(tf.translation);
             let dist = at.distance(b.center);
-            if falloff(dist, b.radius) <= 0.0 || s.hp <= 0.0 {
-                continue;
-            }
-            let side = if pet {
-                Side::Friend
-            } else {
-                sided.map_or(Side::Enemy, |x| x.side)
-            };
-            let covered = covered(&level, at, b.center);
-            let hurt = damage(Target::Thing(side), &b, dist, covered, rules, factor);
-            if hurt <= 0.0 {
-                continue;
-            }
             s.hp -= hurt;
             if b.by_player {
                 s.hurt_by = Some(Attacker::Player);
+                if stray {
+                    s.harm.stray(hurt);
+                } else {
+                    s.harm.aimed(1.0, hurt);
+                }
             }
             if s.hp <= 0.0 {
                 commands.entity(e).insert(Killed {
                     by_player: b.by_player,
+                    stray,
                     ..default()
                 });
                 if b.by_player {
@@ -1690,44 +1721,92 @@ fn from_above(b: &Aabb, body: &Aabb) -> bool {
         && b.min.y > body.min.y + 0.2
 }
 
-/// What falling groups come down on: the player is crushed (dead; in god mode pushed out on top), creatures
-/// and people die.
+/// What falling bodies hit, at the speed of the part that hits (`level::Motion::at`: a toppling tower's top is
+/// fast, its foot slow; a piece flying free by its flight and spin). Slower than `CRUSH_SPEED` nothing; a part
+/// coming down from above crushes (the player dies, in god mode pushed out on top; creatures and people die);
+/// a part from the side hurts `HIT_HURT` per m/s over `CRUSH_SPEED` and knocks the body along its way
+/// (`Thrown`, the player `push`ed; at most `BODY_KNOCK_MOST` m/s), the player once each `HIT_AGAIN` s, a body
+/// knocked already flies on. The floor something stands on does not hit it (it falls with it, `fall_in`).
 #[allow(clippy::type_complexity)]
 fn crush(
     mut commands: Commands,
+    time: Res<Time>,
     level: Res<Level>,
     mut player: Single<&mut Player>,
-    mut things: Query<(Entity, &Transform, &mut Shootable), (Without<Killed>, Without<Player>)>,
+    mut things: Query<
+        (Entity, &Transform, &mut Shootable, Has<Thrown>),
+        (Without<Killed>, Without<Player>),
+    >,
+    mut player_hit_in: Local<f32>,
 ) {
-    for (boxes, speed) in level.falling() {
-        if speed < CRUSH_SPEED || boxes.is_empty() {
+    *player_hit_in -= time.delta_secs();
+    for (boxes, motion) in level.falling() {
+        let Some(first) = boxes.first() else {
             continue;
-        }
-        let mut bb = boxes[0];
+        };
+        let mut bb = *first;
         for b in boxes {
             bb.min = bb.min.min(b.min);
             bb.max = bb.max.max(b.max);
         }
         let near = |a: &Aabb| a.max.cmpgt(bb.min).all() && a.min.cmplt(bb.max).all();
+        // The fastest part that reaches into a body (not the floor under it): its speed there, and whether
+        // it comes down from above.
+        let hit = |a: &Aabb| -> Option<(Vec3, bool)> {
+            boxes
+                .iter()
+                .filter(|b| {
+                    b.max.cmpgt(a.min).all() && b.min.cmplt(a.max).all() && b.max.y > a.min.y + 0.2
+                })
+                .map(|b| {
+                    let c = (b.min.max(a.min) + b.max.min(a.max)) / 2.0;
+                    (motion.at(c), from_above(b, a))
+                })
+                .max_by(|x, y| x.0.length_squared().total_cmp(&y.0.length_squared()))
+                .filter(|(v, _)| v.length() >= CRUSH_SPEED)
+        };
+        let crushed = |v: Vec3, above: bool| above && v.y < -CRUSH_SPEED * 0.5;
+        let knock = |v: Vec3| (v * KNOCK_SHARE + Vec3::Y * 2.0).clamp_length_max(BODY_KNOCK_MOST);
         let body = player.body();
-        if near(&body) && boxes.iter().any(|b| from_above(b, &body)) {
-            if player.god {
-                let top = boxes
-                    .iter()
-                    .filter(|b| from_above(b, &body) || b.min.y >= body.max.y)
-                    .filter(|b| b.min.x < body.max.x && b.max.x > body.min.x)
-                    .filter(|b| b.min.z < body.max.z && b.max.z > body.min.z)
-                    .map(|b| b.max.y)
-                    .fold(body.max.y, f32::max);
-                player.lift_to(top + 0.01);
-            } else {
-                player.hurt(1000.0);
+        if near(&body)
+            && let Some((v, above)) = hit(&body)
+        {
+            if crushed(v, above) {
+                if player.god {
+                    let top = boxes
+                        .iter()
+                        .filter(|b| from_above(b, &body) || b.min.y >= body.max.y)
+                        .filter(|b| b.min.x < body.max.x && b.max.x > body.min.x)
+                        .filter(|b| b.min.z < body.max.z && b.max.z > body.min.z)
+                        .map(|b| b.max.y)
+                        .fold(body.max.y, f32::max);
+                    player.lift_to(top + 0.01);
+                } else {
+                    player.hurt(1000.0);
+                }
+            } else if *player_hit_in <= 0.0 {
+                *player_hit_in = HIT_AGAIN;
+                player.hurt(HIT_HURT * (v.length() - CRUSH_SPEED));
+                player.push(knock(v));
             }
         }
-        for (e, tf, mut s) in &mut things {
+        for (e, tf, mut s, thrown) in &mut things {
             let a = s.aabb(tf.translation);
-            if s.hp > 0.0 && near(&a) && boxes.iter().any(|b| from_above(b, &a)) {
+            if s.hp <= 0.0 || !near(&a) {
+                continue;
+            }
+            let Some((v, above)) = hit(&a) else {
+                continue;
+            };
+            if crushed(v, above) {
                 s.hp = 0.0;
+            } else if !thrown {
+                s.hp -= HIT_HURT * (v.length() - CRUSH_SPEED);
+                if s.hp > 0.0 {
+                    commands.entity(e).insert(Thrown(knock(v)));
+                }
+            }
+            if s.hp <= 0.0 {
                 commands.entity(e).insert(Killed::default());
             }
         }
@@ -1900,10 +1979,12 @@ fn fly(
                 s.hp -= hurt;
                 if p.by_player {
                     s.hurt_by = Some(Attacker::Player);
+                    s.harm.stray(hurt);
                 }
                 if s.hp <= 0.0 {
                     commands.entity(e).insert(Killed {
                         by_player: p.by_player,
+                        stray: p.by_player,
                         ..default()
                     });
                 } else {
@@ -2009,8 +2090,11 @@ fn throw(
     }
 }
 
-/// Where the world was cut or fell away (`WorldCut`), a creature or other player with no ground
-/// under its feet any more falls (`Thrown`), but one holding on by itself (on a wall, mid-leap, on a rope).
+/// A creature or other player, living or dead, whose ground is gone falls (`Thrown`): where the world was cut
+/// (`WorldCut`), near a falling body (its parts are no ground: what stood on a toppling building falls with
+/// it instead of hanging where its roof was), and right when it is killed (a flyer shot out of the air, a
+/// climber off its wall). Not one holding on by itself (alive on a wall, mid-leap or flying, or on a rope),
+/// nor a dead creature already sinking away.
 #[allow(clippy::type_complexity)]
 fn fall_in(
     mut commands: Commands,
@@ -2022,30 +2106,149 @@ fn fall_in(
             &Transform,
             Option<&Dog>,
             Option<&crate::rivals::Rival>,
+            Option<Ref<Killed>>,
         ),
         (
-            With<Shootable>,
+            Or<(With<Dog>, With<crate::rivals::Rival>)>,
             Without<Thrown>,
-            Without<Killed>,
             Without<Player>,
             Without<Bit>,
         ),
     >,
 ) {
     let cuts: Vec<WorldCut> = cuts.read().copied().collect();
-    if cuts.is_empty() {
-        return;
-    }
-    for (e, tf, dog, rival) in &bodies {
+    let zones = level.falling_zones(2.0);
+    for (e, tf, dog, rival, killed) in &bodies {
         let p = tf.translation;
-        if dog.is_some_and(Dog::clings)
-            || rival.is_some_and(crate::rivals::Rival::on_move)
-            || !cuts.iter().any(|c| c.near(p, 2.0))
+        let just_killed = killed.as_ref().is_some_and(|k| k.is_added());
+        if holds(dog, rival, killed.as_deref())
+            || !(just_killed
+                || cuts.iter().any(|c| c.near(p, 2.0))
+                || zones.iter().any(|z| within(z, p)))
         {
             continue;
         }
-        if level.raycast(p + Vec3::Y * 0.3, Vec3::NEG_Y, 0.6).is_none() {
+        if level
+            .raycast_still(p + Vec3::Y * 0.3, Vec3::NEG_Y, 0.6)
+            .is_none()
+        {
             commands.entity(e).insert(Thrown(Vec3::ZERO));
+        }
+    }
+}
+
+/// Whether a creature or other player stays where it is without ground under it: alive on a wall, mid-leap,
+/// flying or on a rope; dead, a creature's body sinking away.
+fn holds(dog: Option<&Dog>, rival: Option<&crate::rivals::Rival>, killed: Option<&Killed>) -> bool {
+    match killed {
+        None => dog.is_some_and(Dog::clings) || rival.is_some_and(crate::rivals::Rival::on_move),
+        Some(k) => dog.is_some() && k.t > crate::dogs::SINK_AFTER,
+    }
+}
+
+/// How many things hang in the air with nothing standing under them (the scripted runs' `hanging`): weapons,
+/// supplies and artifacts more than 1.5 m over what stands under their floor, creatures and other players
+/// alive or dead (not those that hold on, `holds`), falling ones too.
+pub(crate) fn hanging(world: &mut World) -> usize {
+    let mut feet = lying_feet::<crate::loot::Pickup>(world);
+    feet.extend(lying_feet::<crate::supplies::Supply>(world));
+    feet.extend(lying_feet::<crate::artifacts::Artifact>(world));
+    let mut q = world.query_filtered::<(
+        &Transform,
+        Option<&Dog>,
+        Option<&crate::rivals::Rival>,
+        Option<&Killed>,
+    ), (Or<(With<Dog>, With<crate::rivals::Rival>)>, Without<Player>)>();
+    feet.extend(
+        q.iter(world)
+            .filter(|(_, dog, rival, killed)| !holds(*dog, *rival, *killed))
+            .map(|(tf, ..)| tf.translation),
+    );
+    let level = world.resource::<Level>();
+    feet.iter()
+        .filter(|p| {
+            level
+                .raycast_still(**p + Vec3::Y * 0.3, Vec3::NEG_Y, 1.8)
+                .is_none()
+        })
+        .count()
+}
+
+/// Where the floors of the lying things of a kind are.
+fn lying_feet<T: Lying>(world: &mut World) -> Vec<Vec3> {
+    world
+        .query::<&T>()
+        .iter(world)
+        .map(|t| t.place() - Vec3::Y * T::LIFT)
+        .collect()
+}
+
+/// Whether `p` lies in the box.
+fn within(b: &Aabb, p: Vec3) -> bool {
+    p.cmpge(b.min).all() && p.cmple(b.max).all()
+}
+
+/// Something lying in the world `LIFT` m over its floor (a weapon, a supply, an artifact): where it lies.
+pub(crate) trait Lying: Component<Mutability = bevy::ecs::component::Mutable> {
+    /// How high over its floor it floats.
+    const LIFT: f32;
+    /// Where it lies (its floating swings about it), to move it.
+    fn base(&mut self) -> &mut Vec3;
+    /// Where it lies.
+    fn place(&self) -> Vec3;
+}
+
+/// A lying thing falling to the ground under it: its speed down, m/s.
+#[derive(Component)]
+struct Dropping(f32);
+
+/// A lying thing whose floor is gone (the world cut there, or a falling body was its floor), or laid where
+/// there is none (a player killed on a rope, in flight or over a roof's edge drops its things in the air),
+/// falls under gravity to what stands under it and lies there; below the bedrock it is gone.
+fn drop_lying<T: Lying>(
+    mut commands: Commands,
+    time: Res<Time>,
+    (level, tuning): (Res<Level>, Res<Tuning>),
+    mut cuts: MessageReader<WorldCut>,
+    mut items: Query<(Entity, &mut T, Option<&mut Dropping>)>,
+) {
+    let dt = time.delta_secs().min(1.0 / 20.0);
+    let g = 9.81 * tuning.get(Knob::Gravity);
+    let cuts: Vec<WorldCut> = cuts.read().copied().collect();
+    let zones = level.falling_zones(2.0);
+    for (e, mut item, dropping) in &mut items {
+        let new = item.is_added();
+        let base = item.base();
+        let feet = *base - Vec3::Y * T::LIFT;
+        match dropping {
+            Some(mut d) => {
+                d.0 += g * dt;
+                let next = base.y - d.0 * dt;
+                let reach = base.y - crate::level::BEDROCK + 10.0;
+                let floor = level
+                    .raycast_still(*base, Vec3::NEG_Y, reach)
+                    .map(|(t, _)| base.y - t);
+                match floor {
+                    Some(f) if next - T::LIFT <= f => {
+                        base.y = f + T::LIFT;
+                        commands.entity(e).remove::<Dropping>();
+                    }
+                    _ if next < crate::level::BEDROCK - 20.0 => commands.entity(e).despawn(),
+                    _ => base.y = next,
+                }
+            }
+            None => {
+                let near = new
+                    || cuts.iter().any(|c| c.near(feet, 2.0))
+                    || zones.iter().any(|z| within(z, feet));
+                if near
+                    && level
+                        .raycast_still(feet + Vec3::Y * 0.3, Vec3::NEG_Y, 0.6)
+                        .is_none()
+                {
+                    commands.entity(e).insert(Dropping(0.0));
+                }
+            }
         }
     }
 }

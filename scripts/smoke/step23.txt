@@ -1,0 +1,33 @@
+# Step 23, the other players are each their own: called in, they come in every role (soldier, tank, medic,
+# sniper, scout; a medic wears a white patch with a red cross, a tank a helmet and vest, a scout a cap, a
+# sniper a long barrel), most with a weapon of their own; a hurt one is healed by a medic near it.
+say arrange the stage
+agent {"settings": {"god_mode": true, "rivals": 0, "creature_packs": 0, "rival_speed": 0.1}, "say": "Stage set."}
+expect Stage set.
+wait 1
+look 0 -6
+agent {"do": [{"spawn": {"what": "players", "count": 20, "side": "enemy"}}], "say": "Twenty enemies."}
+expect Twenty enemies.
+wait 0.3
+expect-count role:soldier >= 1
+expect-count role:tank >= 1
+expect-count role:medic >= 1
+expect-count role:sniper >= 1
+expect-count role:scout >= 1
+expect-count armed >= 8
+shot roles
+# Hurt some: the medics near them heal.
+look 356 -6
+click
+wait 0.15
+look 4 -6
+click
+wait 0.15
+look 0 -4
+click
+wait 0.15
+look 8 -5
+click
+wait 0.5
+expect-count tactics:healing >= 1
+shot healing

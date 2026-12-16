@@ -12,7 +12,9 @@
 //! The city's form (`form::CityForm`, in `City`) gives each building a style (blocks, stepped, pyramid,
 //! slender, stilts, bunker, ruin) and a roof (flat, tiers, spire, gable, open) by weight, and sizes its windows,
 //! doors, footprint, floors and the parks' trees; a change rebuilds like the settings. The designed form rolls
-//! nothing extra, so a seed still makes the old city.
+//! nothing extra, so a seed still makes the old city. A park's trees differ (`TreeForm`: bushes, round crowns,
+//! columns, layered pines, umbrellas, now and then a mega tree; sizes and kinds of leaves of their own, from
+//! their own numbers, so the rest of the city stays as it was).
 //! `paint_city` paints the shared materials (and their indoor copies) with the city's look (`look`) when it
 //! changes, without rebuilding a chunk.
 //! Faces inside a building or covered corridor get an indoor copy of their material that lets in only
@@ -22,8 +24,11 @@
 //! materials' meshes are rebuilt (`REMESH_PER_FRAME` chunks a frame), and the support check (`settle`) lets
 //! what lost its hold fall as bodies that land as rubble (a hard landing lays walls flat, so a tower
 //! pancakes), and a building left on too little of its walls, or leaning past them, tips over the edge it
-//! stands on (`Tip`) and lies on its side or breaks up where it meets the ground; `WorldCut` and `Crumbled`
-//! tell the other modules.
+//! stands on (`Tip`) and lies on its side or breaks up where it meets the ground (a tall one grinds its foot
+//! away and tips on); leaning on a building it crushes it and cracks in two there, the part above flying free
+//! (`Free`) and folding over it, and a very tall one snaps in the middle by itself. A carve cuts the falling
+//! bodies too: they break into pieces that fly apart, turning, and smash what they land on. `WorldCut` and
+//! `Crumbled` tell the other modules.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -45,6 +50,7 @@ impl Plugin for LevelPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Level::new(world_seed()))
             .insert_resource(PropBoxes(Vec::new()))
+            .insert_resource(TreeTrunks::default())
             .insert_resource(TreeLook::default())
             .add_message::<WorldCut>()
             .add_message::<Crumbled>()
@@ -54,6 +60,7 @@ impl Plugin for LevelPlugin {
                 (
                     (rebuild_city, regenerate, stream_chunks, settle).chain(),
                     prop_boxes,
+                    tree_trunks,
                     (haunt, tree_look).chain(),
                     paint_city,
                 ),
@@ -81,7 +88,7 @@ pub struct Level {
     /// The boxes of the falling bodies where they are now (colliders, `near`), and each body's range of them
     /// with its speed.
     moving: Vec<Aabb>,
-    falls: Vec<(std::ops::Range<usize>, f32)>,
+    falls: Vec<(std::ops::Range<usize>, Motion)>,
     /// Chunks whose support is checked in the next `settle`, with the regions cut there (collapse 2 looks
     /// only near them).
     unsettled: Vec<(IVec2, Vec<Aabb>)>,
@@ -95,6 +102,11 @@ pub struct Level {
     despawn: Vec<Entity>,
     /// How many carves were asked for (a scripted run's `carves`).
     pub(crate) carves: usize,
+    /// How often a tipping body cracked in two, crushed a building it leaned on, and a blast broke a falling
+    /// body (a scripted run's `cracks`, `crushes`, `blasted-bodies`).
+    pub(crate) cracks: usize,
+    pub(crate) crushes: usize,
+    pub(crate) broken: usize,
     /// The chunks that were at `PART_CAP` when the carve began (all of a blast's cuts treat them alike).
     full: Vec<IVec2>,
     /// Counts up with every change of the parts, so falling bodies look again where they land.
@@ -623,6 +635,97 @@ struct Body {
     turn: Transform,
     /// It tipped over and lies on its side.
     laid: bool,
+    /// Flying free (broken off a tipping building or blasted apart in the air): it moves and turns on its own.
+    free: Option<Free>,
+    /// Seconds until a tipping body crushes what it leans on again (`CRUSH_COOL`).
+    crush: f32,
+    /// It cracked in two already (a body cracks once; what broke off cracks no more).
+    folded: bool,
+}
+
+/// How a falling body moves: every point `p` of it at `lin + ang × (p - center)` m/s.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Motion {
+    lin: Vec3,
+    center: Vec3,
+    ang: Vec3,
+}
+
+impl Motion {
+    /// The speed of a world point moving with the body (m/s).
+    pub(crate) fn at(&self, p: Vec3) -> Vec3 {
+        self.lin + self.ang.cross(p - self.center)
+    }
+}
+
+/// A body flying free: its mass center `pos` (m) moving at `vel` (m/s) under gravity, turned `angle` rad about
+/// a level world `axis` (±x or ±z, so it lands axis-aligned at the nearest right angle) at `spin` rad/s; its
+/// parts turn about their own mass center `center` (in the parts' frame). `age` counts its flight (s).
+#[derive(Clone, Copy, Debug)]
+struct Free {
+    center: Vec3,
+    pos: Vec3,
+    vel: Vec3,
+    axis: Vec3,
+    angle: f32,
+    spin: f32,
+    age: f32,
+}
+
+impl Free {
+    /// Where its parts lie now.
+    fn transform(&self) -> Transform {
+        let rotation = Quat::from_axis_angle(self.axis, self.angle);
+        Transform {
+            translation: self.pos - rotation * self.center,
+            rotation,
+            scale: Vec3::ONE,
+        }
+    }
+}
+
+/// The bound of a box moved by `tf` (its eight corners).
+fn moved(b: &Aabb, tf: impl Fn(Vec3) -> Vec3) -> Aabb {
+    let mut lo = Vec3::splat(f32::MAX);
+    let mut hi = Vec3::splat(f32::MIN);
+    for k in 0..8 {
+        let pick = |bit: usize, a: f32, z: f32| if k & bit == 0 { a } else { z };
+        let p = tf(Vec3::new(
+            pick(1, b.min.x, b.max.x),
+            pick(2, b.min.y, b.max.y),
+            pick(4, b.min.z, b.max.z),
+        ));
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    Aabb { min: lo, max: hi }
+}
+
+/// The volume-weighted center of boxes and their volume.
+fn mass_center<'a>(boxes: impl Iterator<Item = &'a Aabb>) -> (Vec3, f32) {
+    let (mut c, mut m) = (Vec3::ZERO, 0.0);
+    for b in boxes {
+        let v = carve::volume(b);
+        c += (b.min + b.max) / 2.0 * v;
+        m += v;
+    }
+    (if m > 0.0 { c / m } else { Vec3::ZERO }, m)
+}
+
+/// The top of a body's parts in its own frame.
+fn top_of(b: &Body) -> f32 {
+    b.parts.iter().map(|p| p.0.max.y).fold(f32::MIN, f32::max)
+}
+
+/// A tipping body's lean and arm worked out again for the parts it has now (it lost some).
+fn retip(t: &mut Tip, parts: &[(Aabb, Mat)]) {
+    let (c, m) = mass_center(parts.iter().map(|p| &p.0));
+    if m <= 0.0 {
+        return;
+    }
+    let (u, v) = ((c[t.axis] - t.pivot[t.axis]) * t.sign, c.y - t.pivot.y);
+    t.lean = u.atan2(v).max(LEAN);
+    t.arm = u.hypot(v).max(1.0);
 }
 
 /// A body tipping over: it turns about a level edge through `pivot` toward `+sign` along `axis` (0 x, 2 z),
@@ -640,13 +743,23 @@ struct Tip {
 }
 
 impl Tip {
-    /// The turn of its boxes now as a transform (about the pivot).
-    fn transform(&self, angle: f32) -> Transform {
-        let axis = if self.axis == 0 {
+    /// The world axis it turns about (a positive angle tips it toward `+sign` along `axis`).
+    fn world_axis(&self) -> Vec3 {
+        if self.axis == 0 {
             Vec3::NEG_Z * self.sign
         } else {
             Vec3::X * self.sign
-        };
+        }
+    }
+
+    /// The speed of a world point turning with it now.
+    fn velocity(&self, p: Vec3) -> Vec3 {
+        (self.world_axis() * self.spin).cross(p - self.pivot)
+    }
+
+    /// The turn of its boxes now as a transform (about the pivot).
+    fn transform(&self, angle: f32) -> Transform {
+        let axis = self.world_axis();
         let rotation = Quat::from_axis_angle(axis, angle);
         Transform {
             translation: self.pivot - rotation * self.pivot,
@@ -654,6 +767,16 @@ impl Tip {
             scale: Vec3::ONE,
         }
     }
+}
+
+/// What a tipping body runs into (`Level::tip_contact`): the ground, and the point of a building nearest its
+/// pivot with its height over the pivot in the body's own frame.
+#[derive(Default)]
+struct Meets {
+    ground: bool,
+    building: Option<(Vec3, f32)>,
+    /// Its parts that run into the ground (indices).
+    grind: Vec<usize>,
 }
 
 /// A box turned toward `+sign` along `axis` about a level edge through `pivot` (cosine and sine of the
@@ -675,8 +798,16 @@ fn turned(b: &Aabb, pivot: Vec3, axis: usize, sign: f32, (cos, sin): (f32, f32))
 }
 
 impl Body {
-    /// Its boxes where they are now (tipping: the bounds of its turned boxes).
+    /// Its boxes where they are now (tipping or flying free: the bounds of its turned boxes).
     fn now(&self) -> Vec<Aabb> {
+        if let Some(f) = &self.free {
+            let tf = f.transform();
+            return self
+                .parts
+                .iter()
+                .map(|(b, _)| moved(b, |p| tf.transform_point(p)))
+                .collect();
+        }
         if let Some(t) = &self.tip {
             let cs = (t.angle.cos(), t.angle.sin());
             return self
@@ -697,8 +828,108 @@ impl Body {
 
     /// How its mesh (built from its parts as they were when it began to move) lies now.
     fn place(&self) -> Transform {
+        if let Some(f) = &self.free {
+            return f.transform();
+        }
         let turn = self.tip.map_or(self.turn, |t| t.transform(t.angle));
         Transform::from_xyz(0.0, -self.drop, 0.0) * turn
+    }
+
+    /// How its parts as they are now lie in the world as seen (a body that lies on its side after tipping
+    /// keeps its parts laid down, its mesh's `turn` is of the parts before).
+    fn pose(&self) -> Transform {
+        if self.laid && self.free.is_none() {
+            return Transform::from_xyz(0.0, -self.drop, 0.0);
+        }
+        self.place()
+    }
+
+    /// Its mesh is built again from its parts as they are now (after they changed).
+    fn remesh(&mut self, despawn: &mut Vec<Entity>) {
+        despawn.extend(self.entity.take());
+        if self.laid {
+            self.turn = Transform::IDENTITY;
+        }
+    }
+
+    /// The speed of a world point of it now (m/s).
+    fn velocity(&self, p: Vec3) -> Vec3 {
+        self.motion().at(p)
+    }
+
+    /// How it moves now: flying free (its mass center's speed and its spin), tipping (turning about the edge
+    /// it stood on) or falling straight down.
+    fn motion(&self) -> Motion {
+        if let Some(f) = &self.free {
+            Motion {
+                lin: f.vel,
+                center: f.pos,
+                ang: f.axis * f.spin,
+            }
+        } else if let Some(t) = &self.tip {
+            Motion {
+                lin: Vec3::ZERO,
+                center: t.pivot,
+                ang: t.world_axis() * t.spin,
+            }
+        } else {
+            Motion {
+                lin: Vec3::NEG_Y * self.speed,
+                center: Vec3::ZERO,
+                ang: Vec3::ZERO,
+            }
+        }
+    }
+
+    /// Its spin about a world axis now (rad/s; 0 falling straight).
+    fn spin(&self) -> (Vec3, f32) {
+        if let Some(f) = &self.free {
+            return (f.axis, f.spin);
+        }
+        if let Some(t) = &self.tip {
+            return (t.world_axis(), t.spin);
+        }
+        (Vec3::ZERO, 0.0)
+    }
+
+    /// A body of these parts flying free from where `pose` puts them, its mass center at `vel`, turning at
+    /// `spin` about `axis` (a level world axis; a body already turned keeps its own turn's axis).
+    fn flying(parts: Vec<(Aabb, Mat)>, pose: Transform, vel: Vec3, axis: Vec3, spin: f32) -> Body {
+        let (center, _) = mass_center(parts.iter().map(|p| &p.0));
+        let (turn_axis, turn) = pose.rotation.to_axis_angle();
+        let (axis, angle, spin) = if turn.abs() > 1e-4 {
+            // Its own turn's axis, the nearest of ±x and ±z; the spin given about it as far as it agrees.
+            let a = if turn_axis.x.abs() >= turn_axis.z.abs() {
+                Vec3::X * turn_axis.x.signum()
+            } else {
+                Vec3::Z * turn_axis.z.signum()
+            };
+            (a, turn, spin * axis.dot(a))
+        } else {
+            (axis, 0.0, spin)
+        };
+        Body {
+            parts,
+            drop: 0.0,
+            speed: vel.length(),
+            rests: Vec::new(),
+            seen: u64::MAX,
+            entity: None,
+            tip: None,
+            turn: Transform::IDENTITY,
+            laid: false,
+            free: Some(Free {
+                center,
+                pos: pose.transform_point(center),
+                vel,
+                axis,
+                angle,
+                spin,
+                age: 0.0,
+            }),
+            crush: 0.0,
+            folded: true,
+        }
     }
 
     /// A tipping body lies on its side: its boxes turned a right angle about the edge, lifted (`lift`)
@@ -792,14 +1023,54 @@ const TIP_TALL: f32 = 2.0;
 const TIP_BREAK: f32 = 9.0;
 /// While it tips, points this far apart (m) along a body's boxes are checked for what they run into.
 const TIP_SAMPLE: f32 = 2.0;
+/// A tipping body that leans onto a building crushes it where they meet: a blocky ball of `CRUSH_SIZE` m and
+/// `CRUSH_GROW` m more per m/s of the contact's speed (at most `CRUSH_MOST`), again every `CRUSH_COOL` s while
+/// it leans on it; each crush takes `CRUSH_BRAKE` of its spin, and below `STUCK` rad/s it breaks up where it
+/// is.
+const CRUSH_SIZE: f32 = 1.5;
+const CRUSH_GROW: f32 = 0.2;
+const CRUSH_MOST: f32 = 5.0;
+const CRUSH_COOL: f32 = 0.12;
+const CRUSH_BRAKE: f32 = 0.3;
+const STUCK: f32 = 0.08;
+/// A tipping body cracks in two where it first meets a building `CRACK_REST` m or more up from its pivot,
+/// when as much of it (and a quarter of its height) stands above; one `CRACK_TALL` m tall or more cracks at
+/// its middle by itself once it leans `CRACK_LEAN` rad. What broke off flies free (`Free`), the rest tips on.
+const CRACK_REST: f32 = 4.0;
+const CRACK_TALL: f32 = 40.0;
+const CRACK_LEAN: f32 = 0.6;
+/// A blast snaps a tipping body leaning this far (rad) or more.
+const BEND_LEAN: f32 = 0.1;
+/// The part above a crack on what the body leans on turns about the crack at most this many times as fast.
+const FOLD_MOST: f32 = 3.0;
+/// A tipping body `GRIND_TALL` m or more tall whose foot runs into the ground grinds it away (`Level::grind`),
+/// losing `GRIND_BRAKE` of its spin each time.
+const GRIND_TALL: f32 = 12.0;
+const GRIND_BRAKE: f32 = 0.1;
+/// A blast that cuts a falling body breaks it into its connected groups, which fly apart at `KICK` m/s (less
+/// the bigger they are) and turn up to `KICK_SPIN` rad/s more; a group under `LEAST_FLYING` m³ is debris.
+const KICK: f32 = 4.0;
+const KICK_SPIN: f32 = 0.8;
+const LEAST_FLYING: f32 = 1.5;
+/// A free body lands where it reaches what is under it, or, after `FREE_GRACE` s of flight, where it runs
+/// `FREE_DEEP` m into the standing world.
+const FREE_GRACE: f32 = 0.3;
+const FREE_DEEP: f32 = 0.5;
+/// What a free body ran into fast is cut (`Level::smash`): at once up to `SMASH_MOST` m³, else the
+/// `SMASH_CUTS` biggest overlaps.
+const SMASH_MOST: f32 = 2500.0;
+const SMASH_CUTS: usize = 48;
 /// A wall or pillar higher than this (m) of a body that lands hard falls flat (`flat`).
 const FLAT_TALL: f32 = 1.2;
 /// A section of a building smaller than this as built (m²) is not checked.
 const LEAST_SECTION: f32 = 0.5;
 /// Chunk mesh rebuilds per frame.
 const REMESH_PER_FRAME: usize = 2;
-/// A body landing faster than this (m/s) punches into what it lands on (not the terrain).
+/// A body landing faster than this (m/s) punches into what it lands on (not the terrain): 0.1 m per m/s,
+/// times the root of 1 + its volume over `HEAVY` m³, 0.3 m to `PUNCH_MOST` m deep.
 const PUNCH: f32 = 7.0;
+const HEAVY: f32 = 100.0;
+const PUNCH_MOST: f32 = 6.0;
 /// A body landing this fast or faster is destroyed whole; slower at least 30 % of it.
 const SHATTER: f32 = 15.0;
 /// A body landing slower than this (m/s, a drop under half a metre) only settles: nothing of it breaks.
@@ -1056,6 +1327,9 @@ impl Level {
             crumbled: Vec::new(),
             despawn: Vec::new(),
             carves: 0,
+            cracks: 0,
+            crushes: 0,
+            broken: 0,
             full: Vec::new(),
             version: 0,
             gravity: FALL_G,
@@ -1135,6 +1409,7 @@ impl Level {
         self.carves += 1;
         self.note_full();
         self.cut(region, false, &mut out);
+        self.cut_bodies(&[region], (region.min + region.max) / 2.0, &mut out);
         out
     }
 
@@ -1156,10 +1431,395 @@ impl Level {
         }
         self.carves += 1;
         self.note_full();
-        for b in carve::ball(center, radius.min(50.0)) {
-            self.cut(b, false, &mut out);
+        let slabs = carve::ball(center, radius.min(50.0));
+        for b in &slabs {
+            self.cut(*b, false, &mut out);
         }
+        self.cut_bodies(&slabs, center, &mut out);
         out
+    }
+
+    /// A cut reaches the falling bodies too: each part is cut where a region meets it (in the body's own
+    /// frame: the region's bound there), the pieces cut away are debris; what is left breaks into its
+    /// connected groups, which fly free (`Free`) apart from `center` (`KICK`), turning (`KICK_SPIN`); a
+    /// tipping body's group at its pivot tips on, and it cracks at the blast's height (`crack`). A group under `LEAST_FLYING` m³ is debris, as is every one
+    /// beyond twice `BODY_CAP` bodies.
+    fn cut_bodies(&mut self, regions: &[Aabb], center: Vec3, out: &mut Carved) {
+        let Some(reach) = bound(regions.iter().copied()) else {
+            return;
+        };
+        let mut born: Vec<Body> = Vec::new();
+        for bi in 0..self.bodies.len() {
+            let body = &self.bodies[bi];
+            if !body.now().iter().any(|b| carve::overlap(b, &reach)) {
+                continue;
+            }
+            let pose = body.pose();
+            let inverse = pose.compute_affine().inverse();
+            let local: Vec<Aabb> = regions
+                .iter()
+                .map(|r| moved(r, |p| inverse.transform_point3(p)))
+                .collect();
+            // The world box of a piece of its frame: its size about where its center lies now.
+            let world = |x: &Aabb| {
+                let c = pose.transform_point((x.min + x.max) / 2.0);
+                let h = (x.max - x.min) / 2.0;
+                Aabb {
+                    min: c - h,
+                    max: c + h,
+                }
+            };
+            let mut cut = false;
+            let mut kept: Vec<(Aabb, Mat)> = Vec::new();
+            for &(b, m) in &body.parts {
+                let mut pieces = vec![b];
+                for r in &local {
+                    let mut next = Vec::new();
+                    for p in pieces {
+                        let Some(x) = carve::intersect(&p, r) else {
+                            next.push(p);
+                            continue;
+                        };
+                        cut = true;
+                        out.pieces.push((world(&x), m.index()));
+                        next.extend(
+                            carve::subtract(&p, r)
+                                .into_iter()
+                                .filter(|rest| !carve::sliver(rest, &b)),
+                        );
+                    }
+                    pieces = next;
+                }
+                kept.extend(pieces.into_iter().map(|p| (p, m)));
+            }
+            if !cut {
+                continue;
+            }
+            self.broken += 1;
+            let boxes: Vec<Aabb> = kept.iter().map(|k| k.0).collect();
+            let anchor: Vec<bool> = match body.tip {
+                Some(t) => boxes.iter().map(|b| b.min.y <= t.pivot.y + 0.5).collect(),
+                None => vec![false; boxes.len()],
+            };
+            let groups = carve::falling(&boxes, &anchor, 1, &[]);
+            let mut flies = vec![false; kept.len()];
+            let (axis, spin) = body.spin();
+            let mut fly = Vec::new();
+            for g in &groups {
+                let parts: Vec<(Aabb, Mat)> = g
+                    .iter()
+                    .map(|&k| {
+                        flies[k] = true;
+                        kept[k]
+                    })
+                    .collect();
+                let (c, volume) = mass_center(parts.iter().map(|p| &p.0));
+                let at = pose.transform_point(c);
+                if volume < LEAST_FLYING
+                    || self.bodies.len() + born.len() + fly.len() >= 2 * BODY_CAP
+                {
+                    out.pieces
+                        .extend(parts.iter().map(|(b, m)| (world(b), m.index())));
+                    continue;
+                }
+                let away = (at - center).normalize_or(Vec3::Y);
+                let vel = body.velocity(at) + away * KICK / (1.0 + volume / 100.0).sqrt();
+                // A level axis across the push, for a body that did not turn yet.
+                let across = if away.x.abs() >= away.z.abs() {
+                    Vec3::NEG_Z * away.x.signum()
+                } else {
+                    Vec3::X * away.z.signum()
+                };
+                let axis = if axis == Vec3::ZERO { across } else { axis };
+                fly.push((parts, vel, axis));
+            }
+            let left: Vec<(Aabb, Mat)> = kept
+                .iter()
+                .zip(&flies)
+                .filter(|(_, f)| !**f)
+                .map(|(k, _)| *k)
+                .collect();
+            for (parts, vel, axis) in fly {
+                let spin = spin + self.bits.range(-KICK_SPIN, KICK_SPIN);
+                born.push(Body::flying(parts, pose, vel, axis, spin));
+            }
+            let body = &mut self.bodies[bi];
+            body.parts = left;
+            if let Some(t) = &mut body.tip {
+                retip(t, &body.parts);
+            }
+            body.remesh(&mut self.despawn);
+            // A tipping body bends: a blast that holes it snaps it there (once; leaning `BEND_LEAN` rad or
+            // more, `CRACK_REST` m of it or more on both sides).
+            if let Some(t) = body.tip
+                && !body.folded
+                && t.angle >= BEND_LEAN
+            {
+                let at = inverse.transform_point3(center).y;
+                if at - t.pivot.y >= CRACK_REST && top_of(body) - at >= CRACK_REST {
+                    self.crack(bi, at, None);
+                }
+            }
+        }
+        let mut gone = Vec::new();
+        self.bodies.retain_mut(|b| {
+            if b.parts.is_empty() {
+                gone.extend(b.entity.take());
+                return false;
+            }
+            true
+        });
+        self.despawn.extend(gone);
+        self.bodies.extend(born);
+    }
+
+    /// A tipping body cracks at height `at` of its own frame: what lies above flies free, the rest tips on
+    /// (its mass center and arm worked out again). Cracked by itself the part above moves and turns as it did
+    /// (the rest, still pulled over, turns faster: it bends back); cracked on what it leans on at `hinge`, the
+    /// part above keeps the speed of its mass center but turns about the hinge, at rest there, so faster the
+    /// shorter it is (at most `FOLD_MOST` times): it folds over what stopped the rest. It cracks no more.
+    fn crack(&mut self, i: usize, at: f32, hinge: Option<Vec3>) {
+        let b = &mut self.bodies[i];
+        let Some(mut t) = b.tip else {
+            return;
+        };
+        let (upper, lower): (Vec<(Aabb, Mat)>, Vec<_>) = std::mem::take(&mut b.parts)
+            .into_iter()
+            .partition(|(p, _)| (p.min.y + p.max.y) / 2.0 > at);
+        if upper.is_empty() || lower.is_empty() {
+            b.parts = upper.into_iter().chain(lower).collect();
+            return;
+        }
+        b.folded = true;
+        self.cracks += 1;
+        let pose = t.transform(t.angle);
+        let (c, _) = mass_center(upper.iter().map(|p| &p.0));
+        let c = pose.transform_point(c);
+        let (axis, mut spin) = (t.world_axis(), t.spin);
+        let mut vel = t.velocity(c);
+        if let Some(q) = hinge {
+            let (r, d) = ((c - t.pivot).length(), (c - q).length().max(1.0));
+            spin *= (r / d).min(FOLD_MOST);
+            vel = (axis * spin).cross(c - q);
+        }
+        b.parts = lower;
+        retip(&mut t, &b.parts);
+        b.tip = Some(t);
+        b.remesh(&mut self.despawn);
+        self.bodies.push(Body::flying(upper, pose, vel, axis, spin));
+    }
+
+    /// A tipping body leans on a building at `q` (`h` m up its own frame from the pivot): it crushes it
+    /// there, cracks the first time when enough of it stands above (`CRACK_REST`) and loses some of its spin.
+    /// True when it is stuck: it breaks up where it is.
+    fn crush(&mut self, i: usize, q: Vec3, h: f32) -> bool {
+        let b = &mut self.bodies[i];
+        let Some(t) = b.tip else {
+            return false;
+        };
+        b.crush = CRUSH_COOL;
+        self.crushes += 1;
+        let speed = t.velocity(q).length();
+        let tall = b.parts.iter().map(|p| p.0.max.y).fold(f32::MIN, f32::max) - t.pivot.y;
+        let folded = b.folded;
+        let mut out = Carved::default();
+        self.note_full();
+        for piece in carve::ball(q, (CRUSH_SIZE + CRUSH_GROW * speed).min(CRUSH_MOST)) {
+            self.cut(piece, true, &mut out);
+        }
+        let mut pieces = out.pieces;
+        pieces.extend(out.props.into_iter().flatten());
+        self.crumbled.push(Crumbled { pieces, speed });
+        if !folded && h >= CRACK_REST && tall - h >= CRACK_REST.max(0.25 * tall) {
+            self.crack(i, t.pivot.y + h, Some(q));
+        }
+        let Some(t) = &mut self.bodies[i].tip else {
+            return false;
+        };
+        t.spin *= 1.0 - CRUSH_BRAKE;
+        t.spin < STUCK
+    }
+
+    /// A tall tipping body whose foot runs into the ground grinds it away: those parts break into debris
+    /// (every `CRUSH_COOL` s; in between it sinks into the ground unhindered) and it loses `GRIND_BRAKE` of its
+    /// spin. True when it is stuck or nothing is left above its foot: it breaks up where it is.
+    fn grind(&mut self, i: usize, hit: &[usize]) -> bool {
+        let b = &mut self.bodies[i];
+        let Some(t) = &mut b.tip else {
+            return true;
+        };
+        if b.crush > 0.0 {
+            return false;
+        }
+        b.crush = CRUSH_COOL;
+        t.spin *= 1.0 - GRIND_BRAKE;
+        let (speed, stuck) = (t.spin * t.arm, t.spin < STUCK);
+        let pose = t.transform(t.angle);
+        let mut pieces = Vec::new();
+        let mut k = 0;
+        b.parts.retain(|(p, m)| {
+            k += 1;
+            if !hit.contains(&(k - 1)) {
+                return true;
+            }
+            let c = pose.transform_point((p.min + p.max) / 2.0);
+            let h = (p.max - p.min) / 2.0;
+            pieces.push((
+                Aabb {
+                    min: c - h,
+                    max: c + h,
+                },
+                m.index(),
+            ));
+            false
+        });
+        let empty = b.parts.is_empty();
+        if let Some(t) = &mut b.tip {
+            retip(t, &b.parts);
+        }
+        b.remesh(&mut self.despawn);
+        self.crumbled.push(Crumbled { pieces, speed });
+        stuck || empty
+    }
+
+    /// A free body that ran fast into the standing world smashes what it ran into: the overlaps of its boxes
+    /// with it are cut (not the terrain) and thrown as debris; their bound at once when it is at most
+    /// `SMASH_MOST` m³, else the `SMASH_CUTS` biggest overlaps.
+    fn smash(&mut self, boxes: &[Aabb], speed: f32) {
+        let Some(bb) = bound(boxes.iter().copied()) else {
+            return;
+        };
+        let mut world = Vec::new();
+        self.standing_touching(&bb, &mut world);
+        let mut hits: Vec<Aabb> = boxes
+            .iter()
+            .flat_map(|b| world.iter().filter_map(|w| carve::intersect(b, w)))
+            .collect();
+        let Some(all) = bound(hits.iter().copied()) else {
+            return;
+        };
+        if carve::volume(&all) <= SMASH_MOST {
+            hits = vec![all];
+        } else {
+            hits.sort_by(|a, b| carve::volume(b).total_cmp(&carve::volume(a)));
+            hits.truncate(SMASH_CUTS);
+        }
+        let mut out = Carved::default();
+        self.note_full();
+        for r in hits {
+            self.cut(r, true, &mut out);
+        }
+        let mut pieces = out.pieces;
+        pieces.extend(out.props.into_iter().flatten());
+        self.crumbled.push(Crumbled { pieces, speed });
+    }
+
+    /// A body landing faster than `PUNCH` cuts into what it lands on (not the terrain) under its boxes `now`
+    /// that are within `reach` m of what is under them (`rests`): 0.1 m deep per m/s, deeper the heavier it is
+    /// (`HEAVY`), at most `PUNCH_MOST` m; one cut for the boxes over the same height. The pieces cut away.
+    fn punch(&mut self, body: &Body, now: &[Aabb], reach: f32) -> Vec<(Aabb, usize)> {
+        let speed = body.speed;
+        if speed <= PUNCH {
+            return Vec::new();
+        }
+        let (_, mass) = mass_center(body.parts.iter().map(|p| &p.0));
+        let depth = (0.1 * speed * (1.0 + mass / HEAVY).sqrt()).clamp(0.3, PUNCH_MOST);
+        let mut by_height: Vec<(f32, Aabb)> = Vec::new();
+        for (b, &rest) in now.iter().zip(&body.rests) {
+            if b.min.y - rest >= reach || rest < BEDROCK {
+                continue;
+            }
+            let hit = Aabb {
+                min: Vec3::new(b.min.x, rest - depth, b.min.z),
+                max: Vec3::new(b.max.x, rest, b.max.z),
+            };
+            match by_height.iter_mut().find(|(h, _)| (h - rest).abs() < 0.5) {
+                Some((_, r)) => *r = bound([*r, hit].into_iter()).unwrap_or(hit),
+                None => by_height.push((rest, hit)),
+            }
+        }
+        let mut out = Carved::default();
+        if by_height.is_empty() {
+            return Vec::new();
+        }
+        self.note_full();
+        for (_, r) in by_height {
+            self.cut(r, true, &mut out);
+        }
+        let mut pieces = out.pieces;
+        pieces.extend(out.props.into_iter().flatten());
+        pieces
+    }
+
+    /// A free body flies `dt`: gravity, its own turn. It lands where a box of it reaches what is under it
+    /// or, after `FREE_GRACE` s, where it runs `FREE_DEEP` m into the standing world: turned to the nearest
+    /// right angle (axis-aligned again) and lifted out of what it ran into. True when it is gone (landed, or
+    /// fell below the bedrock).
+    fn fly(&mut self, i: usize, dt: f32) -> bool {
+        let g = self.gravity;
+        let b = &mut self.bodies[i];
+        let Some(f) = &mut b.free else {
+            return false;
+        };
+        f.vel.y -= g * dt;
+        f.pos += f.vel * dt;
+        f.angle += f.spin * dt;
+        f.age += dt;
+        b.speed = f.vel.length();
+        let (age, low) = (f.age, f.pos.y);
+        if low < BEDROCK {
+            let body = self.bodies.remove(i);
+            self.despawn.extend(body.entity);
+            return true;
+        }
+        let rests = self.rests(&self.bodies[i]);
+        let b = &self.bodies[i];
+        let now = b.now();
+        let gap = now
+            .iter()
+            .zip(&rests)
+            .map(|(b, r)| b.min.y - r)
+            .fold(f32::MAX, f32::min);
+        let with_mats = |now: Vec<Aabb>, b: &Body| -> Vec<(Aabb, Mat)> {
+            now.into_iter()
+                .zip(&b.parts)
+                .map(|(x, (_, m))| (x, *m))
+                .collect()
+        };
+        let deep = age > FREE_GRACE && self.lift(&with_mats(now, b)) > FREE_DEEP;
+        if gap > 0.0 && !deep {
+            self.bodies[i].rests = rests;
+            return false;
+        }
+        let mut body = self.bodies.remove(i);
+        // Where and how it hit, before it lies down axis-aligned: what it ran into is smashed, what it came
+        // down on is punched under every box near it.
+        let now = body.now();
+        if deep && body.speed > PUNCH {
+            self.smash(&now, body.speed);
+        }
+        body.rests = rests;
+        let (_, mass) = mass_center(body.parts.iter().map(|p| &p.0));
+        let reach = (0.1 * body.speed * (1.0 + mass / HEAVY).sqrt()).clamp(0.3, PUNCH_MOST);
+        let pieces = self.punch(&body, &now, reach);
+        if !pieces.is_empty() {
+            let speed = body.speed;
+            self.crumbled.push(Crumbled { pieces, speed });
+        }
+        let q = std::f32::consts::FRAC_PI_2;
+        let mut turns = 0;
+        if let Some(f) = &mut body.free {
+            turns = (f.angle / q).round() as i32;
+            f.angle = turns as f32 * q;
+        }
+        let lift = self.lift(&with_mats(body.now(), &body));
+        if let Some(f) = &mut body.free {
+            f.pos.y += lift;
+        }
+        body.laid = turns % 2 != 0;
+        body.rests = self.rests(&body);
+        self.land(body);
+        true
     }
 
     /// Cuts `region` out of every part it overlaps: the part is replaced by what remains of it (`carve::
@@ -1393,6 +2053,9 @@ impl Level {
             tip,
             turn: Transform::IDENTITY,
             laid: false,
+            free: None,
+            crush: 0.0,
+            folded: false,
         };
         if self.bodies.len() < BODY_CAP {
             self.bodies.push(body);
@@ -1489,33 +2152,36 @@ impl Level {
         lift.min(bb.max.y - bb.min.y + TIP_TALL)
     }
 
-    /// A tipping body runs into the ground (what it meets of buildings it crushes on its way): a point of its
-    /// boxes past the edge (their corners and every `TIP_SAMPLE` m along their sides, turned exactly) inside
-    /// a terrain box (5 cm in). Points behind the edge only rise.
-    fn tip_hits(&self, i: usize) -> bool {
+    /// What a tipping body runs into: the ground (a terrain box, 5 cm in), and of the buildings (standing
+    /// parts, not rubble) the point nearest its pivot along it (the world point and its height over the pivot
+    /// in its own frame). Points of its boxes past the edge are checked (their corners and every `TIP_SAMPLE`
+    /// m along their sides, turned exactly); points behind the edge only rise.
+    fn tip_contact(&self, i: usize) -> Meets {
+        let mut meets = Meets::default();
         let body = &self.bodies[i];
         let Some(t) = body.tip else {
-            return false;
+            return meets;
         };
         let Some(bb) = bound(body.now().into_iter()) else {
-            return false;
+            return meets;
         };
         let (a, z) = (chunk_of(bb.min), chunk_of(bb.max));
         let mut world = Vec::new();
+        let mut ground = Vec::new();
         for x in a.x..=z.x {
             for y in a.y..=z.y {
                 if let Some(ch) = self.chunks.get(&IVec2::new(x, y)) {
-                    world.extend(
-                        ch.parts
-                            .iter()
-                            .filter(|p| p.ground && carve::overlap(&p.b, &bb))
-                            .map(|p| p.b),
-                    );
+                    for p in &ch.parts {
+                        if !p.rubble && carve::overlap(&p.b, &bb) {
+                            world.push(p.b);
+                            ground.push(p.ground);
+                        }
+                    }
                 }
             }
         }
         if world.is_empty() {
-            return false;
+            return meets;
         }
         let mut grid = carve::Grid::new(&world);
         let mut near = Vec::new();
@@ -1526,7 +2192,7 @@ impl Level {
             (0..=n).map(move |k| lo + (hi - lo) * k as f32 / n as f32)
         };
         let inset = Vec3::splat(0.05);
-        for (b, _) in &body.parts {
+        for (k, (b, _)) in body.parts.iter().enumerate() {
             if (b.max[t.axis] - t.pivot[t.axis]) * t.sign <= 0.0 {
                 continue;
             }
@@ -1542,23 +2208,43 @@ impl Level {
                         p.y = y;
                         let q = tf.transform_point(p);
                         grid.near(&Aabb { min: q, max: q }, &mut near);
-                        if near.iter().any(|&j| {
+                        for &j in &near {
                             let w = &world[j as usize];
-                            q.cmpgt(w.min + inset).all() && q.cmplt(w.max - inset).all()
-                        }) {
-                            return true;
+                            if !(q.cmpgt(w.min + inset).all() && q.cmplt(w.max - inset).all()) {
+                                continue;
+                            }
+                            let h = p.y - t.pivot.y;
+                            if ground[j as usize] {
+                                meets.ground = true;
+                                if meets.grind.last() != Some(&k) {
+                                    meets.grind.push(k);
+                                }
+                            } else if meets.building.is_none_or(|(_, best)| h < best) {
+                                meets.building = Some((q, h));
+                            }
                         }
                     }
                 }
             }
         }
-        false
+        meets
     }
 
     /// The falling bodies move `dt` under gravity; one that reaches what is under it lands.
     fn fall(&mut self, dt: f32) {
         let mut i = 0;
         while i < self.bodies.len() {
+            if self.bodies[i].parts.is_empty() {
+                let body = self.bodies.remove(i);
+                self.despawn.extend(body.entity);
+                continue;
+            }
+            if self.bodies[i].free.is_some() {
+                if !self.fly(i, dt) {
+                    i += 1;
+                }
+                continue;
+            }
             // Tipping: gravity on the mass center turns it faster as it leans further; on its side it falls
             // as any.
             let g = self.gravity;
@@ -1568,10 +2254,34 @@ impl Level {
                 t.spin += 0.75 * g * lean / t.arm * dt;
                 t.angle += t.spin * dt;
                 b.speed = t.spin * t.arm;
-                let angle = t.angle;
-                if angle < std::f32::consts::FRAC_PI_4 && self.tip_hits(i) {
-                    // It leans onto the ground early: it breaks up where it is (a hard landing, at least
-                    // `TIP_BREAK` m/s), leaning as it is.
+                b.crush -= dt;
+                let (angle, pivot) = (t.angle, t.pivot);
+                // A very tall one cracks at its middle as it leans.
+                if !b.folded && angle >= CRACK_LEAN {
+                    let top = b.parts.iter().map(|p| p.0.max.y).fold(f32::MIN, f32::max);
+                    if top - pivot.y >= CRACK_TALL {
+                        self.crack(i, (pivot.y + top) / 2.0, None);
+                    }
+                }
+                let meets = if angle < std::f32::consts::FRAC_PI_2 {
+                    self.tip_contact(i)
+                } else {
+                    Meets::default()
+                };
+                // Leaning onto the ground early: a tall one grinds its foot away and tips on, another breaks
+                // up; stuck in a building it crushes it breaks up too.
+                let mut broke = angle < std::f32::consts::FRAC_PI_4 && meets.ground;
+                if broke && top_of(&self.bodies[i]) - pivot.y >= GRIND_TALL {
+                    broke = self.grind(i, &meets.grind);
+                }
+                if !broke
+                    && let Some((q, h)) = meets.building
+                    && self.bodies[i].crush <= 0.0
+                {
+                    broke = self.crush(i, q, h);
+                }
+                if broke {
+                    // It breaks up where it is (a hard landing, at least `TIP_BREAK` m/s), leaning as it is.
                     let b = &mut self.bodies[i];
                     if let Some(t) = b.tip.take() {
                         b.turn = t.transform(angle);
@@ -1619,7 +2329,7 @@ impl Level {
         for b in &self.bodies {
             let start = self.moving.len();
             self.moving.extend(b.now());
-            self.falls.push((start..self.moving.len(), b.speed));
+            self.falls.push((start..self.moving.len(), b.motion()));
         }
     }
 
@@ -1637,29 +2347,13 @@ impl Level {
         } else {
             (0.3 + 0.7 * (speed / SHATTER).powi(2)).clamp(0.3, 1.0)
         };
-        let depth = (0.1 * speed).clamp(0.3, 1.5);
         let mut debris = Vec::new();
         let now = body.now();
-        let mut impact: Option<Aabb> = None;
-        if speed > PUNCH {
-            for (b, rest) in now.iter().zip(&body.rests) {
-                if b.min.y - rest < 0.02 {
-                    let hit = Aabb {
-                        min: Vec3::new(b.min.x, rest - depth, b.min.z),
-                        max: Vec3::new(b.max.x, *rest, b.max.z),
-                    };
-                    impact = bound(impact.into_iter().chain([hit]));
-                }
-            }
-        }
         // The impact before the rubble lies down: it cuts what was hit, never the rubble, which then lies on
         // what is left.
-        if let Some(r) = impact {
-            let mut out = Carved::default();
-            self.note_full();
-            self.cut(r, true, &mut out);
-            debris.extend(out.pieces);
-            debris.extend(out.props.into_iter().flatten());
+        let hit = self.punch(&body, &now, 0.02);
+        if !hit.is_empty() {
+            debris.extend(hit);
             body.rests = self.rests(&body);
         }
         let mut kept = Vec::new();
@@ -1685,6 +2379,9 @@ impl Level {
                 tip: None,
                 turn: Transform::IDENTITY,
                 laid: false,
+                free: None,
+                crush: 0.0,
+                folded: false,
             };
             let rests = self.rests(&lying);
             kept = lying
@@ -1738,16 +2435,21 @@ impl Level {
         });
     }
 
-    /// The falling bodies now: their boxes and speed (m/s, down), for what they hit (the blasts' module).
-    pub(crate) fn falling(&self) -> impl Iterator<Item = (&[Aabb], f32)> {
+    /// The falling bodies now: their boxes and how they move, for what they hit (the blasts' module).
+    pub(crate) fn falling(&self) -> impl Iterator<Item = (&[Aabb], Motion)> {
         self.falls
             .iter()
-            .map(|(r, s)| (&self.moving[r.clone()], *s))
+            .map(|(r, m)| (&self.moving[r.clone()], *m))
     }
 
     /// How many bodies fall now.
     pub(crate) fn falling_count(&self) -> usize {
         self.bodies.len()
+    }
+
+    /// How many of them fly free (broken off or blasted apart).
+    pub(crate) fn flying_count(&self) -> usize {
+        self.bodies.iter().filter(|b| b.free.is_some()).count()
     }
 
     /// How many parts the loaded chunks have.
@@ -1966,6 +2668,26 @@ impl Level {
 
     /// Nearest level box the ray `o + t * dir` hits within `max` (the chunks around `o`): distance and face normal.
     pub fn raycast(&self, o: Vec3, dir: Vec3, max: f32) -> Option<(f32, Vec3)> {
+        self.ray(o, dir, max, true)
+    }
+
+    /// As `raycast`, but only what stands: the falling bodies are no ground to rest on.
+    pub(crate) fn raycast_still(&self, o: Vec3, dir: Vec3, max: f32) -> Option<(f32, Vec3)> {
+        self.ray(o, dir, max, false)
+    }
+
+    /// The bounds of the falling bodies now (grown by `margin`): what stands or lies there may lose its ground.
+    pub(crate) fn falling_zones(&self, margin: f32) -> Vec<Aabb> {
+        self.falling()
+            .filter_map(|(parts, _)| bound(parts.iter().copied()))
+            .map(|b| Aabb {
+                min: b.min - margin,
+                max: b.max + margin,
+            })
+            .collect()
+    }
+
+    fn ray(&self, o: Vec3, dir: Vec3, max: f32, moving: bool) -> Option<(f32, Vec3)> {
         let end = o + dir * max;
         let region = Aabb {
             min: o.min(end),
@@ -1983,9 +2705,11 @@ impl Level {
         for ch in self.around(o) {
             ch.query(&region, &mut take);
         }
-        self.moving.iter().for_each(|bx| {
-            take(bx);
-        });
+        if moving {
+            self.moving.iter().for_each(|bx| {
+                take(bx);
+            });
+        }
         best
     }
 
@@ -2323,6 +3047,9 @@ pub(crate) struct Palette {
     /// The outdoor materials of each other climate (`Climate::OTHERS` order): a tinted copy where the climate
     /// tints the material (`climate_color`), else the shared one.
     climates: Vec<Vec<Handle<StandardMaterial>>>,
+    /// The kinds of leaves (`LEAF_KINDS`) of the normal climate, then of each other climate (tinted like its
+    /// own leaves); the first kind is the climate's own leaves material.
+    leaves: Vec<Vec<Handle<StandardMaterial>>>,
 }
 
 impl Palette {
@@ -2332,6 +3059,12 @@ impl Palette {
             Some(i) => &self.climates[i],
             None => &self.mats,
         }
+    }
+
+    /// A kind of leaves (`LEAF_KINDS`) in a climate.
+    fn leaves(&self, climate: Climate, kind: usize) -> Handle<StandardMaterial> {
+        let kinds = &self.leaves[climate.index().map_or(0, |i| i + 1)];
+        kinds[kind.min(kinds.len() - 1)].clone()
     }
 
     /// The shared material of a material index (a carved piece's, for its debris); out of range: stone.
@@ -2437,7 +3170,7 @@ fn setup_palette(
         })
         .collect();
     // Each other climate's outdoor materials: tinted copies of those it tints.
-    let climates = Climate::OTHERS
+    let climates: Vec<Vec<Handle<StandardMaterial>>> = Climate::OTHERS
         .iter()
         .map(|&climate| {
             mats.iter()
@@ -2455,6 +3188,30 @@ fn setup_palette(
                 .collect()
         })
         .collect();
+    // The kinds of leaves of every climate: copies of its leaves in each kind's colour, tinted like them.
+    let leaves_of = |own: &Handle<StandardMaterial>,
+                     climate: Option<Climate>,
+                     materials: &mut Assets<StandardMaterial>| {
+        let mut kinds = vec![own.clone()];
+        for c in &LEAF_KINDS[1..] {
+            let mut mat = materials.get(own).expect("material just added").clone();
+            let color = Color::srgb(c[0], c[1], c[2]);
+            mat.base_color = climate
+                .and_then(|climate| climate_color(Mat::Leaves.index(), color, climate))
+                .unwrap_or(color);
+            kinds.push(materials.add(mat));
+        }
+        kinds
+    };
+    let mut leaf_kinds = vec![leaves_of(&mats[Mat::Leaves.index()], None, &mut materials)];
+    for (i, &climate) in Climate::OTHERS.iter().enumerate() {
+        let own: &Vec<Handle<StandardMaterial>> = &climates[i];
+        leaf_kinds.push(leaves_of(
+            &own[Mat::Leaves.index()],
+            Some(climate),
+            &mut materials,
+        ));
+    }
     let crazy = [
         (0.85, 0.2, 0.15),
         (0.55, 0.25, 0.75),
@@ -2482,6 +3239,7 @@ fn setup_palette(
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         crazy,
         climates,
+        leaves: leaf_kinds,
     });
 }
 
@@ -2619,25 +3377,34 @@ fn stream(
         mesh_chunk(&mut chunk, ALL_MATS, commands, meshes, palette);
         let mats = palette.outdoor(chunk.climate);
         for prop in props {
+            let leaves = palette.leaves(chunk.climate, prop.leaf);
+            let mut crowns = Vec::new();
             let children: Vec<Entity> = prop
                 .parts
                 .iter()
                 .map(|(b, mat)| {
-                    commands
+                    let leafy = matches!(mat, Mat::Leaves);
+                    let material = if leafy {
+                        leaves.clone()
+                    } else {
+                        mats[mat.index()].clone()
+                    };
+                    let e = commands
                         .spawn((
                             Mesh3d(palette.cube.clone()),
-                            MeshMaterial3d(mats[mat.index()].clone()),
+                            MeshMaterial3d(material),
                             Transform::from_translation((b.min + b.max) / 2.0)
                                 .with_scale(b.max - b.min),
                         ))
-                        .id()
+                        .id();
+                    if leafy {
+                        crowns.push(e);
+                    }
+                    e
                 })
                 .collect();
             let boxes: Vec<Aabb> = prop.parts.iter().map(|(b, _)| *b).collect();
-            let reach = boxes
-                .iter()
-                .map(|b| b.min.xz().abs().max(b.max.xz().abs()).max_element())
-                .fold(0.0, f32::max);
+            let reach = reach_of(&prop.parts);
             let world: Vec<(Aabb, usize)> = prop
                 .parts
                 .iter()
@@ -2657,7 +3424,8 @@ fn stream(
                         boxes,
                         children: children.clone(),
                         reach,
-                        leaves: mats[Mat::Leaves.index()].clone(),
+                        crowns,
+                        leaves,
                     },
                     LevelPart,
                 ))
@@ -2895,14 +3663,16 @@ pub(crate) struct PropState {
     children: Vec<Entity>,
     /// How far its boxes reach from its origin on the ground plan, before its transform.
     reach: f32,
-    /// Its crown's own material (its district's leaves), which a crown goes back to.
+    /// Its leafy parts (a tree's crowns, a bush; none for a bench).
+    crowns: Vec<Entity>,
+    /// Its leaves' own material (its kind of leaves in its district), which a crown goes back to.
     leaves: Handle<StandardMaterial>,
 }
 
 impl PropState {
-    /// Whether it is a tree (a trunk and a crown; a bench has one part).
+    /// Whether it is a tree (it has leaves; a bench has none).
     pub(crate) fn is_tree(&self) -> bool {
-        crown(self).is_some()
+        !self.crowns.is_empty()
     }
 }
 
@@ -2910,6 +3680,53 @@ impl PropState {
 /// and change size).
 #[derive(Resource)]
 pub struct PropBoxes(pub Vec<Aabb>);
+
+/// The trunks of the loaded trees (world boxes), cover for the other players (`rivals`); gathered every
+/// `TRUNKS_EVERY` s.
+#[derive(Resource, Default)]
+pub(crate) struct TreeTrunks {
+    pub(crate) boxes: Vec<Aabb>,
+    wait: f32,
+}
+
+const TRUNKS_EVERY: f32 = 0.5;
+
+impl TreeTrunks {
+    /// Whether a trunk is in the way from `a` to `b`.
+    pub(crate) fn blocked(&self, a: Vec3, b: Vec3) -> bool {
+        let d = b - a;
+        self.boxes.iter().any(|t| segment_hits(a, d, t))
+    }
+}
+
+fn tree_trunks(
+    time: Res<Time>,
+    props: Query<(&PropState, &Transform)>,
+    mut out: ResMut<TreeTrunks>,
+) {
+    out.wait -= time.delta_secs();
+    if out.wait > 0.0 {
+        return;
+    }
+    out.wait = TRUNKS_EVERY;
+    out.boxes = props
+        .iter()
+        .filter(|(prop, _)| prop.is_tree())
+        .filter_map(|(prop, tf)| {
+            let b = prop.boxes.first()?;
+            let (min, max) = (0..8)
+                .map(|i| {
+                    tf.transform_point(Vec3::new(
+                        if i & 1 == 0 { b.min.x } else { b.max.x },
+                        if i & 2 == 0 { b.min.y } else { b.max.y },
+                        if i & 4 == 0 { b.min.z } else { b.max.z },
+                    ))
+                })
+                .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), c| (lo.min(c), hi.max(c)));
+            Some(Aabb { min, max })
+        })
+        .collect();
+}
 
 pub(crate) fn prop_boxes(
     props: Query<(&PropState, &Transform)>,
@@ -2959,11 +3776,6 @@ impl Default for TreeLook {
     }
 }
 
-/// The crown of a tree prop (trees have a trunk and a crown, benches one part).
-fn crown(prop: &PropState) -> Option<Entity> {
-    (prop.children.len() == 2).then(|| prop.children[1])
-}
-
 /// Paints every crown in the commanded colour (or back to the leaves material) when it changed, and new
 /// crowns (fresh chunks) whenever a colour is set.
 fn tree_look(
@@ -2995,11 +3807,11 @@ fn tree_look(
         return;
     };
     for prop in targets {
-        if let Some(c) = crown(prop)
-            && let Ok(mut m) = materials.get_mut(c)
-        {
-            // Back to its district's leaves when no colour is set.
-            m.0 = handle.clone().unwrap_or_else(|| prop.leaves.clone());
+        for &c in &prop.crowns {
+            if let Ok(mut m) = materials.get_mut(c) {
+                // Back to its own leaves when no colour is set.
+                m.0 = handle.clone().unwrap_or_else(|| prop.leaves.clone());
+            }
         }
     }
     look.dirty = false;
@@ -3047,7 +3859,7 @@ fn haunt(
             2 => tf.rotate_y(rng.range(0.5, 2.5)),
             _ => {
                 let child = prop.children[rng.below(prop.children.len() as u32) as usize];
-                let painted = look.color.is_some() && crown(prop) == Some(child);
+                let painted = look.color.is_some() && prop.crowns.contains(&child);
                 if !painted && let Ok(mut m) = materials.get_mut(child) {
                     m.0 = palette.crazy[rng.below(palette.crazy.len() as u32) as usize].clone();
                 }
@@ -3314,6 +4126,28 @@ const ROOF_FORM_SIDE: f32 = 1.2;
 /// An annex built against one side of a building's core (`side` as in `Gap`): one open room per floor,
 /// windows, a street door on its far wall, a door into the core on every floor and one from the core out
 /// onto its roof when the core is higher.
+/// A building's balconies: which window columns have one (`has`), how deep they are and their railing.
+#[derive(Clone, Copy, Default)]
+struct Balconies {
+    seed: u64,
+    /// The share of the window columns with a balcony.
+    columns: f32,
+    depth: f32,
+    /// A parapet in the wall's material, else a thin metal railing.
+    solid: bool,
+}
+
+impl Balconies {
+    /// Whether this window column of a side has balconies (the same on every floor: they stack).
+    fn has(&self, side: u32, column: i32) -> bool {
+        let key = u64::from(side) << 32 | u64::from(column as u32);
+        Rng(self.seed ^ key.wrapping_mul(0xD6E8_FEB8_6659_FD93)).unit() < self.columns
+    }
+}
+
+/// How far a balcony reaches out from its wall, the least and the most (m).
+const BALCONY_DEPTH: (f32, f32) = (1.0, 1.5);
+
 struct Wing {
     side: u32,
     x0: f32,
@@ -3427,10 +4261,194 @@ fn walkable(roof: Roof) -> bool {
 }
 
 /// A movable object (tree, bench): its own entity, so it can change while the player looks away.
-/// Part boxes are relative to `base`.
+/// Part boxes are relative to `base`; a tree's leaves take its kind of leaves (`leaf`, `LEAF_KINDS`).
 struct Prop {
     base: Vec3,
     parts: Vec<(Aabb, Mat)>,
+    leaf: usize,
+}
+
+impl Prop {
+    /// Whether it is a tree (it has leaves; a bench has none).
+    #[cfg(test)]
+    fn is_tree(&self) -> bool {
+        self.parts.iter().any(|(_, m)| matches!(m, Mat::Leaves))
+    }
+
+    /// The top of its highest part over its foot.
+    #[cfg(test)]
+    fn top(&self) -> f32 {
+        self.parts.iter().map(|(b, _)| b.max.y).fold(0.0, f32::max)
+    }
+}
+
+/// The forms a park's tree takes (`tree`), by share (`roll`): a bush, a round crown (some with a smaller one on
+/// top), a column (a poplar), a pine of stacked layers that narrow upwards, an umbrella (a wide flat crown on a
+/// tall trunk) and, rarely, a mega tree of two crowns three times as big.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TreeForm {
+    Bush,
+    Round,
+    Column,
+    Pine,
+    Umbrella,
+    Mega,
+}
+
+impl TreeForm {
+    const ALL: [TreeForm; 6] = [
+        TreeForm::Bush,
+        TreeForm::Round,
+        TreeForm::Column,
+        TreeForm::Pine,
+        TreeForm::Umbrella,
+        TreeForm::Mega,
+    ];
+
+    /// The form of a roll in 0..1: a bush 22 %, round 30 %, a column 12 %, a pine 17 %, an umbrella 13 %, a
+    /// mega tree 6 %.
+    fn roll(u: f32) -> TreeForm {
+        const UPTO: [f32; 5] = [0.22, 0.52, 0.64, 0.81, 0.94];
+        let i = UPTO.iter().position(|&t| u < t).unwrap_or(5);
+        TreeForm::ALL[i]
+    }
+}
+
+/// The parts of a tree of a form at its foot, `size` times as big as designed and each tree a little bigger or
+/// smaller (0.75-1.3, a mega tree only bigger): its trunk first (none for a bush), then its leaves. As
+/// designed a bush is 0.4-2.3 m high, a round tree, a column, a pine or an umbrella 2-11 m, a mega tree
+/// 10-25 m.
+fn tree(form: TreeForm, rng: &mut Rng, size: f32) -> Vec<(Aabb, Mat)> {
+    let s = size * rng.range(if form == TreeForm::Mega { 1.0 } else { 0.75 }, 1.3);
+    let bx = |hx: f32, hz: f32, y0: f32, y1: f32, off: Vec2| Aabb {
+        min: Vec3::new(off.x - hx, y0, off.y - hz) * s,
+        max: Vec3::new(off.x + hx, y1, off.y + hz) * s,
+    };
+    let trunk = |t: f32, h: f32| (bx(t, t, 0.0, h, Vec2::ZERO), Mat::Trunk);
+    let mut parts = Vec::new();
+    match form {
+        TreeForm::Bush => {
+            let (hx, hz, h) = (
+                rng.range(0.5, 1.2),
+                rng.range(0.5, 1.2),
+                rng.range(0.5, 1.3),
+            );
+            parts.push((bx(hx, hz, 0.0, h, Vec2::ZERO), Mat::Leaves));
+            if rng.chance(0.45) {
+                let off = Vec2::new(rng.range(-0.5, 0.5), rng.range(-0.5, 0.5));
+                let top = h + rng.range(0.2, 0.5);
+                parts.push((bx(hx * 0.6, hz * 0.6, 0.0, top, off), Mat::Leaves));
+            }
+        }
+        TreeForm::Round => {
+            let h = rng.range(1.6, 3.0);
+            parts.push(trunk(rng.range(0.15, 0.25), h));
+            let rx = rng.range(1.0, 1.9);
+            let rz = rx * rng.range(0.8, 1.2);
+            let ch = rx * rng.range(1.2, 1.9);
+            parts.push((bx(rx, rz, h, h + ch, Vec2::ZERO), Mat::Leaves));
+            if rng.chance(0.35) {
+                let top = (h + ch * 0.8, h + ch * 1.3);
+                parts.push((
+                    bx(rx * 0.6, rz * 0.6, top.0, top.1, Vec2::ZERO),
+                    Mat::Leaves,
+                ));
+            }
+        }
+        TreeForm::Column => {
+            let h = rng.range(0.6, 1.4);
+            parts.push(trunk(rng.range(0.12, 0.18), h));
+            let r = rng.range(0.45, 0.8);
+            let top = h + rng.range(3.5, 7.0);
+            parts.push((bx(r, r, h, top, Vec2::ZERO), Mat::Leaves));
+        }
+        TreeForm::Pine => {
+            let h = rng.range(0.8, 1.8);
+            parts.push(trunk(rng.range(0.15, 0.25), h));
+            let layers = if rng.chance(0.3) { 4 } else { 3 };
+            let lh = rng.range(1.0, 1.6);
+            let (mut r, mut y) = (rng.range(1.4, 2.2), h);
+            for _ in 0..layers {
+                parts.push((bx(r, r, y, y + lh, Vec2::ZERO), Mat::Leaves));
+                y += lh * 0.85;
+                r = (r * 0.68).max(0.3);
+            }
+        }
+        TreeForm::Umbrella => {
+            let h = rng.range(3.0, 4.5);
+            parts.push(trunk(rng.range(0.18, 0.28), h));
+            let rx = rng.range(2.0, 3.0);
+            let rz = rx * rng.range(0.8, 1.2);
+            let top = h + rng.range(0.7, 1.2);
+            parts.push((bx(rx, rz, h, top, Vec2::ZERO), Mat::Leaves));
+        }
+        TreeForm::Mega => {
+            let k = rng.range(2.8, 3.6);
+            let h = rng.range(1.8, 2.4) * k;
+            parts.push(trunk(rng.range(0.18, 0.25) * k, h));
+            let rx = rng.range(1.3, 1.6) * k;
+            let rz = rx * rng.range(0.85, 1.15);
+            let ch = rx * rng.range(0.9, 1.2);
+            parts.push((bx(rx, rz, h, h + ch, Vec2::ZERO), Mat::Leaves));
+            let top = (h + ch * 0.85, h + ch * 1.5);
+            parts.push((
+                bx(rx * 0.6, rz * 0.6, top.0, top.1, Vec2::ZERO),
+                Mat::Leaves,
+            ));
+        }
+    }
+    parts
+}
+
+/// How far a prop's parts reach from its foot on the ground plan.
+fn reach_of(parts: &[(Aabb, Mat)]) -> f32 {
+    parts
+        .iter()
+        .map(|(b, _)| b.min.xz().abs().max(b.max.xz().abs()).max_element())
+        .fold(0.0, f32::max)
+}
+
+/// The kinds of leaves (`Palette::leaves`): the district's own, dark, light, blue-green, olive, golden,
+/// autumn orange, crimson, pink and white blossom, copper purple (sRGB; the district's climate tints them like
+/// its own leaves).
+const LEAF_KINDS: [[f32; 3]; 11] = [
+    [0.32, 0.56, 0.26],
+    [0.18, 0.4, 0.17],
+    [0.48, 0.7, 0.28],
+    [0.2, 0.5, 0.4],
+    [0.45, 0.5, 0.2],
+    [0.8, 0.68, 0.2],
+    [0.82, 0.38, 0.14],
+    [0.66, 0.16, 0.16],
+    [0.93, 0.62, 0.74],
+    [0.96, 0.86, 0.9],
+    [0.46, 0.24, 0.5],
+];
+
+/// How often each kind of leaves grows (by `LEAF_KINDS`): three in four green, the rest autumn colours,
+/// blossom or copper.
+const LEAF_SHARES: [f32; 11] = [
+    0.22, 0.18, 0.14, 0.1, 0.09, 0.06, 0.06, 0.04, 0.05, 0.03, 0.03,
+];
+
+/// The kind of leaves of a roll in 0..1 for a tree of a form: a pine or a column mostly dark or blue-green,
+/// else one of the greens or golden (a larch), never blossom.
+fn leaf_kind(form: TreeForm, u: f32, v: f32) -> usize {
+    if matches!(form, TreeForm::Pine | TreeForm::Column) {
+        return match v {
+            v if v < 0.4 => 1,
+            v if v < 0.6 => 3,
+            _ => ((u * 6.0) as usize).min(5),
+        };
+    }
+    let mut sum = 0.0;
+    for (i, share) in LEAF_SHARES.iter().enumerate() {
+        sum += share;
+        if u < sum {
+            return i;
+        }
+    }
+    0
 }
 
 /// Random character of a chunk: share of buildings and plazas (the rest are parks), floor count range,
@@ -4642,6 +5660,7 @@ impl Builder {
         // The north-east corner of floor k (the roof level has the top floor's).
         let tier = |k: u32| bl.tiers[k.min(bl.floors - 1) as usize];
         let (tx1, tz1) = tier(bl.floors);
+        let balconies = self.balcony_plan(bl);
         self.building_rooms(bl, e);
         // Cover spots outside: at each corner on the terrace, pressed to one of the two walls right at the
         // edge (peeking around it; escapes: around the corner 1.5 m along the other wall, or 1.8 m back along
@@ -4736,12 +5755,44 @@ impl Builder {
                             .find(|c| (c - m).abs() > 1.5);
                         doors.extend(c.map(|c| self.door(c)));
                     }
-                    let ops = if roof {
+                    let mut ops = if roof {
                         doors.sort_by(|a, b| a.c.total_cmp(&b.c));
                         doors
                     } else {
                         self.openings(u0, u1, doors, bunker)
                     };
+                    // Balconies: in the window columns the building rolled, from the first floor up, on a
+                    // side with no wing or passage and no terrace under it; the window becomes a door.
+                    let out_face = [z0, cz1, x0, cx1][side as usize];
+                    let under_same = match side {
+                        1 => tier(k.saturating_sub(1)).1 == cz1,
+                        3 => tier(k.saturating_sub(1)).0 == cx1,
+                        _ => true,
+                    };
+                    let mut balconies_here = Vec::new();
+                    if let Some(plan) = balconies
+                        && !roof
+                        && k > 0
+                        && k < bl.broken
+                        && under_same
+                        && !bl.wings.iter().any(|w| w.side == side)
+                        && !bl.gaps.iter().any(|g| g.side == side)
+                    {
+                        for o in ops.iter_mut().filter(|o| o.bottom > 0.0) {
+                            let stairwell = match side {
+                                0 => o.c < sx1 + 1.0,
+                                2 => o.c < sz1 + 1.0,
+                                _ => false,
+                            };
+                            let column = ((o.c - u0 - 2.0) / 3.0).round() as i32;
+                            if stairwell || !plan.has(side, column) {
+                                continue;
+                            }
+                            o.bottom = 0.0;
+                            o.top = o.top.max(2.2);
+                            balconies_here.push((o.c, o.w));
+                        }
+                    }
                     // Cover spots: 0.35 m inside the windows of every floor (close to the glass, in the
                     // light from the window), away from the stairwell; escapes: a step to either side behind
                     // the wall, or 1.8 m deeper into the room.
@@ -4797,6 +5848,17 @@ impl Builder {
                         );
                     } else {
                         self.wall(along_x, u0, u1, v, y, h, T, &ops, bl.wall);
+                    }
+                    for (c, w) in balconies_here {
+                        self.balcony(
+                            side,
+                            out_face,
+                            c,
+                            w,
+                            y,
+                            balconies.unwrap_or_default(),
+                            bl.wall,
+                        );
                     }
                 }
             }
@@ -4883,6 +5945,67 @@ impl Builder {
             r if self.roof_form(bl, top, (tx1, tz1)) => r,
             _ => Roof::Flat,
         }
+    }
+
+    /// Whether and how a building has balconies (`Balconies`): none on bunkers and ruins or with the form's
+    /// share at 0 (then nothing is rolled, so the classic city keeps its numbers). Some buildings have none
+    /// (fewer the higher the share), the others about the share of their window columns, give or take 40 %.
+    fn balcony_plan(&mut self, bl: &Building) -> Option<Balconies> {
+        let share = self.city.form.balconies();
+        if share <= 0.0 || matches!(bl.style, Style::Bunker | Style::Ruin) {
+            return None;
+        }
+        let none = (1.0 - share) * 0.45;
+        let seed = self.rng.next();
+        let skip = self.rng.chance(none);
+        let columns = (share * self.rng.range(0.6, 1.4) / (1.0 - none)).min(1.0);
+        let depth = self.rng.range(BALCONY_DEPTH.0, BALCONY_DEPTH.1);
+        let solid = self.rng.chance(0.5);
+        (!skip).then_some(Balconies {
+            seed,
+            columns,
+            depth,
+            solid,
+        })
+    }
+
+    /// A balcony in front of the door at `c` (`w` wide) on `side` (outer face at `face`) of the floor at `y`:
+    /// a slab out from the wall and a railing 1 m high round it, a wall-coloured parapet or a thin metal one.
+    #[allow(clippy::too_many_arguments)]
+    fn balcony(
+        &mut self,
+        side: u32,
+        face: f32,
+        c: f32,
+        w: f32,
+        y: f32,
+        plan: Balconies,
+        wall: Mat,
+    ) {
+        let out = if side.is_multiple_of(2) { -1.0 } else { 1.0 };
+        let half = ((w + 0.6) / 2.0).min(1.45);
+        let (rail, mat) = if plan.solid {
+            (0.12, wall)
+        } else {
+            // As thick as the stair railings: thinner ones would not hold on to the wall (`carve::CONTACT`).
+            (0.08, Mat::Metal)
+        };
+        let d = plan.depth;
+        // (along the wall, out from it, up) -> a box.
+        let mut put = |(a0, a1): (f32, f32), (n0, n1): (f32, f32), (y0, y1): (f32, f32), m: Mat| {
+            let (n0, n1) = (face + out * n0, face + out * n1);
+            let (n0, n1) = (n0.min(n1), n0.max(n1));
+            if side < 2 {
+                self.add(Vec3::new(a0, y0, n0), Vec3::new(a1, y1, n1), m);
+            } else {
+                self.add(Vec3::new(n0, y0, a0), Vec3::new(n1, y1, a1), m);
+            }
+        };
+        let (a0, a1) = (c - half, c + half);
+        put((a0, a1), (0.0, d), (y - 0.2, y), wall);
+        put((a0, a1), (d - rail, d), (y, y + 1.0), mat);
+        put((a0, a0 + rail), (0.0, d - rail), (y, y + 1.0), mat);
+        put((a1 - rail, a1), (0.0, d - rail), (y, y + 1.0), mat);
     }
 
     /// A slab piece (`x0, z0, x1, z1`) from `y0` to `y1`, cut where the floor above it ends (`cut`: its
@@ -5317,7 +6440,10 @@ impl Builder {
     }
 
     /// Grass with trees and benches: 6-12 trees and 3 benches as designed, times the form's factors; the
-    /// form's tree size scales trunk and crown (bigger trees keep further from the edge).
+    /// form's tree size scales every tree (bigger trees keep further from the edge). Each tree takes a form,
+    /// a size and a kind of leaves of its own (`tree`, `leaf_kind`) from its own stream of numbers, drawn from
+    /// two of the city's as one tree always took, so the rest of the city stays as it was. A mega tree stands
+    /// far enough in for its crown to overhang the park by at most 3 m, else it grows round.
     fn park(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, e: f32) {
         let g = e + 0.08;
         self.add(
@@ -5330,22 +6456,26 @@ impl Builder {
         let margin = 1.5 * size.max(1.0);
         let trees = ((6 + self.rng.below(7)) as f32 * form.tree_count()).round() as u32;
         for _ in 0..trees {
-            let x = self.rng.range(x0 + margin, x1 - margin);
-            let z = self.rng.range(z0 + margin, z1 - margin);
-            let h = self.rng.range(2.0, 3.0) * size;
-            let r = self.rng.range(1.0, 1.8) * size;
-            let t = 0.2 * size;
-            let trunk = Aabb {
-                min: Vec3::new(-t, 0.0, -t),
-                max: Vec3::new(t, h, t),
-            };
-            let crown = Aabb {
-                min: Vec3::new(-r, h, -r),
-                max: Vec3::new(r, h + r * 1.6, r),
-            };
+            let mut x = self.rng.range(x0 + margin, x1 - margin);
+            let mut z = self.rng.range(z0 + margin, z1 - margin);
+            let mut own = Rng(self.rng.next() ^ self.rng.next().rotate_left(32));
+            let mut form = TreeForm::roll(own.unit());
+            let mut parts = tree(form, &mut own, size);
+            if form == TreeForm::Mega {
+                let room = reach_of(&parts) - 3.0;
+                if x1 - x0 > 2.0 * room && z1 - z0 > 2.0 * room {
+                    x = x.clamp(x0 + room, x1 - room);
+                    z = z.clamp(z0 + room, z1 - room);
+                } else {
+                    form = TreeForm::Round;
+                    parts = tree(form, &mut own, size);
+                }
+            }
+            let leaf = leaf_kind(form, own.unit(), own.unit());
             self.props.push(Prop {
                 base: Vec3::new(x, g, z),
-                parts: vec![(trunk, Mat::Trunk), (crown, Mat::Leaves)],
+                parts,
+                leaf,
             });
         }
         // One bench per slice of the block along x (three as designed), so two never overlap.
@@ -5362,6 +6492,7 @@ impl Builder {
             self.props.push(Prop {
                 base: Vec3::new(x, g, z),
                 parts: vec![(seat, Mat::Stone)],
+                leaf: 0,
             });
         }
     }
@@ -5654,7 +6785,11 @@ mod tests {
     /// Every cover escape runs through free space, and most spots survive the check.
     #[test]
     fn cover_escapes_are_clear() {
-        for city in [City::default(), formed(CityForm::mixed())] {
+        for city in [
+            City::default(),
+            formed(CityForm::mixed()),
+            formed(CityForm::varied()),
+        ] {
             cover_escapes_in(&city);
         }
     }
@@ -5713,6 +6848,61 @@ mod tests {
         assert!(wings > 10, "only {wings} wings in 40 chunks");
     }
 
+    /// Parks grow trees of every form and many kinds of leaves: bushes under 2 m, mega trees over 10 m, a
+    /// pine of layers that narrow upwards; a bush has no trunk, every other tree its trunk first; about three
+    /// in four trees are green.
+    #[test]
+    fn trees_differ() {
+        let mut rng = Rng(21);
+        for form in TreeForm::ALL {
+            for _ in 0..200 {
+                let parts = tree(form, &mut rng, 1.0);
+                let top = parts.iter().map(|(b, _)| b.max.y).fold(0.0, f32::max);
+                assert!(
+                    parts
+                        .iter()
+                        .all(|(b, _)| b.min.y >= 0.0 && b.min.cmplt(b.max).all())
+                );
+                assert!(
+                    parts.iter().any(|(_, m)| matches!(m, Mat::Leaves)),
+                    "{form:?}"
+                );
+                assert_eq!(
+                    matches!(parts[0].1, Mat::Trunk),
+                    form != TreeForm::Bush,
+                    "{form:?}"
+                );
+                match form {
+                    TreeForm::Bush => assert!((0.35..2.4).contains(&top), "bush {top}"),
+                    TreeForm::Mega => assert!((9.9..26.0).contains(&top), "mega {top}"),
+                    _ => assert!((2.0..12.0).contains(&top), "{form:?} {top}"),
+                }
+                if form == TreeForm::Pine {
+                    let widths: Vec<f32> = parts[1..].iter().map(|(b, _)| b.max.x).collect();
+                    assert!(widths.windows(2).all(|w| w[1] <= w[0]), "{widths:?}");
+                }
+            }
+        }
+        // Every form grows (a roll's shares), and the kinds of leaves spread, about three in four green.
+        let forms: Vec<TreeForm> = (0..100).map(|i| TreeForm::roll(i as f32 / 100.0)).collect();
+        assert!(TreeForm::ALL.iter().all(|f| forms.contains(f)));
+        assert!((LEAF_SHARES.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        let kinds: Vec<usize> = (0..1000)
+            .map(|_| leaf_kind(TreeForm::Round, rng.unit(), rng.unit()))
+            .collect();
+        assert!((0..LEAF_KINDS.len()).all(|k| kinds.contains(&k)));
+        assert!(
+            kinds.iter().filter(|&&k| k < 5).count() > 650,
+            "about three in four green"
+        );
+        assert!((0..100).all(|i| leaf_kind(TreeForm::Column, i as f32 / 100.0, 0.9) <= 5));
+        assert!((0..100).all(|i| [1, 3].contains(&leaf_kind(
+            TreeForm::Pine,
+            0.9,
+            i as f32 / 170.0
+        ))));
+    }
+
     /// The building settings shape the city: taller buildings reach higher, no pits means no artifacts, more
     /// pits more of them, and a flat city has no terraces.
     #[test]
@@ -5725,7 +6915,7 @@ mod tests {
             let (mut trees, mut pits, mut top, mut ruins) = (0, 0, 0.0f32, 0);
             for s in 0..40u64 {
                 let m = generate(s * 13 + 5, IVec2::new(s as i32, -3), &city);
-                trees += m.props.iter().filter(|p| p.parts.len() == 2).count();
+                trees += m.props.iter().filter(|p| p.is_tree()).count();
                 pits += m.voids.len();
                 top = top.max(m.parts.iter().map(|(b, _)| b.max.y).fold(0.0, f32::max));
                 ruins += m.buildings.iter().filter(|b| b.0 == Style::Ruin).count();
@@ -5891,7 +7081,8 @@ mod tests {
                 vec(&mut eat, b.max);
                 eat(m.index() as u64);
             }
-            for p in &props {
+            // Not the trees: they take forms and leaves of their own now.
+            for p in props.iter().filter(|p| !p.is_tree()) {
                 vec(&mut eat, p.base);
                 for (b, m) in &p.parts {
                     vec(&mut eat, b.min);
@@ -5916,12 +7107,36 @@ mod tests {
         h
     }
 
+    /// A falling body's parts move at their own speed: falling straight all alike, tipping the faster the
+    /// farther they are from the edge it turns on (a tower's top hits hard, its foot barely).
+    #[test]
+    fn falling_parts_move_at_their_own_speed() {
+        let down = Motion {
+            lin: Vec3::NEG_Y * 5.0,
+            center: Vec3::ZERO,
+            ang: Vec3::ZERO,
+        };
+        assert_eq!(down.at(Vec3::new(3.0, 40.0, 1.0)), Vec3::NEG_Y * 5.0);
+        let tip = Motion {
+            lin: Vec3::ZERO,
+            center: Vec3::ZERO,
+            ang: Vec3::NEG_Z * 0.5,
+        };
+        let foot = tip.at(Vec3::new(0.0, 2.0, 0.0));
+        let top = tip.at(Vec3::new(0.0, 80.0, 0.0));
+        assert!(
+            (top.x - 40.0).abs() < 1e-4 && (foot.x - 1.0).abs() < 1e-4,
+            "{top} {foot}"
+        );
+    }
+
     /// The designed form makes exactly the city it made before building styles, roofs, windows, sizes and
-    /// trees could be changed (the checksum was taken from the generator before that change).
+    /// trees could be changed (the checksum was taken from the generator before that change), apart from the
+    /// trees, which grow in forms of their own (taken before that, the same city without them).
     #[test]
     fn designed_form_keeps_the_old_city() {
         let sum = city_checksum(&City::default());
-        assert_eq!(sum, 0x16ac_e52f_d89c_767f, "checksum {sum:#x}");
+        assert_eq!(sum, 0x0d95_6d96_a104_0547, "checksum {sum:#x}");
     }
 
     /// A chunk's seed depends only on the world seed, the chunk, the epoch and its visits: the same inputs give
@@ -6059,6 +7274,55 @@ mod tests {
             .with("doors.width", 1.6)
             .with("footprint", 0.4);
         faces_apart(&formed(odd), 20, "wide windows, small footprint");
+        faces_apart(
+            &formed(odd.with("balconies", 1.0)),
+            20,
+            "wide windows, balconies",
+        );
+    }
+
+    /// The game's design mixes styles and roofs and has balconies: its chunks keep their faces apart and
+    /// stand, they have more than one style and roof, and balconies add boxes to plain blocks.
+    #[test]
+    fn varied_city_stands_with_balconies() {
+        let city = formed(CityForm::varied());
+        let n = faces_apart(&city, 30, "varied");
+        println!("varied: {n} boxes per chunk");
+        let (mut styles, mut roofs) = (Vec::new(), Vec::new());
+        for s in 0..30u64 {
+            let made = generate(s * 7919 + 1, IVec2::new(s as i32, 2), &city);
+            let boxes: Vec<Aabb> = made.parts.iter().map(|(a, _)| *a).collect();
+            let groups = carve::falling(&boxes, &made.ground, 1, &[]);
+            assert!(groups.is_empty(), "seed {s}: {} loose", groups.len());
+            for (style, roof, ..) in &made.buildings {
+                if !styles.contains(style) {
+                    styles.push(*style);
+                }
+                if !roofs.contains(roof) {
+                    roofs.push(*roof);
+                }
+            }
+        }
+        assert!(
+            styles.len() >= 4 && roofs.len() >= 4,
+            "{styles:?} {roofs:?}"
+        );
+        let boxes = |share: f32| {
+            let city = formed(CityForm::classic().with("balconies", share));
+            (0..20u64)
+                .map(|s| {
+                    generate(s * 31 + 5, IVec2::new(s as i32, -3), &city)
+                        .parts
+                        .len()
+                })
+                .sum::<usize>()
+                / 20
+        };
+        let (none, all) = (boxes(0.0), boxes(1.0));
+        assert!(
+            all > none + 40,
+            "balconies add too few boxes: {none} -> {all}"
+        );
     }
 
     /// The box count per chunk: about 730 as designed; with 60-floor towers (printed) it grows with them.
@@ -6100,8 +7364,8 @@ mod tests {
         let trees = |m: &[Made]| {
             m.iter()
                 .flat_map(|c| &c.props)
-                .filter(|p| p.parts.len() == 2)
-                .map(|p| p.parts[1].0.max.y)
+                .filter(|p| p.is_tree())
+                .map(Prop::top)
                 .collect::<Vec<f32>>()
         };
         let top = |m: &[Made]| {
@@ -6577,6 +7841,197 @@ mod tests {
         };
         let (earth, moon) = (fall_time(FALL_G), fall_time(FALL_G * 0.17));
         assert!(moon > earth * 1.4, "earth {earth} s, moon {moon} s");
+    }
+
+    /// Buildings of chunk (0, 0) on a street: each `(x0, z0, x1, z1)` with its floors, all on the support
+    /// rule (their blocks set).
+    type Plan = ((f32, f32, f32, f32), u32);
+
+    fn buildings_level(list: &[Plan]) -> Level {
+        let mut b = Builder::new(City::default(), 11);
+        let (wall, floor) = (Mat::Wall(0), Mat::Floor(0));
+        let mut blocks = Vec::new();
+        for &(at, floors) in list {
+            let bl = b.shape(
+                Style::Blocks,
+                Roof::Flat,
+                at,
+                floors,
+                wall,
+                floor,
+                MOST_FLOORS,
+            );
+            b.building(&bl, 0.0);
+            blocks.push((
+                Style::Blocks,
+                Roof::Flat,
+                Vec3::new(at.0 - 2.0, 0.0, at.1 - 2.0),
+                Vec2::new(at.2 - at.0, at.3 - at.1),
+            ));
+        }
+        let mut parts = vec![street()];
+        parts.extend(b.parts.into_iter().map(|(a, m)| (a, m, false)));
+        let mut level = level_of(parts, b.rooms);
+        level
+            .chunks
+            .get_mut(&IVec2::ZERO)
+            .unwrap()
+            .set_buildings(blocks);
+        level
+    }
+
+    /// The volume of chunk (0, 0)'s standing parts in a region (not rubble).
+    fn standing_volume(level: &Level, region: Aabb) -> f32 {
+        level.chunks[&IVec2::ZERO]
+            .parts
+            .iter()
+            .filter(|p| !p.rubble)
+            .filter_map(|p| carve::intersect(&p.b, &region))
+            .map(|x| carve::volume(&x))
+            .sum()
+    }
+
+    /// A rocket into a falling building breaks it: the blast cuts the body (debris from it), what is left
+    /// flies apart in pieces that turn as they fly, and all of it comes down as rubble.
+    #[test]
+    fn blasts_break_falling_bodies() {
+        let mut level = building_level(Style::Blocks, 6);
+        level
+            .chunks
+            .get_mut(&IVec2::ZERO)
+            .unwrap()
+            .set_buildings(vec![(
+                Style::Blocks,
+                Roof::Flat,
+                Vec3::new(8.0, 0.0, 8.0),
+                Vec2::new(28.0, 26.0),
+            )]);
+        let s = level.standing()[0];
+        for t in crate::destruction::demolition(&s, true) {
+            level.carve(t);
+        }
+        for _ in 0..20 {
+            level.settle_chunks();
+            level.fall(1.0 / 60.0);
+        }
+        assert_eq!(level.bodies.len(), 1, "one body falls");
+        let bb = bound(level.bodies[0].now().into_iter()).unwrap();
+        let mid = (bb.min + bb.max) / 2.0;
+        // A rocket: a hole, debris out of it, and the body flies free, turning.
+        let carved = level.carve_ball(mid, 2.5);
+        assert!(!carved.pieces.is_empty(), "nothing cut off the body");
+        assert!(level.bodies.iter().all(|b| b.free.is_some()));
+        // A big blast through its middle: it breaks apart.
+        level.carve(Aabb {
+            min: Vec3::new(bb.min.x - 1.0, mid.y - 2.0, bb.min.z - 1.0),
+            max: Vec3::new(bb.max.x + 1.0, mid.y + 2.0, bb.max.z + 1.0),
+        });
+        println!("{} bodies after the blasts", level.bodies.len());
+        assert!(level.bodies.len() >= 2, "it did not break apart");
+        assert!(level.bodies.iter().all(|b| b.free.is_some()));
+        assert!(
+            level
+                .bodies
+                .iter()
+                .any(|b| b.free.is_some_and(|f| f.vel.x.abs() + f.vel.z.abs() > 0.5)),
+            "the pieces do not fly apart"
+        );
+        settle_all(&mut level, 30.0);
+        let left = level.standing();
+        assert!(
+            left.iter().all(|s| s.bound.max.y <= 3.0 * FH + 0.01),
+            "{left:?}"
+        );
+        assert!(level.chunks[&IVec2::ZERO].parts.iter().any(|p| p.rubble));
+    }
+
+    /// A tower that tips onto a lower neighbour crushes it where they meet and cracks in two there: the part
+    /// above flies on over the neighbour, the rest tips into it.
+    #[test]
+    fn tower_cracks_on_a_neighbour() {
+        let mut level = buildings_level(&[
+            ((10.0, 10.0, 28.0, 26.0), 12),
+            ((34.0, 10.0, 52.0, 26.0), 3),
+        ]);
+        settle_all(&mut level, 1.0);
+        let next = Aabb {
+            min: Vec3::new(33.0, 0.5, 9.0),
+            max: Vec3::new(53.0, 20.0, 27.0),
+        };
+        let before = standing_volume(&level, next);
+        // Its east legs cut away: it tips east, onto the neighbour.
+        level.carve(Aabb {
+            min: Vec3::new(17.0, 0.1, 9.0),
+            max: Vec3::new(29.5, 3.0, 27.0),
+        });
+        let (mut cracked, mut t) = (false, 0.0);
+        while t < 30.0 {
+            level.settle_chunks();
+            level.fall(1.0 / 60.0);
+            cracked |= level
+                .bodies
+                .iter()
+                .any(|b| b.free.is_some() && b.parts.len() > 10);
+            if level.bodies.is_empty() && level.unsettled.is_empty() {
+                break;
+            }
+            t += 1.0 / 60.0;
+        }
+        let after = standing_volume(&level, next);
+        println!("neighbour {before:.0} m³ -> {after:.0} m³, cracked {cracked}");
+        assert!(cracked, "the tower did not crack");
+        assert!(
+            after < before * 0.9,
+            "the neighbour was not crushed: {before} -> {after}"
+        );
+    }
+
+    /// A very tall tower tipping over in the open cracks at its middle by itself; both halves come down.
+    #[test]
+    fn tall_tower_cracks_by_itself() {
+        let mut level = buildings_level(&[((10.0, 10.0, 28.0, 26.0), 16)]);
+        settle_all(&mut level, 1.0);
+        level.carve(Aabb {
+            min: Vec3::new(17.0, -30.0, 9.0),
+            max: Vec3::new(29.5, 3.0, 27.0),
+        });
+        let mut cracked = false;
+        let mut t = 0.0;
+        while t < 40.0 {
+            level.settle_chunks();
+            level.fall(1.0 / 60.0);
+            cracked |= level.bodies.iter().any(|b| b.free.is_some());
+            if level.bodies.is_empty() && level.unsettled.is_empty() {
+                break;
+            }
+            t += 1.0 / 60.0;
+        }
+        assert!(cracked, "it did not crack");
+        assert!(level.bodies.is_empty(), "still falling");
+        let left = level.standing();
+        assert!(left.iter().all(|s| s.bound.max.y <= FH + 0.01), "{left:?}");
+    }
+
+    /// A free body turns about its mass center: where it is drawn (`place`) is where its boxes are (`now`),
+    /// and landing turned to the nearest right angle leaves its boxes axis-aligned.
+    #[test]
+    fn free_bodies_turn_about_their_center() {
+        let parts = vec![(bx([0.0, 0.0, 0.0], [1.0, 4.0, 1.0]), Mat::Wall(0))];
+        let pose = Transform::from_xyz(5.0, 10.0, 0.0);
+        let mut b = Body::flying(parts, pose, Vec3::X, Vec3::NEG_Z, 1.0);
+        let f = b.free.unwrap();
+        assert!((f.pos - Vec3::new(5.5, 12.0, 0.5)).length() < 1e-4);
+        b.free.as_mut().unwrap().angle = std::f32::consts::FRAC_PI_2;
+        let now = b.now()[0];
+        let tf = b.place();
+        let drawn = moved(&b.parts[0].0, |p| tf.transform_point(p));
+        assert!((now.min - drawn.min).length() < 1e-4 && (now.max - drawn.max).length() < 1e-4);
+        // On its side about its center: 4 m wide along x, 1 m high.
+        assert!(
+            (now.max.x - now.min.x - 4.0).abs() < 1e-3
+                && (now.max.y - now.min.y - 1.0).abs() < 1e-3
+        );
+        assert!(((now.min + now.max) / 2.0 - f.pos).length() < 1e-3);
     }
 
     /// Every generated chunk stands as made: no part is without a hold (designed and mixed forms).

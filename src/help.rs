@@ -40,6 +40,7 @@ pub(crate) const SECTIONS: [(&str, &[(&str, &str)]); 4] = [
             ("Q", "next weapon"),
             ("R", "reload"),
             ("R click", "optic, wheel zooms"),
+            ("V", "optic view: night, heat, x-ray"),
         ],
     ),
     (
@@ -77,7 +78,7 @@ pub(crate) const TIPS: [&str; 7] = [
     "Hold out in a building and an angry gang may blow it up: when the watch warns, get out.",
     "Dogs hear your steps and shots: crouch to sneak.",
     "Deep pits hide glowing artifacts: walk into one to take it.",
-    "Supplies (health, ammo, jetpack, god mode) lie in buildings, pits and streets; the fallen drop all they carried.",
+    "Supplies (health, ammo, jetpack, god mode, scope boxes) lie in buildings, pits and streets; the fallen drop all they carried.",
 ];
 
 const HINT: &str = "~ help";

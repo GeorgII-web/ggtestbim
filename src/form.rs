@@ -1,13 +1,16 @@
-//! The city's form: which building styles stand in the city and how often (`Style` by weight: plain blocks as
-//! designed, stepped setbacks, pyramids, slender towers, buildings on stilts, bunkers, ruins), which roofs they
-//! carry (`Roof` by weight: flat as designed, tiers, spires, gables, open roofs without a parapet), the windows
+//! The city's form: which building styles stand in the city and how often (`Style` by weight: plain blocks,
+//! stepped setbacks, pyramids, slender towers, buildings on stilts, bunkers, ruins), which roofs they carry
+//! (`Roof` by weight: flat, tiers, spires, gables, open roofs without a parapet), the windows
 //! (width, height, share of the window places used), the doors (width), how much of its block a building
 //! fills (`footprint`), the most floors a building has (`max_floors`, up to 60), the trees in the parks
-//! (count, size up to giant), the benches, and how many of the blocks without a building are parks or plazas.
+//! (count, size up to giant), the benches, how many of the blocks without a building are parks or plazas,
+//! and the share of window columns with balconies. As designed the city mixes the styles and roofs and a
+//! quarter of the window columns have balconies; tests and scripted runs build the classic city (blocks,
+//! flat roofs, no balconies: `CityForm::classic`), the one their checks know.
 //! `CityForm` lives in `Tuning` (`Tuning::form`) next to the look; `level` reads it through `City`, and a
 //! change rebuilds the loaded world. The game document keeps it in the `city` section under `form`:
 //! `{"styles": {"blocks": 1, "pyramid": 0, ...}, "roofs": {...}, "windows": {"width", "height", "share"},
-//! "doors": {"width"}, "footprint", "max_floors", "trees": {"count", "size"}, "benches", "parks", "plazas"}`.
+//! "doors": {"width"}, "footprint", "max_floors", "trees": {"count", "size"}, "benches", "parks", "plazas", "balconies"}`.
 //! Styles and roofs are weights 0-10 (an object changes the weights it names; one word or a list makes
 //! those the only ones, with equal weights; "mixed" gives every one the same weight). Saving writes only what
 //! differs from the design, a weight table whole.
@@ -23,8 +26,10 @@ const MOST_WEIGHT: f32 = 10.0;
 
 /// One of the things a weight table chooses among (a building style, a roof form).
 pub(crate) trait Choice: Copy + PartialEq + 'static {
-    /// Every one, in the document's order; the first is the design.
+    /// Every one, in the document's order; the first is the classic city's only one.
     const ALL: &'static [Self];
+    /// The designed weights, in `ALL` order (a mix; `classic` the first alone).
+    const DESIGN: &'static [f32];
     /// Its name in the document.
     fn id(self) -> &'static str;
     /// How the watch says it: of the buildings after "are" ("pyramids", "on stilts"), of the roofs with its
@@ -49,7 +54,7 @@ pub(crate) trait Choice: Copy + PartialEq + 'static {
 /// A building style.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Style {
-    /// The designed building: a rectangular core, rooms, a stairwell to a walkable roof, wings.
+    /// The plain building: a rectangular core, rooms, a stairwell to a walkable roof, wings.
     Blocks,
     /// Setbacks: the core shrinks by a 2-5 m step every 1-2 floors; the terraces are walkable roofs.
     Stepped,
@@ -75,6 +80,7 @@ impl Choice for Style {
         Style::Bunker,
         Style::Ruin,
     ];
+    const DESIGN: &'static [f32] = &[10.0, 4.0, 2.0, 3.0, 2.0, 1.0, 0.0];
 
     fn id(self) -> &'static str {
         match self {
@@ -102,7 +108,7 @@ impl Choice for Style {
 
     fn meaning(self) -> &'static str {
         match self {
-            Style::Blocks => "design: a box, rooms, wings",
+            Style::Blocks => "a box, rooms, wings",
             Style::Stepped => "setbacks, walkable terraces",
             Style::Pyramid => "shrinks every floor",
             Style::Slender => "thin tower",
@@ -156,7 +162,7 @@ impl Choice for Style {
 /// A roof form on top of the walkable roof.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Roof {
-    /// The designed roof: walkable, with a parapet.
+    /// The plain roof: walkable, with a parapet.
     Flat,
     /// 2-3 shrinking box tiers on the roof.
     Tiers,
@@ -176,6 +182,7 @@ impl Choice for Roof {
         Roof::Gable,
         Roof::Open,
     ];
+    const DESIGN: &'static [f32] = &[3.0, 2.0, 1.0, 3.0, 1.0];
 
     fn id(self) -> &'static str {
         match self {
@@ -199,7 +206,7 @@ impl Choice for Roof {
 
     fn meaning(self) -> &'static str {
         match self {
-            Roof::Flat => "design, parapet",
+            Roof::Flat => "parapet",
             Roof::Tiers => "2-3 boxes on top",
             Roof::Spire => "tall spire",
             Roof::Gable => "ridge",
@@ -222,8 +229,9 @@ impl Choice for Roof {
     }
 }
 
-/// The form of the city (see the module doc). As designed: blocks with flat roofs, every number 1 (the most
-/// floors 18, the tallest towers of the design).
+/// The form of the city (see the module doc). As designed: a mix of styles and roofs (`Choice::DESIGN`), a
+/// quarter of the window columns with balconies, every other number 1 (the most floors 18, the tallest towers
+/// of the design). The classic city (`classic`) is blocks with flat roofs and no balconies.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CityForm {
     /// Weights of the building styles, in `Style::ALL` order.
@@ -231,7 +239,7 @@ pub(crate) struct CityForm {
     /// Weights of the roof forms, in `Roof::ALL` order.
     pub(crate) roofs: [f32; 5],
     /// The numbers, by the `NUMBERS` rows.
-    nums: [f32; 11],
+    nums: [f32; 12],
 }
 
 /// The numbers of the form: (place in the document: object key or "" at the top, id, label for the watch,
@@ -248,7 +256,7 @@ type Number = (
 );
 
 /// Every number of the form; their index is their place in `CityForm::nums`.
-const NUMBERS: [Number; 11] = [
+const NUMBERS: [Number; 12] = [
     (
         "windows",
         "width",
@@ -359,25 +367,60 @@ const NUMBERS: [Number; 11] = [
         4.0,
         1.0,
     ),
+    (
+        "",
+        "balconies",
+        "the share of balconies",
+        "share of the window columns with balconies, 0 = none",
+        Form::Share,
+        0.0,
+        1.0,
+        BALCONIES,
+    ),
 ];
+
+/// The designed share of the window columns with balconies (none in the classic city).
+const BALCONIES: f32 = 0.25;
+
+/// The index of the balconies in `NUMBERS`.
+const BALCONY_ROW: usize = 11;
+
+/// The classic city is the design in tests and scripted runs: their checks know its streets and buildings.
+fn classic_design() -> bool {
+    cfg!(test) || crate::script::on()
+}
+
+/// A number's design: its row's, the balconies none in the classic city.
+fn number_design(i: usize) -> f32 {
+    if i == BALCONY_ROW && classic_design() {
+        0.0
+    } else {
+        NUMBERS[i].7
+    }
+}
 
 /// The objects of the document that hold numbers, in its order.
 const OBJECTS: [&str; 3] = ["windows", "doors", "trees"];
 
 impl Default for CityForm {
     fn default() -> Self {
-        CityForm {
-            styles: design(),
-            roofs: design(),
-            nums: NUMBERS.map(|n| n.7),
+        if classic_design() {
+            CityForm::classic()
+        } else {
+            CityForm::varied()
         }
     }
 }
 
-/// The designed weights of a table: the first one only.
-fn design<const N: usize>() -> [f32; N] {
+/// The designed weights of a table (`Choice::DESIGN`; the classic city's, the first alone, in tests and
+/// scripted runs).
+fn design<C: Choice, const N: usize>() -> [f32; N] {
     let mut w = [0.0; N];
-    w[0] = 1.0;
+    if classic_design() {
+        w[0] = 1.0;
+    } else {
+        w.copy_from_slice(C::DESIGN);
+    }
     w
 }
 
@@ -435,6 +478,36 @@ impl CityForm {
     /// The plazas' weight among the blocks without a building, a factor.
     pub(crate) fn plazas(&self) -> f32 {
         self.nums[10]
+    }
+
+    /// The share of the window columns with balconies (0 none).
+    pub(crate) fn balconies(&self) -> f32 {
+        self.nums[BALCONY_ROW]
+    }
+
+    /// The game's design: a mix of styles and roofs, balconies.
+    pub(crate) fn varied() -> CityForm {
+        let mut f = CityForm {
+            styles: [0.0; 7],
+            roofs: [0.0; 5],
+            nums: NUMBERS.map(|n| n.7),
+        };
+        f.styles.copy_from_slice(Style::DESIGN);
+        f.roofs.copy_from_slice(Roof::DESIGN);
+        f
+    }
+
+    /// The classic city: plain blocks with flat roofs, no balconies (the city before styles and roofs).
+    pub(crate) fn classic() -> CityForm {
+        let mut f = CityForm {
+            styles: [0.0; 7],
+            roofs: [0.0; 5],
+            nums: NUMBERS.map(|n| n.7),
+        };
+        f.styles[0] = 1.0;
+        f.roofs[0] = 1.0;
+        f.nums[BALCONY_ROW] = 0.0;
+        f
     }
 
     /// The form a district builds with (`districts::Mods`): its factors on the trees per park, their size and
@@ -500,10 +573,10 @@ impl CityForm {
     /// nothing does); a weight table is written whole.
     pub(crate) fn json(&self, full: bool) -> Value {
         let mut map = Map::new();
-        if full || self.styles != design::<7>() {
+        if full || self.styles != design::<Style, 7>() {
             map.insert("styles".into(), weights_json::<Style>(&self.styles));
         }
-        if full || self.roofs != design::<5>() {
+        if full || self.roofs != design::<Roof, 5>() {
             map.insert("roofs".into(), weights_json::<Roof>(&self.roofs));
         }
         for (key, value) in fields_json(&fields(""), self, full) {
@@ -533,7 +606,11 @@ fn fields(place: &str) -> Vec<Field<CityForm>> {
                 form,
                 lo,
                 hi,
-                default,
+                default: if i == BALCONY_ROW {
+                    number_design(i)
+                } else {
+                    default
+                },
                 tag: i,
                 get: |f: &CityForm, i| f.nums[i],
                 set: |f: &mut CityForm, i, v| f.nums[i] = v,
@@ -669,7 +746,11 @@ fn weights_patch<C: Choice>(w: &mut [f32], v: &Value, noun: &str, report: &mut R
     let mut limit = "";
     if DESIGN.contains(&text.as_str()) {
         w.fill(0.0);
-        w[0] = 1.0;
+        if classic_design() {
+            w[0] = 1.0;
+        } else {
+            w.copy_from_slice(C::DESIGN);
+        }
     } else if MIXED.contains(&text.as_str()) {
         w.fill(1.0);
     } else if let Some(map) = v.as_object() {
@@ -736,6 +817,7 @@ fn form_key(key: &str) -> &'static str {
         "benches" | "bench" => "benches",
         "parks" | "park" => "parks",
         "plazas" | "plaza" | "squares" => "plazas",
+        "balconies" | "balcony" => "balconies",
         _ => "",
     }
 }
@@ -847,7 +929,7 @@ pub(crate) fn patch(form: &mut CityForm, v: &Value, report: &mut Report) {
 }
 
 /// How a number of the form at 0 is said: (the field's words, the plain sentence).
-const NONE_WORDS: [(&str, &str); 5] = [
+const NONE_WORDS: [(&str, &str); 6] = [
     (
         "the share of windows is 0 percent",
         "no building has windows now",
@@ -859,6 +941,10 @@ const NONE_WORDS: [(&str, &str); 5] = [
     ),
     ("the share of parks is zero", "there are no parks now"),
     ("the share of plazas is zero", "there are no plazas now"),
+    (
+        "the share of balconies is 0 percent",
+        "no building has balconies now",
+    ),
 ];
 
 /// Words that make a wish one about the city's form (the agent then gets its part of the prompt); "buildings"
@@ -875,6 +961,8 @@ const FORM_WORDS: &[&str] = &[
     "window",
     "windows",
     "door",
+    "balcony",
+    "balconies",
     "doors",
     "floor",
     "floors",
@@ -1013,6 +1101,35 @@ mod tests {
         }
         assert!(!form.designed());
         assert_eq!(crate::game::plain(form.footprint()), "0.6");
+    }
+
+    /// The game's design is a mix with balconies; tests build the classic city. The mix saves as what differs
+    /// from the classic one, balconies go by their word, none reads as such.
+    #[test]
+    fn the_design_mixes_and_has_balconies() {
+        let varied = CityForm::varied();
+        assert_eq!(CityForm::default(), CityForm::classic());
+        assert_eq!(CityForm::classic().balconies(), 0.0);
+        assert_eq!(varied.balconies(), BALCONIES);
+        assert!(varied.styles.iter().filter(|w| **w > 0.0).count() >= 5);
+        assert!(varied.roofs.iter().all(|w| *w > 0.0));
+        let saved = varied.json(false);
+        assert_eq!(saved["styles"]["stepped"], 4);
+        assert_eq!(saved["roofs"]["gable"], 3);
+        assert_eq!(saved["balconies"], 0.25);
+        let mut back = CityForm::default();
+        let r = apply(&mut back, saved);
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        assert_eq!(back, varied);
+        let r = apply(&mut back, json!({"balcony": 0}));
+        assert!(
+            r.changed
+                .contains(&"no building has balconies now".to_string()),
+            "{:?}",
+            r.changed
+        );
+        assert_eq!(back.balconies(), 0.0);
+        assert!(about("more balconies please"));
     }
 
     #[test]

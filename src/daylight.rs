@@ -120,8 +120,8 @@ fn setup_clock(mut commands: Commands) {
         },
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(32.0),
-            right: Val::Px(8.0),
+            top: Val::Px(crate::hud::CORNER_TOP + crate::hud::CORNER_LINE),
+            left: Val::Px(crate::hud::CORNER_LEFT),
             ..default()
         },
         Clock,
